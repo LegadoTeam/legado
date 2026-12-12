@@ -11,6 +11,7 @@ import fi.iki.elonen.NanoHTTPD
 import io.legado.app.api.ReturnData
 import io.legado.app.api.controller.BookController
 import io.legado.app.api.controller.BookSourceController
+import io.legado.app.api.controller.BookSourceImport
 import io.legado.app.api.controller.BookSourceCheckController
 import io.legado.app.api.controller.HttpLogController
 import io.legado.app.api.controller.ReplaceRuleController
@@ -131,91 +132,94 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                 }
 
                 Method.POST -> {
-                    val requestError = when {
-                        uri == "/saveJsSource" -> {
-                            BookSourceController.validateJsSourceRequest(session.headers)
-                        }
-
-                        ApiRoutes.requiresDangerousOps(uri) &&
-                            !hasValidTokenStrict(session.headers) -> {
-                            ReturnData().setErrorMsg(
-                                "危险操作必须携带正确的访问令牌（不受访问令牌保护开关影响）"
-                            )
-                        }
-
-                        ApiRoutes.requiresToken(uri) &&
-                            !BookSourceController.hasValidJsSourceApiToken(session.headers) -> {
-                            ReturnData().setErrorMsg("Web 书源访问令牌未配置或不正确")
-                        }
-
-                        ApiRoutes.requiresDangerousOps(uri) && !AppConfig.webDangerousOps -> {
-                            ReturnData().setErrorMsg(
-                                "危险操作开关未开启（设置 → 其它设置 → 危险操作开关）"
-                            )
-                        }
-
-                        else -> null
-                    }
-                    if (requestError != null) {
-                        returnData = requestError
-                        shouldCloseConnection = true
-                    } else if (uri == "/restoreBackup") {
-                        val length = session.headers["content-length"]?.toLongOrNull() ?: -1L
-                        when {
-                            length <= 0L -> {
-                                returnData = ReturnData().setErrorMsg("请求体为空，请上传 zip")
-                                shouldCloseConnection = true
-                            }
-
-                            length > MAX_RESTORE_BYTES -> {
-                                returnData = ReturnData().setErrorMsg("备份文件超过 512MB")
-                                shouldCloseConnection = true
-                            }
-
-                            else -> {
-                                val result = runBlocking { restoreFromUpload(session, length) }
-                                if (!result.isSuccess) shouldCloseConnection = true
-                                returnData = result
-                            }
-                        }
+                    val files = HashMap<String, String>()
+                    val earlyError = postEarlyError(uri, session.headers)
+                    val bodyError = if (earlyError == null && uri != "/restoreBackup") {
+                        preparePostBody(uri, session, files)
                     } else {
-                        val files = HashMap<String, String>()
-                        session.parseBody(files)
-                        val postData = files["postData"]
-                            ?: session.parameters["postData"]?.firstOrNull()
+                        null
+                    }
+                    val replaceImport = earlyError == null &&
+                        bodyError == null &&
+                        uri == "/saveBookSources" &&
+                        isReplaceImport(session)
+                    val guardError = if (
+                        earlyError == null &&
+                        bodyError == null &&
+                        uri != "/restoreBackup"
+                    ) {
+                        postGuardError(session.headers, replaceImport)
+                    } else {
+                        null
+                    }
+                    val requestError = earlyError ?: bodyError ?: guardError
+                    when {
+                        requestError != null -> {
+                            returnData = requestError
+                            shouldCloseConnection = true
+                        }
 
-                        returnData = runBlocking {
-                            when (uri) {
-                                "/saveBookSource" -> BookSourceController.saveSource(postData)
-                                "/startBookSourceCheck" -> BookSourceCheckController.start(postData)
-                                "/stopBookSourceCheck" -> BookSourceCheckController.stop(postData)
-                                "/saveBookSources" -> BookSourceController.saveSources(postData)
-                                "/saveJsSource" -> BookSourceController.saveJsSource(
-                                    postData,
-                                    session.parameters["openedSourceUrl"]?.firstOrNull(),
-                                )
-                                "/deleteBookSources" -> BookSourceController.deleteSources(postData)
-                                "/saveBook" -> BookController.saveBook(postData)
-                                "/deleteBook" -> BookController.deleteBook(postData)
-                                "/saveBookProgress" -> BookController.saveBookProgress(postData)
-                                "/addLocalBook" -> BookController.addLocalBook(
-                                    session.parameters,
-                                    files,
-                                )
-                                "/saveReadConfig" -> BookController.saveWebReadConfig(postData)
-                                "/openLegacyReview" -> ReviewController.openLegacyReview(
-                                    postData,
-                                    session.headers["origin"],
-                                )
-                                "/runLegacyReview" -> ReviewController.runLegacyReview(postData)
-                                "/saveRssSource" -> RssSourceController.saveSource(postData)
-                                "/saveRssSources" -> RssSourceController.saveSources(postData)
-                                "/deleteRssSources" -> RssSourceController.deleteSources(postData)
-                                "/saveReplaceRule" -> ReplaceRuleController.saveRule(postData)
-                                "/deleteReplaceRule" -> ReplaceRuleController.delete(postData)
-                                "/testReplaceRule" -> ReplaceRuleController.testRule(postData)
-                                "/restoreBackupFromUrl" -> restoreFromUrl(postData)
-                                else -> null
+                        uri == "/restoreBackup" -> {
+                            val length = session.headers["content-length"]?.toLongOrNull() ?: -1L
+                            when {
+                                length <= 0L -> {
+                                    returnData = ReturnData().setErrorMsg("请求体为空，请上传 zip")
+                                    shouldCloseConnection = true
+                                }
+
+                                length > MAX_RESTORE_BYTES -> {
+                                    returnData = ReturnData().setErrorMsg("备份文件超过 512MB")
+                                    shouldCloseConnection = true
+                                }
+
+                                else -> {
+                                    val result = runBlocking { restoreFromUpload(session, length) }
+                                    if (!result.isSuccess) shouldCloseConnection = true
+                                    returnData = result
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val postData = files["postData"]
+                                ?: session.parameters["postData"]?.firstOrNull()
+
+                            returnData = runBlocking {
+                                when (uri) {
+                                    "/saveBookSource" -> BookSourceController.saveSource(postData)
+                                    "/startBookSourceCheck" -> BookSourceCheckController.start(postData)
+                                    "/stopBookSourceCheck" -> BookSourceCheckController.stop(postData)
+                                    "/saveBookSources" -> BookSourceController.saveSources(
+                                        postData,
+                                        replaceImport,
+                                    )
+                                    "/saveJsSource" -> BookSourceController.saveJsSource(
+                                        postData,
+                                        session.parameters["openedSourceUrl"]?.firstOrNull(),
+                                    )
+                                    "/deleteBookSources" -> BookSourceController.deleteSources(postData)
+                                    "/saveBook" -> BookController.saveBook(postData)
+                                    "/deleteBook" -> BookController.deleteBook(postData)
+                                    "/saveBookProgress" -> BookController.saveBookProgress(postData)
+                                    "/addLocalBook" -> BookController.addLocalBook(
+                                        session.parameters,
+                                        files,
+                                    )
+                                    "/saveReadConfig" -> BookController.saveWebReadConfig(postData)
+                                    "/openLegacyReview" -> ReviewController.openLegacyReview(
+                                        postData,
+                                        session.headers["origin"],
+                                    )
+                                    "/runLegacyReview" -> ReviewController.runLegacyReview(postData)
+                                    "/saveRssSource" -> RssSourceController.saveSource(postData)
+                                    "/saveRssSources" -> RssSourceController.saveSources(postData)
+                                    "/deleteRssSources" -> RssSourceController.deleteSources(postData)
+                                    "/saveReplaceRule" -> ReplaceRuleController.saveRule(postData)
+                                    "/deleteReplaceRule" -> ReplaceRuleController.delete(postData)
+                                    "/testReplaceRule" -> ReplaceRuleController.testRule(postData)
+                                    "/restoreBackupFromUrl" -> restoreFromUrl(postData)
+                                    else -> null
+                                }
                             }
                         }
                     }
@@ -347,6 +351,87 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
             AppConfig.jsSourceApiToken,
             true,
         )
+
+    /** 不依赖 body 的 POST 校验：尽量在读取请求体之前拒绝 */
+    private fun postEarlyError(
+        uri: String,
+        headers: Map<String, String>,
+    ): ReturnData? = when {
+        uri == "/saveJsSource" -> {
+            BookSourceController.validateJsSourceRequest(headers)
+        }
+
+        uri != "/saveBookSources" &&
+            ApiRoutes.requiresDangerousOps(uri) &&
+            !hasValidTokenStrict(headers) -> {
+            ReturnData().setErrorMsg(
+                "危险操作必须携带正确的访问令牌（不受访问令牌保护开关影响）"
+            )
+        }
+
+        ApiRoutes.requiresToken(uri) &&
+            !BookSourceController.hasValidJsSourceApiToken(headers) -> {
+            ReturnData().setErrorMsg("Web 书源访问令牌未配置或不正确")
+        }
+
+        uri != "/saveBookSources" &&
+            ApiRoutes.requiresDangerousOps(uri) &&
+            !AppConfig.webDangerousOps -> {
+            ReturnData().setErrorMsg(
+                "危险操作开关未开启（设置 → 其它设置 → 危险操作开关）"
+            )
+        }
+
+        else -> null
+    }
+
+    /**
+     * 解析 POST body，并统一限制大小。
+     * `/addLocalBook` 是文件上传，单独放宽；其余 JSON 接口统一 32MB。
+     */
+    private fun preparePostBody(
+        uri: String,
+        session: NanoHTTPD.IHTTPSession,
+        files: MutableMap<String, String>,
+    ): ReturnData? {
+        val rawLength = session.headers["content-length"]
+        val chunked = session.headers["transfer-encoding"] != null
+        val error = PostBodyGuard.check(uri, rawLength, chunked) {
+            (session as? NanoHTTPD.HTTPSession)?.bodySize ?: 1L
+        }
+        if (error != null) {
+            return ReturnData().setErrorMsg(error)
+        }
+        val length = rawLength?.toLongOrNull() ?: 0L
+        if (length > 0L) {
+            session.parseBody(files)
+        }
+        return null
+    }
+
+    /** 依赖 body 中 mode 的覆盖式导入守卫 */
+    private fun postGuardError(
+        headers: Map<String, String>,
+        replaceImport: Boolean,
+    ): ReturnData? = when {
+        replaceImport && !hasValidTokenStrict(headers) -> {
+            ReturnData().setErrorMsg(
+                "覆盖式导入必须携带正确的访问令牌（不受访问令牌保护开关影响）"
+            )
+        }
+
+        replaceImport && !AppConfig.webDangerousOps -> {
+            ReturnData().setErrorMsg(
+                "覆盖式导入需要开启危险操作开关（设置 → 其它设置 → 危险操作开关）"
+            )
+        }
+
+        else -> null
+    }
+
+    /** 覆盖式导入（mode=replace）需要危险操作开关 */
+    private fun isReplaceImport(session: NanoHTTPD.IHTTPSession): Boolean =
+        BookSourceImport.isReplace(session.parameters["mode"]?.firstOrNull())
 
     private fun jsonResponse(returnData: ReturnData, origin: String?, uri: String): Response =
         newFixedLengthResponse(

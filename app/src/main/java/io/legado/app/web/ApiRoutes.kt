@@ -124,6 +124,7 @@ object ApiRoutes {
             summary = "从书架删除书籍",
             params = listOf(required("postData", "Book JSON")),
             dangerous = true,
+            requiresDangerousOps = true,
         ),
         Route(
             method = Method.POST,
@@ -159,8 +160,14 @@ object ApiRoutes {
         Route(
             method = Method.POST,
             path = "/saveBookSources",
-            summary = "批量保存书源（导入）",
-            params = listOf(required("postData", "BookSource JSON 数组")),
+            summary = "批量保存书源（导入）；mode=replace 为覆盖式导入",
+            params = listOf(
+                required("postData", "BookSource JSON 数组（请求体上限 32MB）"),
+                optional(
+                    "mode",
+                    "（query 或表单字段，query 优先）merge（默认）或 replace（先清空再导入，需危险开关）"
+                ),
+            ),
             auth = Auth.TOKEN,
         ),
         Route(
@@ -180,6 +187,7 @@ object ApiRoutes {
             params = listOf(required("postData", "BookSource JSON 数组")),
             auth = Auth.TOKEN,
             dangerous = true,
+            requiresDangerousOps = true,
         ),
         Route(
             method = Method.GET,
@@ -242,6 +250,7 @@ object ApiRoutes {
             params = listOf(required("postData", "RssSource JSON 数组")),
             auth = Auth.TOKEN,
             dangerous = true,
+            requiresDangerousOps = true,
         ),
 
         // ---- 替换规则 ----
@@ -264,6 +273,7 @@ object ApiRoutes {
             params = listOf(required("postData", "ReplaceRule JSON")),
             auth = Auth.TOKEN,
             dangerous = true,
+            requiresDangerousOps = true,
         ),
         Route(
             method = Method.POST,
@@ -386,7 +396,9 @@ object ApiRoutes {
         appendLine("## 认证")
         if (tokenRequired) {
             appendLine("- 请求头：`x-legado-token: <令牌>`")
-            appendLine("- 令牌在「设置 → 其它设置 → Web 与 MCP 访问令牌」配置")
+            appendLine("- 令牌在「设置 → 其它设置」配置：手动填写后固定不变，留空则每次启动自动轮换")
+            appendLine("- 自动轮换时，客户端请从 api_token.txt 读取最新值")
+            appendLine("- 自动令牌默认镜像到 `Android/data/<包名>/files/api_token.txt`（明文）；手动令牌不会写入")
             appendLine("- 标了 `[token]` 的接口必须带令牌；其余接口在局域网内可直接访问")
         } else {
             appendLine("- 当前「访问令牌保护」已关闭：普通接口无需令牌")
@@ -396,6 +408,8 @@ object ApiRoutes {
         appendLine("## 请求约定")
         appendLine("- 写接口统一用 POST。多数接口为 `application/x-www-form-urlencoded`，JSON 放在 `postData` 字段")
         appendLine("- 例外：`/restoreBackup` 用 `application/octet-stream`（原始 zip）；`/addLocalBook` 用 multipart")
+        appendLine("- 请求体上限：JSON 接口 32MB，`/addLocalBook` 512MB，`/saveJsSource` 1MiB，`/restoreBackup` 512MB")
+        appendLine("- 带请求体时必须提供 `Content-Length`，不支持 `Transfer-Encoding`；超限或带请求体但缺少长度会被拒绝并关闭连接")
         appendLine("- 返回：`{\"isSuccess\":true,\"data\":...,\"errorMsg\":\"\"}`")
         appendLine()
         appendLine("## 典型流程")
@@ -426,6 +440,7 @@ object ApiRoutes {
         appendLine("## 危险操作")
         appendLine("- `[dangerous]` 接口会删除或覆盖数据，调用前请自行备份")
         appendLine("- 标 `[危险开关]` 的接口需要在「设置 → 其它设置 → 危险操作开关」里显式开启")
+        appendLine("- 覆盖范围：恢复备份、批量删除书源/书籍/订阅源/替换规则、覆盖式导入（`mode=replace`）")
         appendLine("- 危险接口与 `/backup` 无论「访问令牌保护」是否开启，都必须携带令牌")
     }
 }

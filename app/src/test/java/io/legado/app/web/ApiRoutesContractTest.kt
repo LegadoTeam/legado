@@ -100,7 +100,17 @@ class ApiRoutesContractTest {
             .map { it.path }
             .toSet()
 
-        assertEquals(setOf("/restoreBackup", "/restoreBackupFromUrl"), gated)
+        assertEquals(
+            setOf(
+                "/restoreBackup",
+                "/restoreBackupFromUrl",
+                "/deleteBook",
+                "/deleteBookSources",
+                "/deleteRssSources",
+                "/deleteReplaceRule",
+            ),
+            gated
+        )
     }
 
     @Test

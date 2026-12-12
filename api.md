@@ -4,11 +4,15 @@
 
 您需要先在设置中启用"Web 服务"。
 
-> Web 服务默认监听手机网络接口，多数接口不提供身份认证，请仅在可信局域网中启用，使用后及时关闭。“访问令牌保护”默认开启，保护书源写入、搜索、调试、HTTP 日志和 MCP 接口；关闭后这些接口均可不带令牌访问，仅应在可信网络中使用。例外：`/backup` 与恢复类危险接口无论该开关是否开启，都必须先配置并携带令牌。
+> Web 服务默认监听手机网络接口，多数接口不提供身份认证，请仅在可信局域网中启用，使用后及时关闭。“访问令牌保护”默认开启，保护书源写入、搜索、调试、HTTP 日志和 MCP 接口；关闭后这些接口均可不带令牌访问，仅应在可信网络中使用。例外：`/backup`、恢复类危险接口与覆盖式导入（`mode=replace`）无论该开关是否开启，都必须先配置并携带令牌。
+
+令牌有两种模式：手动令牌留空时，每次启动 Web/MCP 服务都会自动轮换，客户端应重新读取令牌；手动填写后固定不变、不再轮换，且手动令牌以加密形式保存在应用私有偏好中（Android Keystore），不会写入外部目录。清除应用数据或更换设备后 Keystore 密钥会失效，手动令牌会回退为自动模式。自动令牌默认明文镜像到 `Android/data/<包名>/files/api_token.txt`，便于 `adb shell cat` 读取（可在「其它设置」关闭镜像；该文件对同机有存储权限的应用可读）。设置页会显示并可复制当前生效的令牌。
 
 保护开启时，旧 JSON 书源写入接口也必须通过 `X-Legado-Token` 提供令牌。搜索和调试 WebSocket 在 Upgrade 握手时使用 `Sec-WebSocket-Protocol: legado, legado.token.<令牌 UTF-8 字节的 base64url，无填充>`；固定协议必须位于第一项，服务端会在读取任何 WebSocket 帧前完成验证。浏览器同源状态不作为身份凭据；Web 页面中的令牌只保存在当前浏览器标签页会话中，关闭标签页或切换服务地址后需要重新输入。关闭访问令牌保护时，WebSocket 只需使用固定协议 `legado`。
 
 ## 使用
+
+所有 POST 请求体都有上限：普通 JSON 接口 32MB，`/addLocalBook` 512MB，`/saveJsSource` 1MiB，`/restoreBackup` 512MB。带请求体时必须提供 `Content-Length`，不支持 `Transfer-Encoding`；超限或带请求体但缺少长度会被直接拒绝并关闭连接。
 
 ### Web
 
@@ -44,14 +48,29 @@ X-Legado-Token = 设置中配置的令牌（访问令牌保护开启时）
 
 #### 插入多个书源or订阅源
 
-请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
+`mode=merge`（默认）按 `bookSourceUrl` 合并写入；`mode=replace` 会先清空现有书源再导入，
+属于危险操作，需要同时开启「危险操作开关」并携带访问令牌。`mode` 可以放在 query，
+也可以作为表单字段随 body 一起提交；两者同时出现时以 query 为准。该接口请求体上限 32MB，
+且不支持 `Transfer-Encoding`。
+
+覆盖式导入：
+
+```
+URL = http://127.0.0.1:1122/saveBookSources?mode=replace
+Method = POST
+Headers = X-Legado-Token: <令牌>
+```
+
+合并导入（默认，不带 `mode` 即为 merge）：
 
 ```
 URL = http://127.0.0.1:1122/saveBookSources
 URL = http://127.0.0.1:1122/saveRssSources
 Method = POST
 ```
+
+请求BODY内容为`JSON`字符串，  
+格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
 
 #### 获取书源
 
@@ -328,8 +347,13 @@ Body = {"url":"http://nas/backup.zip","restart":false,"mode":"lan"}
 
 #### 危险操作开关
 
-「设置 → 其它设置 → 危险操作开关」默认关闭。关闭时 `restoreBackup`、`restoreBackupFromUrl` 直接拒绝；
-其余删除类接口不受影响，避免影响网页端现有功能。
+「设置 → 其它设置 → 危险操作开关」默认关闭。关闭时以下接口直接拒绝：
+
+- `POST /restoreBackup`、`POST /restoreBackupFromUrl`
+- `POST /deleteBookSources`、`POST /deleteBook`、`POST /deleteRssSources`、`POST /deleteReplaceRule`
+- `POST /saveBookSources?mode=replace`（覆盖式导入）
+
+以上接口无论「访问令牌保护」是否开启，都必须先配置并携带正确的访问令牌。
 
 ### [Content Provider](/app/src/main/java/io/legado/app/api/ReaderProvider.kt)
 
