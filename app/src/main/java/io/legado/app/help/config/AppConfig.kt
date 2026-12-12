@@ -5,12 +5,14 @@ import android.content.SharedPreferences
 import android.os.Build
 import io.legado.app.BuildConfig
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.help.book.ResourceThemeGeneration
 import io.legado.app.utils.GSON
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
@@ -26,6 +28,7 @@ import io.legado.app.utils.removePref
 import io.legado.app.utils.sysConfiguration
 import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
+import java.io.File
 import java.net.InetAddress
 
 @Suppress("MemberVisibilityCanBePrivate", "ConstPropertyName")
@@ -35,6 +38,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val paragraphReadProgress get() = appCtx.getPrefBoolean(PreferKey.paragraphReadProgress, true)
     private const val JS_SOURCE_API_PREFS = "js_source_api_credentials"
     private const val JS_SOURCE_API_TOKEN = "token"
+    private const val JS_SOURCE_API_MANUAL_TOKEN = "manual_token"
+    private const val TOKEN_MIRROR_FILE = "api_token.txt"
+
+    private const val MANUAL_TOKEN_RETRY_DELAY_MS = 60_000L
+
+    @Volatile
+    private var cachedManualToken: String? = null
+
+    @Volatile
+    private var manualTokenLoaded = false
+
+    @Volatile
+    private var manualTokenRetryAt = 0L
 
     val isCronet: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.cronet)
@@ -568,6 +584,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.webPort, value)
         }
 
+    /** Web 接口的危险操作总开关：默认关闭，只读接口不受影响 */
+    val webDangerousOps: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.webDangerousOps, false)
+
     var mcpPort: Int
         get() = appCtx.getPrefInt(PreferKey.mcpPort, 1236)
         set(value) {
@@ -577,22 +597,159 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val jsSourceApiTokenRequired: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.jsSourceApiTokenRequired, true)
 
-    var jsSourceApiToken: String?
-        get() = appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
-            .getString(JS_SOURCE_API_TOKEN, null)
-        set(value) {
-            val normalizedValue = normalizeJsSourceApiToken(value)
-            appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
-                .edit()
-                .apply {
-                    if (normalizedValue == null) {
-                        remove(JS_SOURCE_API_TOKEN)
-                    } else {
-                        putString(JS_SOURCE_API_TOKEN, normalizedValue)
-                    }
-                }
-                .commit()
+    /** 当前生效的令牌：手动令牌优先，其次自动令牌 */
+    val jsSourceApiToken: String?
+        get() = ApiToken.effectiveToken(manualJsSourceApiToken, autoJsSourceApiToken)
+
+    /** 手动设置的令牌（Keystore 加密保存）；为空表示使用自动令牌 */
+    val manualJsSourceApiToken: String?
+        get() {
+            if (manualTokenLoaded) return cachedManualToken
+            val now = System.currentTimeMillis()
+            if (now < manualTokenRetryAt) return cachedManualToken
+            val stored = apiTokenPrefs().getString(JS_SOURCE_API_MANUAL_TOKEN, null)
+            if (stored == null) {
+                cachedManualToken = null
+                manualTokenLoaded = true
+                return null
+            }
+            val token = runCatching { ApiTokenCipher.decrypt(stored, ApiTokenKeyStore.key()) }
+                .onFailure { AppLog.put("读取手动访问令牌失败", it) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (token != null) {
+                cachedManualToken = token
+                manualTokenLoaded = true
+                manualTokenRetryAt = 0L
+            } else {
+                // 解密失败不永久缓存：Keystore 可能只是暂时不可用，稍后重试
+                cachedManualToken = null
+                manualTokenRetryAt = now + MANUAL_TOKEN_RETRY_DELAY_MS
+            }
+            return token
         }
+
+    val hasManualJsSourceApiToken: Boolean
+        get() = !manualJsSourceApiToken.isNullOrBlank()
+
+    /** 自动生成的令牌（明文偏好，未手动设置时每次服务启动轮换） */
+    val autoJsSourceApiToken: String?
+        get() = apiTokenPrefs().getString(JS_SOURCE_API_TOKEN, null)
+
+    val webTokenMirrorEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.webTokenMirror, true)
+
+    /** 服务启动时调用：手动令牌保持不变，自动令牌轮换 */
+    fun onServiceStartToken(): String? {
+        // 服务启动时给手动令牌一次重新读取的机会，避免临时性解密失败导致误回退
+        manualTokenLoaded = false
+        manualTokenRetryAt = 0L
+        val manual = manualJsSourceApiToken
+        if (!ApiToken.shouldRotate(manual)) {
+            mirrorJsSourceApiToken(null)
+            return manual
+        }
+        return regenerateJsSourceApiToken()
+    }
+
+    /** 确保存在访问令牌；手动令牌优先，自动令牌为空时生成 */
+    fun ensureJsSourceApiToken(): String? {
+        manualJsSourceApiToken?.takeIf { it.isNotBlank() }?.let { return it }
+        val current = autoJsSourceApiToken
+        if (!current.isNullOrBlank()) {
+            mirrorJsSourceApiToken(current)
+            return current
+        }
+        return regenerateJsSourceApiToken()
+    }
+
+    /**
+     * 保存或清除手动令牌。
+     * 传空值表示回到自动模式，并立即生成新的自动令牌，避免出现空令牌窗口。
+     * @return 加密保存是否成功
+     */
+    fun setManualJsSourceApiToken(value: String?): Boolean {
+        val normalized = normalizeJsSourceApiToken(value)
+        return runCatching {
+            if (normalized == null) {
+                if (!clearManualToken()) {
+                    error("清除手动访问令牌失败")
+                }
+                regenerateJsSourceApiToken()
+            } else {
+                val saved = apiTokenPrefs().edit()
+                    .putString(
+                        JS_SOURCE_API_MANUAL_TOKEN,
+                        ApiTokenCipher.encrypt(normalized, ApiTokenKeyStore.key()),
+                    )
+                    .commit()
+                if (!saved) {
+                    error("写入手动访问令牌失败")
+                }
+                cachedManualToken = normalized
+                manualTokenLoaded = true
+                manualTokenRetryAt = 0L
+                mirrorJsSourceApiToken(null)
+            }
+            true
+        }.onFailure {
+            AppLog.put("保存手动访问令牌失败", it)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 生成新的 32 位自动令牌（旧令牌立即失效），并同步镜像。
+     * 写盘失败时返回仍然生效的旧令牌（没有则返回 null），不把未持久化的新值写进镜像。
+     */
+    fun regenerateJsSourceApiToken(): String? {
+        val generated = ApiToken.generate()
+        val saved = apiTokenPrefs().edit().putString(JS_SOURCE_API_TOKEN, generated).commit()
+        if (!saved) {
+            AppLog.put("保存自动访问令牌失败")
+            val persisted = autoJsSourceApiToken
+            if (!persisted.isNullOrBlank()) {
+                mirrorJsSourceApiToken(persisted)
+                return persisted
+            }
+            mirrorJsSourceApiToken(null)
+            return null
+        }
+        mirrorJsSourceApiToken(generated)
+        return generated
+    }
+
+    /** 外部目录镜像只用于自动令牌；手动令牌一律不落盘到外部目录 */
+    fun syncTokenMirror(enabled: Boolean) {
+        val token = when {
+            !enabled -> null
+            hasManualJsSourceApiToken -> null
+            else -> ensureJsSourceApiToken()
+        }
+        mirrorJsSourceApiToken(token, force = true)
+    }
+
+    /** 把自动令牌镜像到 /sdcard/Android/data/<包名>/files/api_token.txt，便于 adb 读取 */
+    fun mirrorJsSourceApiToken(token: String?, force: Boolean = false) {
+        runCatching {
+            val file = File(appCtx.externalFiles, TOKEN_MIRROR_FILE)
+            ApiToken.mirror(file, token, enabled = force || webTokenMirrorEnabled)
+        }.onFailure {
+            AppLog.put("写入访问令牌镜像失败", it)
+        }
+    }
+
+    private fun clearManualToken(): Boolean {
+        val cleared = apiTokenPrefs().edit().remove(JS_SOURCE_API_MANUAL_TOKEN).commit()
+        if (cleared) {
+            cachedManualToken = null
+            manualTokenLoaded = true
+            manualTokenRetryAt = 0L
+        }
+        return cleared
+    }
+
+    private fun apiTokenPrefs(): SharedPreferences =
+        appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
 
     var tocUiUseReplace: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.tocUiUseReplace)

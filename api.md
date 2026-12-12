@@ -4,15 +4,19 @@
 
 您需要先在设置中启用"Web 服务"。
 
-> Web 服务默认监听手机网络接口，多数接口不提供身份认证，请仅在可信局域网中启用，使用后及时关闭。“访问令牌保护”默认开启，保护书源写入、搜索、调试、HTTP 日志和 MCP 接口；关闭后这些接口均可不带令牌访问，仅应在可信网络中使用。
+> Web 服务默认监听手机网络接口，多数接口不提供身份认证，请仅在可信局域网中启用，使用后及时关闭。“访问令牌保护”默认开启，保护书源写入、搜索、调试、HTTP 日志和 MCP 接口；关闭后这些接口均可不带令牌访问，仅应在可信网络中使用。例外：`/backup`、恢复类危险接口与覆盖式导入（`mode=replace`）无论该开关是否开启，都必须先配置并携带令牌。
+
+令牌有两种模式：手动令牌留空时，每次启动 Web/MCP 服务都会自动轮换，客户端应重新读取令牌；手动填写后固定不变、不再轮换，且手动令牌以加密形式保存在应用私有偏好中（Android Keystore），不会写入外部目录。清除应用数据或更换设备后 Keystore 密钥会失效，手动令牌会回退为自动模式。自动令牌默认明文镜像到 `Android/data/<包名>/files/api_token.txt`，便于 `adb shell cat` 读取（可在「其它设置」关闭镜像；该文件对同机有存储权限的应用可读）。设置页会显示并可复制当前生效的令牌。
 
 保护开启时，旧 JSON 书源写入接口也必须通过 `X-Legado-Token` 提供令牌。搜索和调试 WebSocket 在 Upgrade 握手时使用 `Sec-WebSocket-Protocol: legado, legado.token.<令牌 UTF-8 字节的 base64url，无填充>`；固定协议必须位于第一项，服务端会在读取任何 WebSocket 帧前完成验证。浏览器同源状态不作为身份凭据；Web 页面中的令牌只保存在当前浏览器标签页会话中，关闭标签页或切换服务地址后需要重新输入。关闭访问令牌保护时，WebSocket 只需使用固定协议 `legado`。
 
 ## 使用
 
+所有 POST 请求体都有上限：普通 JSON 接口 32MB，`/addLocalBook` 512MB，`/saveJsSource` 1MiB，`/restoreBackup` 512MB。带请求体时必须提供 `Content-Length`，不支持 `Transfer-Encoding`；超限或带请求体但缺少长度会被直接拒绝并关闭连接。
+
 ### Web
 
-以下说明假设您的操作在本机进行，且开放端口为1234。  
+以下说明假设您的操作在本机进行，且开放端口为1122。  
 如果您要从远程计算机访问[阅读]()，请将`127.0.0.1`替换成手机IP。
 
 #### 插入单个书源
@@ -21,7 +25,7 @@
 格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)
 
 ```
-URL = http://127.0.0.1:1234/saveBookSource
+URL = http://127.0.0.1:1122/saveBookSource
 Method = POST
 ```
 
@@ -36,7 +40,7 @@ Method = POST
 接口按脚本声明的 `bookSourceUrl` 新建或覆盖。编辑已有脚本时可通过 `openedSourceUrl` 查询参数传入原书源 URL，以获得与应用内编辑器一致的改名和冲突检查语义。
 
 ```
-URL = http://127.0.0.1:1234/saveJsSource?openedSourceUrl=原书源URL（可选）
+URL = http://127.0.0.1:1122/saveJsSource?openedSourceUrl=原书源URL（可选）
 Method = POST
 Content-Type = text/plain; charset=utf-8
 X-Legado-Token = 设置中配置的令牌（访问令牌保护开启时）
@@ -44,28 +48,43 @@ X-Legado-Token = 设置中配置的令牌（访问令牌保护开启时）
 
 #### 插入多个书源or订阅源
 
-请求BODY内容为`JSON`字符串，  
-格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
+`mode=merge`（默认）按 `bookSourceUrl` 合并写入；`mode=replace` 会先清空现有书源再导入，
+属于危险操作，需要同时开启「危险操作开关」并携带访问令牌。`mode` 可以放在 query，
+也可以作为表单字段随 body 一起提交；两者同时出现时以 query 为准。该接口请求体上限 32MB，
+且不支持 `Transfer-Encoding`。
+
+覆盖式导入：
 
 ```
-URL = http://127.0.0.1:1234/saveBookSources
-URL = http://127.0.0.1:1234/saveRssSources
+URL = http://127.0.0.1:1122/saveBookSources?mode=replace
+Method = POST
+Headers = X-Legado-Token: <令牌>
+```
+
+合并导入（默认，不带 `mode` 即为 merge）：
+
+```
+URL = http://127.0.0.1:1122/saveBookSources
+URL = http://127.0.0.1:1122/saveRssSources
 Method = POST
 ```
+
+请求BODY内容为`JSON`字符串，  
+格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
 
 #### 获取书源
 
 ```
-URL = http://127.0.0.1:1234/getBookSource?url=xxx
-URL = http://127.0.0.1:1234/getRssSource?url=xxx
+URL = http://127.0.0.1:1122/getBookSource?url=xxx
+URL = http://127.0.0.1:1122/getRssSource?url=xxx
 Method = GET
 ``` 
 
 #### 获取所有书源or订阅源
 
 ```
-URL = http://127.0.0.1:1234/getBookSources
-URL = http://127.0.0.1:1234/getRssSources
+URL = http://127.0.0.1:1122/getBookSources
+URL = http://127.0.0.1:1122/getRssSources
 Method = GET
 ```
 
@@ -75,8 +94,8 @@ Method = GET
 格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
 
 ```
-URL = http://127.0.0.1:1234/deleteBookSources
-URL = http://127.0.0.1:1234/deleteRssSources
+URL = http://127.0.0.1:1122/deleteBookSources
+URL = http://127.0.0.1:1122/deleteRssSources
 Method = POST
 ```
 
@@ -85,8 +104,8 @@ Method = POST
 key为书源搜索关键词，tag为源链接
 
 ```
-URL = ws://127.0.0.1:1235/bookSourceDebug
-URL = ws://127.0.0.1:1235/rssSourceDebug
+URL = ws://127.0.0.1:1123/bookSourceDebug
+URL = ws://127.0.0.1:1123/rssSourceDebug
 Message = { key: [String], tag: [String] }
 ```
 
@@ -97,8 +116,8 @@ HTTP 日志仅在设置中启用“记录 HTTP 日志”后写入内存，最多
 两个接口都要求通过 `X-Legado-Token` 提供访问令牌；关闭保护后也只应在可信局域网中使用。
 
 ```text
-URL = http://127.0.0.1:1234/getHttpLogs?limit=50
-URL = http://127.0.0.1:1234/getHttpLog?id=1
+URL = http://127.0.0.1:1122/getHttpLogs?limit=50
+URL = http://127.0.0.1:1122/getHttpLog?id=1
 Method = GET
 X-Legado-Token = 设置中配置的令牌（访问令牌保护开启时）
 ```
@@ -147,7 +166,7 @@ X-Legado-Token = 设置中配置的令牌（访问令牌保护开启时）
 #### 获取替换规则
 
 ```
-URL = http://127.0.0.1:1234/getReplaceRules
+URL = http://127.0.0.1:1122/getReplaceRules
 Method = GET
 ```
 
@@ -159,14 +178,14 @@ Method = GET
 ##### 删除
 
 ```
-URL = http://127.0.0.1:1234/deleteReplaceRule
+URL = http://127.0.0.1:1122/deleteReplaceRule
 Method = POST
 Body = [ReplaceRule]
 ```
 ##### 插入
 
 ```
-URL = http://127.0.0.1:1234/saveReplaceRule
+URL = http://127.0.0.1:1122/saveReplaceRule
 Method = POST
 Body = [ReplaceRule]
 ```
@@ -176,7 +195,7 @@ Body = [ReplaceRule]
 返回测试文本text替换结果
 
 ```
-URL = http://127.0.0.1:1234/testReplaceRule
+URL = http://127.0.0.1:1122/testReplaceRule
 Method = POST
 Body = { rule: [ReplaceRule], text: [String] }
 ```
@@ -186,9 +205,23 @@ Body = { rule: [ReplaceRule], text: [String] }
 若想获取对应的书籍的目录正文 请先**插入书籍**以启用缓存，如果试读后决定不添加到书籍，请**删除书籍**
 
 ```
-URL = ws://127.0.0.1:1235/searchBook
+URL = ws://127.0.0.1:1123/searchBook
 Message = { key: [String] }
 ```
+
+#### 搜索在线书籍（HTTP）
+
+与上面的 WebSocket 搜索使用同一套引擎，区别是同步等待结果（超时返回部分结果），适合脚本或 AI 调用。
+
+```
+URL = http://127.0.0.1:1122/searchBook?key=剑来&limit=100&timeoutSec=40&threadCount=6
+Method = GET
+Headers = X-Legado-Token: <令牌>
+```
+
+参数：`key` 必填；`limit` 默认 100（最大 500）；`timeoutSec` 默认 40（10–120）；
+`threadCount` 默认 6（1–16）。只搜索已启用且位于当前搜索范围内的书源。
+返回 `{key,total,returned,timedOut,books}`，`books` 为 `SearchBook` 数组，可直接作为 `saveBook` 的输入。
 
 #### 插入书籍
 
@@ -196,21 +229,21 @@ Message = { key: [String] }
 格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/Book.kt)。
 
 ```
-URL = http://127.0.0.1:1234/saveBook
+URL = http://127.0.0.1:1122/saveBook
 Method = POST
 ```
 
 #### 删除书籍
 
 ```
-URL = http://127.0.0.1:1234/deleteBook
+URL = http://127.0.0.1:1122/deleteBook
 Method = POST
 ```
 
 #### 获取所有书籍
 
 ```
-URL = http://127.0.0.1:1234/getBookshelf
+URL = http://127.0.0.1:1122/getBookshelf
 Method = GET
 ```
 
@@ -219,7 +252,7 @@ Method = GET
 #### 获取书籍章节列表
 
 ```
-URL = http://127.0.0.1:1234/getChapterList?url=xxx
+URL = http://127.0.0.1:1122/getChapterList?url=xxx
 Method = GET
 ```
 
@@ -228,7 +261,7 @@ Method = GET
 #### 获取书籍内容
 
 ```
-URL = http://127.0.0.1:1234/getBookContent?url=xxx&index=1
+URL = http://127.0.0.1:1122/getBookContent?url=xxx&index=1
 Method = GET
 ```
 
@@ -237,14 +270,14 @@ Method = GET
 #### 获取封面
 
 ```
-URL = http://127.0.0.1:1234/cover?path=xxxxx
+URL = http://127.0.0.1:1122/cover?path=xxxxx
 Method = GET
 ```
 
 #### 获取正文图片
 
 ```
-URL = http://127.0.0.1:1234/image?url=${bookUrl}&path=${picUrl}&width=${width}
+URL = http://127.0.0.1:1122/image?url=${bookUrl}&path=${picUrl}&width=${width}
 Method = GET
 ```
 
@@ -254,9 +287,73 @@ Method = GET
 格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookProgress.kt)。
 
 ```
-URL = http://127.0.0.1:1234/saveBookProgress
+URL = http://127.0.0.1:1122/saveBookProgress
 Method = POST
 ```
+
+#### 典型流程
+
+**搜书并加入书架**
+
+1. `GET /searchBook?key=关键词&limit=20`，从 `data.books` 取一本书
+2. `POST /saveBook`，`postData` 传该书的 JSON
+
+**备份与恢复**
+
+1. `GET /backup` 下载 zip
+2. `POST /restoreBackup`（body 为 zip；需要自动重启时加 `?restart=1`）
+
+#### 接口清单 /llms.txt
+
+`GET /llms.txt` 返回由应用内路由表自动生成的纯文本接口说明，包含方法、路径、参数、鉴权与危险标记，
+可直接交给 AI 或脚本解析。
+
+#### 备份与恢复
+
+`GET /backup` 生成并下载备份 zip（与“局域网发送”使用同一套内容，不包含需要密码的 Cookie 备份）。
+
+```
+URL = http://127.0.0.1:1122/backup
+Method = GET
+Headers = X-Legado-Token: <令牌>
+```
+
+恢复有两种投递方式。两者都必须先配置并携带访问令牌（不受「访问令牌保护」开关影响），
+且需在「设置 → 其它设置 → 危险操作开关」中显式开启。单次上传上限 512 MB。
+
+```
+# 直接上传 zip（restart/mode 是 query 参数，body 是原始 zip）
+URL = http://127.0.0.1:1122/restoreBackup?restart=1&mode=lan
+Method = POST
+Headers = X-Legado-Token: <令牌>, Content-Type: application/octet-stream
+Body = zip 二进制
+
+# 让设备自行下载
+URL = http://127.0.0.1:1122/restoreBackupFromUrl
+Method = POST
+Headers = X-Legado-Token: <令牌>, Content-Type: application/json
+Body = {"url":"http://nas/backup.zip","restart":false,"mode":"lan"}
+```
+
+- `mode`：`lan`（默认，与 `GET /backup` 的产出一致）或 `full`（应用内“备份”生成的完整备份，
+  包含 Cookie/服务器配置等，可能需要先设置备份密码）
+- **`GET /backup` 下载的 zip 必须用默认的 `mode=lan`**；对局域网 zip 用 `mode=full` 会按完整备份语义恢复，
+  书籍 `variable` 可能被覆盖为空
+- 恢复前会自动生成一份 pre-restore 备份，保留最近 3 份（`filesDir/web_restore/pre/`）；
+  `mode=full` 时优先生成完整备份，缺少备份密码时回退为局域网语义（响应中的 `preRestoreMode` 会标明）
+- `restart=1`（或 JSON 中 `"restart":true`）时尽力自动重启；**应用在后台时不会杀进程也不会自动拉起**，
+  响应会返回 `restartScheduled:false` 和 `restartSkipped:app_in_background`，需要调用方自行启动应用
+- 恢复会覆盖书源、书架、阅读进度、阅读设置等数据；`mode=lan` 时不会恢复 Cookie、服务器配置和部分偏好项
+
+#### 危险操作开关
+
+「设置 → 其它设置 → 危险操作开关」默认关闭。关闭时以下接口直接拒绝：
+
+- `POST /restoreBackup`、`POST /restoreBackupFromUrl`
+- `POST /deleteBookSources`、`POST /deleteBook`、`POST /deleteRssSources`、`POST /deleteReplaceRule`
+- `POST /saveBookSources?mode=replace`（覆盖式导入）
+
+以上接口无论「访问令牌保护」是否开启，都必须先配置并携带正确的访问令牌。
 
 ### [Content Provider](/app/src/main/java/io/legado/app/api/ReaderProvider.kt)
 
