@@ -1394,6 +1394,8 @@
     <string name="webdav_book_auto_upload_s">Upload imported local books to the WebDAV books directory so other devices can read them directly</string>
     <string name="web_service_wake_lock">WebService Wake up Lock</string>
     <string name="web_service_wake_lock_summary">The wake-up lock is enabled when the web service is enabled, and some phones will be killed when the wake-up lock is enabled.</string>
+    <string name="web_dangerous_ops">Allow dangerous Web operations</string>
+    <string name="web_dangerous_ops_summary">When enabled, the Web API can restore backups and overwrite data. Keep it off unless needed.</string>
     <string name="read_aloud_wake_lock">Read aloud service wake-up lock</string>
     <string name="read_aloud_wake_lock_summary">The wake-up lock is enabled when reading aloud is enabled, and the wake-up lock on some mobile phones will be killed in the background.</string>
     <string name="audio_play_wake_lock">Audio service wake-up lock</string>

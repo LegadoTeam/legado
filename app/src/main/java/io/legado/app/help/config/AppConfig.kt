@@ -568,6 +568,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.webPort, value)
         }
 
+    /** Web 接口的危险操作总开关：默认关闭，只读接口不受影响 */
+    val webDangerousOps: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.webDangerousOps, false)
+
     var mcpPort: Int
         get() = appCtx.getPrefInt(PreferKey.mcpPort, 1236)
         set(value) {
