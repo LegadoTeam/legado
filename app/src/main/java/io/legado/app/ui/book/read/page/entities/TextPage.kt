@@ -221,17 +221,23 @@ data class TextPage(
      * @param aloudSpanStart 朗读文字开始位置
      */
     fun upPageAloudSpan(aloudSpanStart: Int) {
-        var lineStart = 0
+        removePageAloudSpan()
+        val lineIndex = findReadAloudLineIndex(
+            lineCount = textLines.size,
+            contentLength = text.length,
+            position = aloudSpanStart
+        ) { textLines[it].pagePosition }
+        if (lineIndex < 0) return
+
         var inParagraph = false
-        hasReadAloudSpan = false
-        for (line in textLines) {
-            val lineLength = line.text.length + if (line.isParagraphEnd) 1 else 0
-            val startsHere = aloudSpanStart >= lineStart && aloudSpanStart < lineStart + lineLength
+        for (index in textLines.indices) {
+            val line = textLines[index]
+            val startsHere = index == lineIndex
             if (startsHere) inParagraph = true
             line.isReadAloud = inParagraph
             if (inParagraph) hasReadAloudSpan = true
             if (inParagraph) {
-                var columnStart = lineStart
+                var columnStart = line.pagePosition
                 for (column in line.columns) {
                     if (column is TextBaseColumn) {
                         column.isReadAloud = !startsHere || columnStart + column.positionLength > aloudSpanStart
@@ -240,7 +246,6 @@ data class TextPage(
                 }
             }
             if (line.isParagraphEnd) inParagraph = false
-            lineStart += lineLength
         }
     }
 
