@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.text.SpannableString
 import android.text.Spanned
@@ -48,7 +49,8 @@ class ReadAloudControls(
     private var movement = 0f
     private var wasFollowing = true
     private var running = false
-    private var labelTint: Int? = null
+    private var actionTint: Int? = null
+    private val pauseFeedback = binding.ivPauseAloud.background
     private var dragging = false
     private var downX = 0f
     private var downY = 0f
@@ -118,12 +120,12 @@ class ReadAloudControls(
         binding.ivPauseAloud.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        // At low opacity the reader text can show directly through the action labels.
+        // At low opacity the reader text can show directly through labels and icons.
         val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
         val tint = if (opacity < .65f) ColorUtils.withAlpha(contrast, .85f * (1f - opacity / .65f)) else null
         for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
             label.setTextColor(foreground)
-            if (labelTint == tint) continue
+            if (actionTint == tint) continue
             if (tint != null) {
                 // Protect only the glyph area, leaving the user's bar opacity intact.
                 label.text = SpannableString(label.text.toString()).apply {
@@ -135,7 +137,21 @@ class ReadAloudControls(
                 label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             }
         }
-        labelTint = tint
+        if (actionTint != tint) {
+            fun iconBacking() = tint?.let { color ->
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                }
+            }
+            binding.ivBackToSpeech.background = iconBacking()
+            binding.ivReadFromHere.background = iconBacking()
+            binding.ivPauseAloud.background = iconBacking()?.let { circle ->
+                val feedback = pauseFeedback?.constantState?.newDrawable(context.resources)
+                if (feedback == null) circle else LayerDrawable(arrayOf(circle, feedback))
+            } ?: pauseFeedback
+            actionTint = tint
+        }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         updateSize(showPause)
         position()

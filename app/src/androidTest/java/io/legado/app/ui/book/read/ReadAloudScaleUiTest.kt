@@ -240,6 +240,12 @@ class ReadAloudScaleUiTest {
             assertEquals(1f, bar.alpha, 0f)
             assertEquals(0f, bar.elevation, 0f)
             assertEquals(0, Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
+            for (id in listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here)) {
+                val icon = activity.findViewById<ImageView>(id)
+                val backing = icon.background as GradientDrawable
+                assertTrue(icon.isShown)
+                assertTrue(Color.alpha(backing.color!!.defaultColor) >= 210)
+            }
             for (id in listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here)) {
                 val label = activity.findViewById<TextView>(id)
                 assertTrue(label.isShown)
@@ -258,7 +264,9 @@ class ReadAloudScaleUiTest {
         }
         prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 100).commit()
         await("opaque background no longer needs a contrasting shadow") { activity ->
-            listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
+            listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here).all {
+                activity.findViewById<ImageView>(it).background == null
+            } && listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
                 val label = activity.findViewById<TextView>(it)
                 val spans = label.text as? Spanned
                 label.shadowRadius == 0f &&
