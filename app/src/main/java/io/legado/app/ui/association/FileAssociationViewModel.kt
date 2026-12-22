@@ -11,6 +11,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.AppPattern.bookFileRegex
 import io.legado.app.constant.AppPattern.jsFileRegex
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HighlightRuleFile
 import io.legado.app.model.localBook.LocalBook
@@ -240,6 +241,7 @@ class FileAssociationViewModel(application: Application, private val savedState:
         withContext(Main) {
             savedState["localBookStaging"] = staging.path
             savedState["openSingleLocalBook"] = openSingle
+            if (openSingle) savedState["openedLocalBookUri"] = uris.single()
             openSingleLocalBook = openSingle
             updateLocalSelection(items.map { it.file.uri })
             pendingLocalBooks = items
@@ -293,11 +295,18 @@ class FileAssociationViewModel(application: Application, private val savedState:
         localBookDestination.value = false
         savedState["localBookDestination"] = false
         importingLocalBooks.value = true
+        val source = if (openSingleLocalBook) savedState.get<Uri>("openedLocalBookUri") else null
         execute {
+            val original = source?.let { findOpenedLocalBook(it, pendingLocalBooks.single().file, directory) }
+            if (original != null) {
+                // Opening a shelf entry must not invalidate its chapters and cover as a reimport would.
+                val book = appDb.bookDao.getBook(FileDoc.fromUri(original, false).toString())
+                if (book != null) return@execute listOf(book) to true
+            }
             val copies = linkedMapOf<Uri, Book>()
             pendingLocalBooks.forEach { item ->
                 kotlin.runCatching {
-                    val uri = copySharedLocalBook(item.file, directory)
+                    val uri = original ?: copySharedLocalBook(item.file, directory)
                     val preview = checkNotNull(item.preview)
                         .copy(bookUrl = FileDoc.fromUri(uri, false).toString())
                     item.preview.coverUrl?.let { coverPath ->
@@ -312,10 +321,12 @@ class FileAssociationViewModel(application: Application, private val savedState:
                 }.onFailure { AppLog.put("复制分享书籍失败\n${it.localizedMessage}", it) }
             }
             val (_, books) = LocalBook.importFiles(copies.keys.toList(), copies)
-            books
-        }.onSuccess { books ->
-            context.toastOnUi(context.getString(R.string.shared_local_books_copied,
-                books.size, pendingLocalBooks.size - books.size))
+            books to (original != null)
+        }.onSuccess { (books, reused) ->
+            if (!reused) {
+                context.toastOnUi(context.getString(R.string.shared_local_books_copied,
+                    books.size, pendingLocalBooks.size - books.size))
+            }
             if (openSingleLocalBook) openBookLiveData.value = books.single()
             else importedLocalBooks.value = true
         }.onError {

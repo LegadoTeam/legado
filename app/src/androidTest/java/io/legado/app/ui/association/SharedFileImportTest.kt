@@ -61,6 +61,7 @@ import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.import.local.ImportBookActivity
 import io.legado.app.ui.file.HandleFileActivity
 import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.runBlocking
@@ -737,6 +738,50 @@ class SharedFileImportTest {
             await { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
             assertTrue(archive.isFile)
         }
+    }
+
+    @Test(timeout = 120_000) fun openWithReadsOriginalInBookFolderWithoutCreatingAnotherCopy() {
+        val folder = File(directory, "books")
+        val text = "OPEN_ORIGINAL $id\n".repeat(20)
+        val original = File(folder, "original-$id.txt").apply { writeText(text) }
+        repeat(2) { round ->
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(providerUri(original), "text/plain")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .setComponent(ComponentName(context, FileAssociationActivity::class.java))
+            ActivityScenario.launch<FileAssociationActivity>(intent).use {
+                await { appDb.bookDao.has(original.path) }
+                val book = appDb.bookDao.getBook(original.path)!!
+                if (round == 0) books.add(book)
+                awaitReader(book)
+                assertTrue(ReadBook.curTextChapter!!.pages.any { it.text.contains("OPEN_ORIGINAL") })
+                assertEquals(listOf(original), folder.listFiles()!!.toList())
+                assertEquals(text, original.readText())
+                if (round == 1) screenshot("open-with-original-book")
+                closeReaders()
+            }
+        }
+    }
+
+    @Test fun openWithRequiresTheSameReadableFileAndAnUnchangedSnapshot() {
+        val folder = File(directory, "books")
+        val destination = Uri.fromFile(folder)
+        val original = File(folder, "file-$id.txt").apply { writeText("original") }
+        val other = original.copyTo(File(directory, original.name))
+        val snapshot = FileDoc.fromFile(original.copyTo(File(directory, "staged/${original.name}")))
+        val originalUri = Uri.fromFile(original)
+        assertEquals(originalUri, findOpenedLocalBook(originalUri, snapshot, destination))
+        val otherUri = providerUri(other)
+        assertNull(findOpenedLocalBook(otherUri, snapshot, destination))
+        other.writeText("distinct")
+        assertNull(findOpenedLocalBook(otherUri, FileDoc.fromFile(other), destination))
+        assertTrue(other.delete())
+        assertNull(findOpenedLocalBook(otherUri, snapshot, destination))
+        original.writeText("modified")
+        assertNull(findOpenedLocalBook(originalUri, snapshot, destination))
+        val copy = copySharedLocalBook(snapshot, destination)
+        assertNotEquals(originalUri, copy)
+        assertEquals("original", File(copy.path!!).readText())
+        assertEquals("modified", original.readText())
     }
 
     @Test(timeout = 120_000) fun cancelledPathReturnsToPreviewAndExplicitDefaultIsSharedWithOpenWith() {

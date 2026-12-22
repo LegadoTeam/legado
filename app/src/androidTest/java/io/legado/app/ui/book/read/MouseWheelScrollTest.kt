@@ -33,6 +33,7 @@ import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -166,6 +167,7 @@ class MouseWheelScrollTest {
         awaitReader { it.readerView.curPage.textPage.index == before - 1 }
     }
 
+    @SuppressLint("RestrictedApi")
     @Test
     fun readerSettingsGroupControlsAndKeepDependentValuesWhenDisabled() {
         assertTrue(preferences.edit()
@@ -186,6 +188,7 @@ class MouseWheelScrollTest {
             val screen = fragment.preferenceScreen
             val rows = (0 until screen.preferenceCount).map { screen.getPreference(it) }
             val keys = rows.mapNotNull { it.key }
+            assertEquals(if (CanvasRecorderFactory.isSupport) 42 else 41, keys.size)
             assertEquals(keys.distinct(), keys)
             val sections = mapOf(
                 PreferKey.screenOrientation to R.string.reader_settings_display,
@@ -195,9 +198,10 @@ class MouseWheelScrollTest {
                 "customReaderMenu" to R.string.reader_settings_menus,
                 PreferKey.autoChangeSource to R.string.other
             )
+            val headings = rows.filterIsInstance<PreferenceCategory>()
             assertEquals(
                 sections.values.map { activity.getString(it) },
-                rows.filterIsInstance<PreferenceCategory>().map { it.title.toString() }
+                headings.map { it.title.toString() }
             )
             for ((key, title) in sections) {
                 val index = rows.indexOfFirst { it.key == key }
@@ -208,6 +212,7 @@ class MouseWheelScrollTest {
             for ((key, dependentKey) in dependencies) {
                 val parent = screen.findPreference<SwitchPreferenceCompat>(key)!!
                 val child = screen.findPreference<Preference>(dependentKey)!!
+                assertEquals(dependentKey, key, child.dependency)
                 val checked = parent.isChecked
                 try {
                     parent.isChecked = true
@@ -222,7 +227,12 @@ class MouseWheelScrollTest {
                     parent.isChecked = checked
                 }
             }
-            val headingIndex = rows.indexOfFirst { it.key == PreferKey.mouseWheelPage } - 1
+            val pageTurn = headings.single {
+                it.title.toString() == activity.getString(R.string.reader_settings_page_turn)
+            }
+            val adapter = fragment.listView.adapter as PreferenceGroupAdapter
+            val headingIndex = adapter.getPreferenceAdapterPosition(pageTurn)
+            assertTrue(headingIndex >= 0)
             (fragment.listView.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(headingIndex, 0)
         }
         awaitReader { speedSeekBar(it)?.isShown == true }

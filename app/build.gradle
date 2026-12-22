@@ -16,6 +16,16 @@ plugins {
 apply from: 'download.gradle'
 apply from: 'cronet-loader.gradle'
 
+// 可选：构建不含 Firebase / Google Play services 的“干净”包
+// 用法：./gradlew :app:assembleRelease -PcleanTelemetry=true
+def cleanTelemetry = project.findProperty("cleanTelemetry")?.toBoolean() ?: false
+if (cleanTelemetry) {
+    configurations.configureEach {
+        exclude group: "com.google.firebase"
+        exclude group: "com.google.android.gms"
+    }
+}
+
 static def releaseTime() {
     return new Date().format("yyMMddHH", TimeZone.getTimeZone("GMT+8"))
 }
