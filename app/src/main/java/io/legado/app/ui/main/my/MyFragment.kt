@@ -135,17 +135,23 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
             }
             preferenceScreen.addPreference(customization)
             applyVisibility()
-            findPreference<SwitchPreference>("webService")?.onLongClick {
-                if (!WebService.isRun) {
-                    return@onLongClick false
+            // 仅用户操作发送指令，服务状态回写不能触发第二次启动。
+            findPreference<SwitchPreference>(PreferKey.webService)?.let { web ->
+                web.setOnPreferenceChangeListener { _, enabled ->
+                    val context = requireContext()
+                    if (enabled == true) WebService.start(context) else WebService.stop(context)
+                    true
                 }
-                context?.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
-                    when (i) {
-                        0 -> context?.sendToClip(it.summary.toString())
-                        1 -> context?.openUrl(it.summary.toString())
+                web.onLongClick {
+                    if (!WebService.isRun) return@onLongClick false
+                    context?.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
+                        when (i) {
+                            0 -> context?.sendToClip(it.summary.toString())
+                            1 -> context?.openUrl(it.summary.toString())
+                        }
                     }
+                    true
                 }
-                true
             }
             observeEventSticky<String>(EventBus.WEB_SERVICE) {
                 findPreference<SwitchPreference>(PreferKey.webService)?.let {
@@ -158,6 +164,11 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 }
             }
             findPreference<SwitchPreference>(PreferKey.mcpService)?.let {
+                it.setOnPreferenceChangeListener { _, enabled ->
+                    val context = requireContext()
+                    if (enabled == true) McpService.start(context) else McpService.stop(context)
+                    true
+                }
                 it.isChecked = McpService.isRun
                 it.summary = if (McpService.isRun) {
                     McpService.hostAddress
@@ -216,22 +227,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                         setOf("check_update", "check_beta_update")).orEmpty()
                     applyVisibility()
                 }
-                PreferKey.webService -> {
-                    if (requireContext().getPrefBoolean("webService")) {
-                        WebService.start(requireContext())
-                    } else {
-                        WebService.stop(requireContext())
-                    }
-                }
-
-                PreferKey.mcpService -> {
-                    if (requireContext().getPrefBoolean(PreferKey.mcpService)) {
-                        McpService.start(requireContext())
-                    } else {
-                        McpService.stop(requireContext())
-                    }
-                }
-
                 PreferKey.autoTaskService -> {
                     val appContext = requireContext().applicationContext
                     if (appContext.getPrefBoolean(PreferKey.autoTaskService)) {

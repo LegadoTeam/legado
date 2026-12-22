@@ -19,6 +19,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -163,16 +164,22 @@ class ParagraphChapterNavigationUiTest {
             swipe(list, forward = false)
             assertEquals(1, ReadBook.durChapterIndex)
         }
-        enableNavigation()
-        toTop()
-        onActivity {
-            assertFalse(hasAction(list(it), AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
-            swipe(list(it), forward = false)
-            // A second touch while the target layout is pending must not skip another chapter.
-            swipe(list(it), forward = false)
-            assertEquals(0, ReadBook.durChapterIndex)
+        withReaderProgressMarker(requireNotNull(ReadBook.book)) {
+            enableNavigation()
+            toTop()
+            onActivity {
+                assertFalse(hasAction(list(it), AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+                swipe(list(it), forward = false)
+                // A second touch while the target layout is pending must not skip another chapter.
+                swipe(list(it), forward = false)
+                assertEquals(0, ReadBook.durChapterIndex)
+            }
+            awaitLastItem(0)
+            onActivity {
+                val position = ReadBook.curTextChapter!!.paragraphItems.last().chapterPosition
+                assertTrue(EnhancedProgressSync.hasPendingChange(requireNotNull(ReadBook.book), 0, position))
+            }
         }
-        awaitLastItem(0)
         onActivity {
             assertEquals(ReadBook.curTextChapter!!.paragraphItems.size, list(it).adapter!!.itemCount)
             assertTrue(visibleText(list(it)).all { text -> !text.contains("CHAPTER-1") })

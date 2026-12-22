@@ -23,9 +23,11 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
+import io.legado.app.ui.book.info.recordBookInfoNavigation
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.page.ContentTextView
@@ -85,6 +87,69 @@ class MouseWheelScrollTest {
             }
         }
         assertTrue(editor.commit())
+    }
+
+    @Test
+    fun bookInfoDistinguishesAnUnchangedEntryFromAChapterOrBookmarkJump() {
+        book.totalChapterNum = 16
+        book.durChapterIndex = 14
+        book.durChapterPos = 32
+        withReaderProgressMarker(book) {
+            assertFalse(recordBookInfoNavigation(book, 14, 32))
+            assertFalse(EnhancedProgressSync.hasPendingChange(book))
+            assertTrue(recordBookInfoNavigation(book, 14, 8))
+            assertTrue(EnhancedProgressSync.hasPendingChange(book, 14, 8))
+            assertTrue(recordBookInfoNavigation(book, 7, 0))
+            assertTrue(EnhancedProgressSync.hasPendingChange(book, 7, 0))
+        }
+    }
+
+    @Test
+    fun restoringScrollDoesNotRecordMovementButSearchCaptureAfterScrollingDoes() {
+        launchReader(PageAnim.scrollPageAnim)
+        withReaderProgressMarker(book) {
+            scenario!!.onActivity { activity ->
+                val view = activity.readerView
+                val page = view.curPage
+                val target = page.textPage.lines.drop(1).first { it.charSize > 1 }
+                val restored = target.chapterPosition + 1
+                ReadBook.durChapterPos = restored
+                page.setContent(page.textPage, resetPageOffset = true, chapterPosition = restored)
+                assertEquals(target.chapterPosition, view.getReadPosition()?.second?.chapterPosition)
+                view.updateScrollReadPosition()
+                assertEquals(restored, ReadBook.durChapterPos)
+                assertFalse(EnhancedProgressSync.hasPendingChange(book))
+
+                page.scroll(-(page.textPage.height / 3).toInt())
+                val visible = checkNotNull(view.getReadPosition()).second.chapterPosition
+                assertTrue(visible > restored)
+                // Search captures the scroll position before the activity pauses.
+                view.updateScrollReadPosition()
+                view.updateScrollReadPosition()
+                assertTrue(EnhancedProgressSync.hasPendingChange(book, 0, visible))
+            }
+        }
+    }
+
+    @Test
+    fun highlightJumpRecordsTheResolvedAnchorInsteadOfTheOriginalOffset() {
+        launchReader(PageAnim.coverPageAnim)
+        withReaderProgressMarker(book) {
+            val target = "Line 12:"
+            scenario!!.onActivity {
+                ReadBook.openChapter(0, 1, highlightLayoutTitleLength = 0, highlightAnchorText = target)
+            }
+            awaitReader {
+                ReadBook.curTextChapter?.isCompleted == true &&
+                    EnhancedProgressSync.hasPendingChange(book, 0, ReadBook.durChapterPos)
+            }
+            val chapter = checkNotNull(ReadBook.curTextChapter)
+            val offset = chapter.pages.flatMap { it.lines }.first { target in it.text }.let {
+                it.chapterPosition + it.text.indexOf(target)
+            }
+            assertTrue(offset > 1)
+            assertEquals(offset, ReadBook.durChapterPos)
+        }
     }
 
     @Test

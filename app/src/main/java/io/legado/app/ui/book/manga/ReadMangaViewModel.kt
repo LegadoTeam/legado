@@ -274,8 +274,10 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
     fun openChapter(index: Int, durChapterPos: Int = 0) {
         if (index < ReadManga.chapterSize) {
             ReadManga.showLoading()
+            val moved = ReadManga.durChapterIndex != index || ReadManga.durChapterPos != durChapterPos
             ReadManga.durChapterIndex = index
             ReadManga.durChapterPos = durChapterPos
+            if (moved) ReadManga.markProgressChanged()
             ReadManga.saveRead()
             ReadManga.loadContent()
         }
