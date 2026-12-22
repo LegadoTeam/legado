@@ -175,7 +175,7 @@ class EpubHierarchyNavigationTest {
                     reader.onActivity { it.openChapterList() }
                     await { rows()?.size == 10 }
                     clickNode(-9)
-                    await { ReadBook.durChapterIndex == 8 && ReadBook.curTextChapter?.chapter?.url == "OEBPS/Text/09.html" }
+                    awaitReaderChapter(8, "OEBPS/Text/09.html")
                     screenshot("epub-hierarchy-reader-extra")
                     assertEquals(identities, identities(book))
                     assertEquals(listOf(bookmark), appDb.bookmarkDao.getByBook(book.name, book.author))
@@ -216,7 +216,7 @@ class EpubHierarchyNavigationTest {
                 reader.onActivity { it.openChapterList() }
                 await { rows()?.size == 5 }
                 clickNode(-4)
-                await { ReadBook.durChapterIndex == 1 && ReadBook.curTextChapter?.chapter?.url == "OEBPS/a.xhtml#cut" }
+                awaitReaderChapter(1, "OEBPS/a.xhtml#cut")
                 val chapter = ReadBook.curTextChapter!!.chapter
                 val content = EpubFile.getContent(book, chapter).orEmpty()
                 assertTrue(content.contains("SECOND_ONLY") && content.contains("TAIL_AFTER_SHARED_ID"))
@@ -259,6 +259,18 @@ class EpubHierarchyNavigationTest {
     }
     private fun tocIntent(book: Book) = Intent(context, TocActivity::class.java).putExtra("bookUrl", book.bookUrl)
     private fun readerIntent(book: Book) = Intent(context, ReadBookActivity::class.java).putExtra("bookUrl", book.bookUrl)
+
+    private fun awaitReaderChapter(index: Int, url: String) = await {
+        // The selected chapter can already be current while the directory is still closing.
+        var ready = false
+        instrumentation.runOnMainSync {
+            val chapter = ReadBook.curTextChapter
+            ready = ReadBook.durChapterIndex == index && chapter?.isCompleted == true &&
+                chapter.chapter.url == url && ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(Stage.RESUMED).any { it is ReadBookActivity && it.hasWindowFocus() }
+        }
+        ready
+    }
 
     private fun rows(): List<TocListItem>? {
         var items: List<TocListItem>? = null
