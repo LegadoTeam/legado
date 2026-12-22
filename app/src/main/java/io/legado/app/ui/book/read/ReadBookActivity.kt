@@ -336,6 +336,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
     private var reviewSummaryAppliedKey: String? = null
     private var reviewSummaryLoadingKey: String? = null
+    private var reviewColumnsCleared = false
     private var lastReviewDialogRequestAt = 0L
     private var reviewSummaryRequestToken = 0L
     private val reviewSummaryCache = object :
@@ -1330,6 +1331,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         reviewSummaryRequestToken++
         reviewSummaryAppliedKey = null
         reviewSummaryLoadingKey = null
+        reviewColumnsCleared = false
         synchronized(reviewSummaryCache) {
             reviewSummaryCache.clear()
         }
@@ -2626,11 +2628,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
 
-        reviewSummaryLoadingKey = key
-        val requestToken = ++reviewSummaryRequestToken
-        if (reviewSummaryAppliedKey != key) {
-            ChapterProvider.clearReviewProviders()
-        }
+        val requestToken = beginReviewSummaryLoad(key)
         Coroutine.async(lifecycleScope, IO) {
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
                 ?: return@async null
@@ -2707,11 +2705,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
 
-        reviewSummaryLoadingKey = key
-        val requestToken = ++reviewSummaryRequestToken
-        if (reviewSummaryAppliedKey != key) {
-            ChapterProvider.clearReviewProviders()
-        }
+        val requestToken = beginReviewSummaryLoad(key)
         Coroutine.async(lifecycleScope, IO) {
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
                 ?: return@async null
@@ -2761,7 +2755,18 @@ class ReadBookActivity : BaseReadBookActivity(),
         reviewSummaryRequestToken++
         reviewSummaryAppliedKey = null
         reviewSummaryLoadingKey = null
+        reviewColumnsCleared = false
         ChapterProvider.clearReviewProviders()
+    }
+
+    private fun beginReviewSummaryLoad(key: String): Long {
+        reviewSummaryLoadingKey = key
+        val requestToken = ++reviewSummaryRequestToken
+        // 清除旧列只会使绘制缓存失效。即使新统计为空，也要在应用时重绘一次。
+        if (reviewSummaryAppliedKey != key && ChapterProvider.clearReviewProviders()) {
+            reviewColumnsCleared = true
+        }
+        return requestToken
     }
 
     private fun applyReviewSummary(
@@ -2769,7 +2774,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         chapterIndex: Int,
         result: ReviewRuleParser.SummaryResult
     ) {
-        ChapterProvider.setReviewProviders(
+        val columnsChanged = ChapterProvider.setReviewProviders(
             countProvider = { targetChapterIndex, reviewId ->
                 if (targetChapterIndex == chapterIndex) result.counts[reviewId] ?: 0 else 0
             },
@@ -2779,7 +2784,10 @@ class ReadBookActivity : BaseReadBookActivity(),
             chapterIndex = chapterIndex,
         )
         reviewSummaryAppliedKey = key
-        binding.readView.upContent(relativePosition = 0, resetPageOffset = false)
+        if (columnsChanged || reviewColumnsCleared) {
+            reviewColumnsCleared = false
+            binding.readView.upContent(relativePosition = 0, resetPageOffset = false)
+        }
     }
 
     private fun prefetchAdjacentReviewSummary(
