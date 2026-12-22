@@ -1,6 +1,7 @@
 package io.legado.app.service
 
 import io.legado.app.ui.book.read.paragraph.ParagraphItem
+import io.legado.app.ui.book.read.paragraph.ParagraphItems
 import io.legado.app.ui.book.read.paragraph.ParagraphPositionRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,22 @@ class ParagraphSpeechQueueTest {
         id = id, text = text, chapterPosition = position,
         positionRanges = listOf(ParagraphPositionRange(0, text.length, position))
     )
+
+    @Test
+    fun tableSpeechAndPrefetchPreserveOffsetsAndLeaveProseAlone() {
+        val items = ParagraphItems().apply {
+            beginBlock("table", tableRow = true)
+            appendText("┃甲", 0)
+            appendText("┃乙┃", 2)
+            beginBlock("prose")
+            appendText("│甲│乙│", 6)
+        }.build(11)
+        val queue = ParagraphSpeechQueue.build(items, 100)
+        assertEquals(listOf(" 甲 乙 ", "│甲│乙│"), queue.map { it.text })
+        assertEquals(queue, ParagraphSpeechQueue.buildPrefetch(items, 100, 2))
+        assertEquals("┃甲┃乙┃", items.first().text)
+        assertEquals(3, queue.first().item.canonicalPositionAt(queue.first().text.indexOf('乙')))
+    }
 
     @Test
     fun mixedContentRetainsItemOrderAndCanonicalOffsets() {
