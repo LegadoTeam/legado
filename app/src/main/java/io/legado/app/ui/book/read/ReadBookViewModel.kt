@@ -107,8 +107,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.inBookshelf = intent.getBooleanExtra("inBookshelf", true)
             val hasHighlightTarget =
                 intent.hasExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
+            val pdfPage = intent.getIntExtra(TocActivityResult.EXTRA_PDF_PAGE_INDEX, -1).takeIf { it >= 0 }
             ReadBook.chapterChanged =
-                intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget
+                intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget || pdfPage != null
             val bookUrl = intent.getStringExtra("bookUrl")
             val book = when {
                 bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
@@ -128,14 +129,15 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             val highlightAnchorText = intent.takeIf { hasHighlightTarget }
                 ?.getStringExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
             if (index >= 0 && chapterPos >= 0) { //从目录定位正文，有进度传递
-                if (hasHighlightTarget) {
+                if (hasHighlightTarget || pdfPage != null) {
+                    intent.removeExtra(TocActivityResult.EXTRA_PDF_PAGE_INDEX)
                     intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
                     intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
                     intent.removeExtra("index")
                     intent.removeExtra("chapterPos")
                 }
                 ReadBook.saveCurrentBookProgress() //启用恢复进度提示
-                openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText)
+                openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText, pdfPage)
             }
         }.onSuccess {
             success?.invoke()
