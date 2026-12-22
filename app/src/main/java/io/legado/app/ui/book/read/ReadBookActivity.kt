@@ -3422,6 +3422,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         highlightPopup?.dismiss()
         binding.readView.onDestroy()
         val wasCurrentReader = ReadBook.unregister(this)
+        if (wasCurrentReader) ChapterProvider.cancelPendingViewSize()
         handler.removeCallbacksAndMessages(null) // 清理Handler消息
         if (wasCurrentReader && !ReadBook.inBookshelf && !isChangingConfigurations) {
             viewModel.removeFromBookshelf(null)

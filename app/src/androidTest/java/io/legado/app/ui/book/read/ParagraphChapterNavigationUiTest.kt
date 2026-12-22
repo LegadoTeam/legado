@@ -24,6 +24,8 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
+import io.legado.app.ui.book.read.page.ContentTextView
+import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.paragraph.ParagraphItem
 import io.legado.app.ui.book.read.paragraph.ParagraphReadView
@@ -75,6 +77,10 @@ class ParagraphChapterNavigationUiTest {
             ReadBookConfig.shareLayout = false
             ReadBookConfig.isComic = false
             ReadBookConfig.readStyleSelect = 0
+            // Simulate a previous reader with the same width and a shorter window.
+            val display = context.resources.displayMetrics
+            ChapterProvider.upViewSize(display.widthPixels, display.heightPixels / 2)
+            ChapterProvider.applyPendingViewSize()
         }
         textFile = File.createTempFile("paragraph-navigation-", ".txt", context.cacheDir)
         val contents = (0..2).map { chapter ->
@@ -147,6 +153,10 @@ class ParagraphChapterNavigationUiTest {
     @Test fun defaultOffKeepsNativeBoundaryAndEnablingAllowsOneChapterPerTouch() {
         onActivity {
             assertFalse(AppConfig.paragraphReadChapterSwipe)
+            val page = it.findViewById<ReadView>(R.id.read_view).curPage
+            val content = page.findViewById<ContentTextView>(R.id.content_text_view)
+            assertEquals("The initial layout must use this reader's height",
+                content.height, ChapterProvider.viewHeight)
             val list = list(it)
             assertFalse(hasAction(list, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
             list.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null)
