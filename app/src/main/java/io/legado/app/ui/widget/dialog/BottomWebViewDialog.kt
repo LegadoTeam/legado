@@ -11,7 +11,6 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
-import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -35,6 +34,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -1180,9 +1180,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     }
 
     inner class CustomWebViewClient : WebViewClient() {
-        private val heifResponseCache = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
-            override fun sizeOf(key: String, value: ByteArray): Int = value.size
-        }
+        private val heifResponseCache = HeifResponseCache()
 
         override fun shouldOverrideUrlLoading(
             view: WebView?, request: WebResourceRequest?
@@ -1248,44 +1246,14 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 } == true
             ) {
                 val sourceOrigin = source?.getKey()
-                val cacheKey = "${sourceOrigin.orEmpty()}\u0000$url"
-                val cached = heifResponseCache.get(cacheKey)
-                val converted = if (cached != null) {
-                    WebResourceResponse(
-                        "image/png",
-                        null,
-                        ByteArrayInputStream(cached)
-                    )
-                } else {
-                    runBlocking(IO) {
-                        val target = runCatching {
-                            ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
-                                .disallowHardwareConfig()
-                                .submit(2048, 2048)
-                        }.getOrNull() ?: return@runBlocking null
-                        try {
-                            val bitmap = target.get(10, TimeUnit.SECONDS)
-                            ByteArrayOutputStream().use { output ->
-                                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                                    null
-                                } else {
-                                    val bytes = output.toByteArray()
-                                    heifResponseCache.put(cacheKey, bytes)
-                                    WebResourceResponse(
-                                        "image/png",
-                                        null,
-                                        ByteArrayInputStream(bytes)
-                                    )
-                                }
-                            }
-                        } catch (_: Exception) {
-                            null
-                        } finally {
-                            Glide.with(appCtx).clear(target)
-                        }
+                val bytes = runBlocking {
+                    heifResponseCache.getOrConvert(sourceOrigin, url) {
+                        withContext(IO) { convertHeif(url, sourceOrigin) }
                     }
                 }
-                if (converted != null) return converted
+                if (bytes != null) {
+                    return WebResourceResponse("image/png", null, ByteArrayInputStream(bytes))
+                }
             }
             if (request.isForMainFrame) {
                 if (!preloadJs.isNullOrEmpty()) {
@@ -1308,6 +1276,23 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             }
             return super.shouldInterceptRequest(view, request)
         }
+
+        private fun convertHeif(url: String, sourceOrigin: String?): ByteArray? {
+            val target = ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
+                .disallowHardwareConfig()
+                // Bound both axes without enlarging small illustrations before PNG encoding.
+                .downsample(DownsampleStrategy.CENTER_INSIDE)
+                .submit(2048, 2048)
+            try {
+                val bitmap = target.get(10, TimeUnit.SECONDS)
+                val output = ByteArrayOutputStream()
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) return null
+                return output.toByteArray()
+            } finally {
+                Glide.with(appCtx).clear(target)
+            }
+        }
+
         private val webCookieManager by lazy { android.webkit.CookieManager.getInstance() }
         private suspend fun getModifiedContentWithJs(url: String, request: WebResourceRequest): WebResourceResponse? {
             try {
