@@ -16,7 +16,7 @@
 
 ### Web
 
-以下说明假设您的操作在本机进行，且开放端口为1122。  
+以下说明假设您的操作在本机进行，且开放端口为1122。\
 如果您要从远程计算机访问[阅读]()，请将`127.0.0.1`替换成手机IP。
 
 #### 插入单个书源
@@ -69,7 +69,7 @@ URL = http://127.0.0.1:1122/saveRssSources
 Method = POST
 ```
 
-请求BODY内容为`JSON`字符串，  
+请求BODY内容为`JSON`字符串，\
 格式参考[这个文件](/app/src/main/java/io/legado/app/data/entities/BookSource.kt)，**为数组格式**。
 
 #### 获取书源
