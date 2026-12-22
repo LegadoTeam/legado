@@ -38,6 +38,7 @@ import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.isPdf
+import io.legado.app.help.book.normalizeExportFileName
 import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.OkHttpModelLoader
@@ -353,7 +354,7 @@ class ExportBookService : BaseService() {
     }
 
     private data class SrcData(
-        val chapterTitle: String,
+        val chapterDir: String,
         val index: Int,
         val src: String
     )
@@ -374,6 +375,7 @@ class ExportBookService : BaseService() {
 
     private suspend fun exportTxt(fileDoc: FileDoc, book: Book) {
         val filename = book.getExportFileName("txt")
+        val bookDir = normalizeExportFileName("${book.name}_${book.author}")
         fileDoc.find(filename)?.delete()
 
         val bookDoc = fileDoc.createFileIfNotExist(filename)
@@ -387,9 +389,9 @@ class ExportBookService : BaseService() {
                         fileDoc.createFileIfNotExist(
                             "${it.index}-${MD5Utils.md5Encode16(it.src)}.jpg",
                             subDirs = arrayOf(
-                                "${book.name}_${book.author}",
+                                bookDir,
                                 "images",
-                                it.chapterTitle
+                                it.chapterDir
                             )
                         ).writeFile(vFile)
                     }
@@ -786,12 +788,13 @@ class ExportBookService : BaseService() {
         if (AppConfig.exportPictureFile) {
             //txt导出图片文件
             val srcList = arrayListOf<SrcData>()
+            val chapterDir = normalizeExportFileName(chapter.title, fallback = "chapter")
             content.split("\n").forEachIndexed { index, text ->
                 val matcher = AppPattern.imgPattern.matcher(text)
                 while (matcher.find()) {
                     matcher.group(1)?.let {
                         val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                        srcList.add(SrcData(chapter.title, index, src))
+                        srcList.add(SrcData(chapterDir, index, src))
                     }
                 }
             }
