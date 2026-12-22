@@ -49,7 +49,14 @@ class MouseWheelScrollTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val preferences = context.defaultSharedPreferences
-    private val savedPreferences = listOf(PreferKey.mouseWheelPage, PreferKey.mouseWheelScrollSpeed)
+    private val dependencies = listOf(
+        PreferKey.mouseWheelPage to PreferKey.mouseWheelScrollSpeed,
+        PreferKey.volumeKeyPage to PreferKey.volumeKeyPageOnPlay,
+        PreferKey.pullToToggleBookmark to PreferKey.pullBookmarkDistance,
+        PreferKey.textSelectAble to PreferKey.longPressSelectParagraph,
+        PreferKey.showReadTitleAddition to PreferKey.showReadTitleChapterNameOnly
+    )
+    private val savedPreferences = dependencies.flatMap { (parent, child) -> listOf(parent, child) }
         .associateWith { preferences.all[it] }
     private lateinit var file: File
     private lateinit var book: Book
@@ -161,6 +168,14 @@ class MouseWheelScrollTest {
 
     @Test
     fun readerSettingsGroupControlsAndKeepDependentValuesWhenDisabled() {
+        assertTrue(preferences.edit()
+            .putInt(PreferKey.mouseWheelScrollSpeed, 170)
+            .putBoolean(PreferKey.volumeKeyPageOnPlay, true)
+            .putInt(PreferKey.pullBookmarkDistance, 82)
+            .putBoolean(PreferKey.longPressSelectParagraph, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true)
+            .commit())
+        val saved = preferences.all
         launchReader(PageAnim.scrollPageAnim)
         scenario!!.onActivity {
             MoreConfigDialog().showNow(it.supportFragmentManager, "mouse-wheel-settings")
@@ -180,30 +195,29 @@ class MouseWheelScrollTest {
                 "customReaderMenu" to R.string.reader_settings_menus,
                 PreferKey.autoChangeSource to R.string.other
             )
+            assertEquals(
+                sections.values.map { activity.getString(it) },
+                rows.filterIsInstance<PreferenceCategory>().map { it.title.toString() }
+            )
             for ((key, title) in sections) {
                 val index = rows.indexOfFirst { it.key == key }
                 assertTrue(key, index > 0)
                 val heading = rows.take(index).last { it is PreferenceCategory }
                 assertEquals(key, activity.getString(title), heading.title.toString())
             }
-            val dependencies = listOf(
-                PreferKey.mouseWheelPage to PreferKey.mouseWheelScrollSpeed,
-                PreferKey.volumeKeyPage to PreferKey.volumeKeyPageOnPlay,
-                PreferKey.pullToToggleBookmark to PreferKey.pullBookmarkDistance,
-                PreferKey.textSelectAble to PreferKey.longPressSelectParagraph,
-                PreferKey.showReadTitleAddition to PreferKey.showReadTitleChapterNameOnly
-            )
             for ((key, dependentKey) in dependencies) {
                 val parent = screen.findPreference<SwitchPreferenceCompat>(key)!!
                 val child = screen.findPreference<Preference>(dependentKey)!!
                 val checked = parent.isChecked
-                val saved = preferences.all[dependentKey]
                 try {
-                    parent.isChecked = false
-                    assertFalse(dependentKey, child.isEnabled)
                     parent.isChecked = true
                     assertTrue(dependentKey, child.isEnabled)
-                    assertEquals(dependentKey, saved, preferences.all[dependentKey])
+                    parent.isChecked = false
+                    assertFalse(dependentKey, child.isEnabled)
+                    assertEquals(dependentKey, saved[dependentKey], preferences.all[dependentKey])
+                    parent.isChecked = true
+                    assertTrue(dependentKey, child.isEnabled)
+                    assertEquals(dependentKey, saved[dependentKey], preferences.all[dependentKey])
                 } finally {
                     parent.isChecked = checked
                 }
