@@ -11,6 +11,7 @@ object PreferKey {
     const val myMoreItems = "myMoreItems"
     const val language = "language"
     const val fontScale = "fontScale"
+    const val settingsTwoPane = "settingsTwoPane"
     const val themeMode = "themeMode"
     const val userAgent = "userAgent"
     const val customHosts = "customHosts"
