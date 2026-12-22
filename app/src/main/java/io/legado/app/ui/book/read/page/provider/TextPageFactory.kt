@@ -3,12 +3,12 @@ package io.legado.app.ui.book.read.page.provider
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.model.ReadAloud
-import io.legado.app.service.BaseReadAloudService
-import io.legado.app.utils.getPrefBoolean
 import io.legado.app.model.ReadBook
+import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.read.page.api.DataSource
 import io.legado.app.ui.book.read.page.api.PageFactory
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.utils.getPrefBoolean
 import splitties.init.appCtx
 
 class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource) {
@@ -105,8 +105,10 @@ class TextPageFactory(dataSource: DataSource) : PageFactory<TextPage>(dataSource
 
     private fun TextPage.prepareAloudSpan(): TextPage {
         // Adjacent pages can contain the same spoken natural paragraph.
-        if (!BaseReadAloudService.isPlay() || appCtx.getPrefBoolean(PreferKey.readAloudByPage) ||
-            textChapter.position != ReadAloud.readAloudChapterIndex
+        if (!hasReadAloudSpan) return this
+        if (!BaseReadAloudService.isPlay() || textChapter !== dataSource.currentChapter ||
+            textChapter.position != ReadAloud.readAloudChapterIndex ||
+            appCtx.getPrefBoolean(PreferKey.readAloudByPage)
         ) removePageAloudSpan()
         return this
     }

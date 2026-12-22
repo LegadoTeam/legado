@@ -1895,21 +1895,30 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun updateCrossPageAloudHighlight() {
-        if (paragraphModeActive || getPrefBoolean(PreferKey.readAloudByPage) ||
-            !BaseReadAloudService.isPlay()
+        if (paragraphModeActive || !BaseReadAloudService.isPlay() ||
+            getPrefBoolean(PreferKey.readAloudByPage)
         ) return
         val chapter = ReadBook.curTextChapter ?: return
-        val chapterStart = ReadAloud.readAloudChapterStart
-        if (chapterStart < 0 || ReadAloud.readAloudChapterIndex != ReadBook.durChapterIndex) {
-            chapter.pages.forEach { it.removePageAloudSpan() }
-        } else {
-            chapter.upParagraphAloudSpan(chapterStart)
-        }
+        val chapterStart = if (chapter.position == ReadAloud.readAloudChapterIndex) {
+            ReadAloud.readAloudChapterStart
+        } else -1
         binding.readView.run {
-            prevPage.invalidateContentView()
-            curPage.invalidateContentView()
-            nextPage.invalidateContentView()
-            submitRenderTask()
+            var redraw = false
+            chapter.upParagraphAloudSpan(chapterStart) { page ->
+                // 滚动模式由当前视图同时绘制本页和后两页。
+                if (isScroll) {
+                    if (page.index - curPage.textPage.index in 0..2) redraw = true
+                } else when {
+                    page === curPage.textPage -> redraw = true
+                    page === prevPage.textPage -> prevPage.invalidateContentView()
+                    page === nextPage.textPage -> nextPage.invalidateContentView()
+                    else -> Unit
+                }
+            }
+            if (redraw) {
+                curPage.invalidateContentView()
+                submitRenderTask()
+            }
         }
     }
 
@@ -2017,7 +2026,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private fun upTextChapterAloudSpan(chapterStart: Int) {
         if (chapterStart < 0) return
         val textChapter = ReadBook.curTextChapter ?: return
-        lifecycleScope.launch(IO) {
+        lifecycleScope.launch(Main.immediate) {
             ReadBook.durChapterPos = chapterStart
             val pageIndex = ReadBook.durPageIndex
             val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
@@ -3370,10 +3379,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                 return@observeEvent
             }
             if (it == Status.STOP || it == Status.PAUSE) {
-                ReadBook.curTextChapter?.let { textChapter ->
-                    textChapter.pages.forEach { page -> page.removePageAloudSpan() }
-                    readView.upContent(resetPageOffset = false)
-                }
+                ReadBook.prevTextChapter?.upParagraphAloudSpan(-1)
+                ReadBook.curTextChapter?.upParagraphAloudSpan(-1)
+                ReadBook.nextTextChapter?.upParagraphAloudSpan(-1)
+                readView.upContent(resetPageOffset = false)
             }
             updateReadAloudFloatBar()
         }
@@ -3402,18 +3411,20 @@ class ReadBookActivity : BaseReadBookActivity(),
                         val pageIndex = ReadBook.durPageIndex
                         val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
                         val page = textChapter.getPage(pageIndex)
-                        if (getPrefBoolean(PreferKey.readAloudByPage)) {
-                            page?.upPageAloudSpan(aloudSpanStart)
-                        } else {
-                            textChapter.upParagraphAloudSpan(chapterStart)
+                        val byPage = getPrefBoolean(PreferKey.readAloudByPage)
+                        // 保留正在进行的手势。非滚动模式，同一页的自然段只更新变化的高亮。
+                        val keepViewport = readView.curPage.textPage === page &&
+                            (readView.isTouching || (!byPage && !readView.isScroll))
+                        if (byPage) {
+                            if (page?.upPageAloudSpan(aloudSpanStart) == true && keepViewport) {
+                                readView.curPage.invalidateContentView()
+                                readView.submitRenderTask()
+                            }
+                        } else if (keepViewport) {
+                            updateCrossPageAloudHighlight()
+                            if (!readView.isTouching) screenOffTimerStart()
                         }
-                        if (readView.isTouching && readView.curPage.textPage === page) {
-                            // Same-page speech ranges must not cancel the user's pending swipe.
-                            readView.curPage.invalidateContentView()
-                            readView.submitRenderTask()
-                        } else {
-                            upContent()
-                        }
+                        if (!keepViewport) upContent()
                     }
                 }
             }

@@ -70,23 +70,31 @@ data class TextChapter(
         return getPage(getPageIndexByCharIndex(readPos))
     }
 
-    /** 高亮完整自然段，包括相邻页面上的续段，并清除旧段落标记。 */
-    fun upParagraphAloudSpan(chapterStart: Int) {
-        val paragraph = getParagraphs(false).firstOrNull { chapterStart in it.chapterIndices }
-        val paragraphStart = paragraph?.chapterPosition ?: -1
+    /** 仅跨页时高亮完整自然段，单页仍从朗读位置开始。 */
+    fun upParagraphAloudSpan(chapterStart: Int, onChanged: (TextPage) -> Unit = {}) {
+        // HTML 行可自带换行，下一段起点不能同时算作上一段的末尾。
+        val paragraph = if (chapterStart < 0) null else {
+            val paragraphs = getParagraphs(false)
+            val result = paragraphs.fastBinarySearchBy(chapterStart) { it.chapterPosition }
+            paragraphs.getOrNull(if (result >= 0) result else -result - 2)
+        }
         val paragraphEnd = paragraph?.lastLine?.let { it.chapterPosition + it.charSize } ?: -1
+        val paragraphStart = if (paragraph != null &&
+            paragraph.firstLine.textPage !== paragraph.lastLine.textPage
+        ) paragraph.chapterPosition else chapterStart
         pages.forEach { page ->
-            if (paragraph == null || page.lines.isEmpty() ||
+            if (paragraph == null || chapterStart >= paragraphEnd || page.lines.isEmpty() ||
                 paragraphEnd <= page.chapterPosition ||
-                paragraphStart > page.lines.last().chapterPosition + page.lines.last().charSize
+                paragraphStart >= page.chapterPosition + page.text.length
             ) {
+                if (!page.hasReadAloudSpan) return@forEach
                 page.removePageAloudSpan()
             } else {
-                page.upPageAloudSpan(
-                    paragraphStart - page.chapterPosition,
-                    paragraphEnd - page.chapterPosition,
-                )
+                val start = paragraphStart - page.chapterPosition
+                val end = paragraphEnd - page.chapterPosition
+                if (!page.upPageAloudSpan(start, end)) return@forEach
             }
+            onChanged(page)
         }
     }
 

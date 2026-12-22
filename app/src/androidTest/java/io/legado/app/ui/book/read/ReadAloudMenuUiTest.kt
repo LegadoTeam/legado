@@ -45,6 +45,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.TTS
 import io.legado.app.help.TextSelectMenuConfig
+import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.config.LocalConfig
@@ -65,6 +66,7 @@ import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -145,7 +147,6 @@ class ReadAloudMenuUiTest {
         scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
             .putExtra("bookUrl", fixture.bookUrl))
         scenario!!.onActivity { activity ->
-            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.supportFragmentManager.fragments.filterIsInstance<ClickActionConfigDialog>()
                 .forEach { it.view?.findViewById<View>(R.id.iv_close)?.performClick() }
         }
@@ -167,15 +168,7 @@ class ReadAloudMenuUiTest {
             if (savedFollowing) BaseReadAloudService.restoreReadAloudFollow()
             else BaseReadAloudService.detachReadAloudFollow()
         }
-        scenario?.let { active ->
-            if (active.state != Lifecycle.State.DESTROYED) active.onActivity { it.finishAndRemoveTask() }
-            val deadline = SystemClock.uptimeMillis() + 5000
-            while (active.state != Lifecycle.State.DESTROYED && SystemClock.uptimeMillis() < deadline) {
-                instrumentation.waitForIdleSync()
-                SystemClock.sleep(50)
-            }
-            active.close()
-        }
+        scenario?.close()
         speechServer?.stop()
         speechSource?.let { appDb.bookSourceDao.delete(it) }
         book?.let {
@@ -813,6 +806,55 @@ class ReadAloudMenuUiTest {
         }
     }
 
+    @Test fun selectedReadFromHereUsesStoredOffsetsAfterHtmlAndPlainHeadings() {
+        val fixture = checkNotNull(book)
+        val savedAdapt = AppConfig.adaptSpecialStyle
+        try {
+            AppConfig.adaptSpecialStyle = true
+            val contents = listOf(
+                "<usehtml><h1>标题</h1><br><p>甲😀读乙</p></usehtml>",
+                "[newpage]", "　　小标题", "　　甲😀测乙"
+            )
+            val chapter = runBlocking {
+                withTimeout(30_000) {
+                    val layout = ChapterProvider.getTextChapterAsync(
+                        this, fixture, BookChapter(bookUrl = fixture.bookUrl, url = "selection-offset"),
+                        "", BookContent(false, contents, null), 1, saveChapterData = false
+                    )
+                    for (ignored in layout.layoutChannel) Unit
+                    layout
+                }
+            }
+            scenario!!.onActivity {
+                for (marker in listOf("读", "测")) {
+                    val page = chapter.pages.single { marker in it.text }
+                    val lineIndex = page.lines.indexOfFirst { marker in it.text }
+                    val line = page.lines[lineIndex]
+                    assertEquals(marker == "读", line.isHtml)
+                    val column = line.columns.indexOfFirst { it is TextBaseColumn && it.charData == marker }
+                    assertTrue(column > 0)
+                    val position = page.getPosByLineColumn(lineIndex, column)
+                    assertEquals(chapter.getContent().indexOf(marker), page.chapterPosition + position)
+                    assertTrue(chapter.getNeedReadAloud(page.index, false, position).startsWith(marker + "乙"))
+                    page.upPageAloudSpan(position)
+                    assertEquals(marker + "乙", line.columns.filterIsInstance<TextBaseColumn>()
+                        .filter { it.isReadAloud }.joinToString("") { it.charData })
+                    chapter.upParagraphAloudSpan(line.chapterPosition)
+                    assertTrue(line.isReadAloud)
+                    assertTrue(page.lines.take(lineIndex).none { it.isReadAloud })
+                    assertTrue(line.columns.filterIsInstance<TextBaseColumn>().all { it.isReadAloud })
+                    chapter.upParagraphAloudSpan(page.chapterPosition + position)
+                    assertEquals(marker + "乙", line.columns.filterIsInstance<TextBaseColumn>()
+                        .filter { it.isReadAloud }.joinToString("") { it.charData })
+                }
+                val message = TextPage(text = "提示\n甲读乙").format()
+                assertEquals(message.text.indexOf("读"), message.getPosByLineColumn(1, 1))
+            }
+        } finally {
+            AppConfig.adaptSpecialStyle = savedAdapt
+        }
+    }
+
     @Test fun selectedReadFromHereStartsAtTheFirstCharacterRegardlessOfLegacyMode() {
         val service = startReadAloudService(paused = false)
         val recorder = RecordingSpeech(context)
@@ -844,7 +886,7 @@ class ReadAloudMenuUiTest {
                 assertEquals(legacyMode, prefs.getInt(PreferKey.contentSelectSpeakMod, -1))
                 assertTrue("Independent action does not use the selected-text helper", selectedRecorder.calls.isEmpty())
                 listener.onStart(recorder.calls.first().id)
-                await("selection highlight starts exactly at the selected character") { aloudHighlightMatchesPosition(selected.position) }
+                await("selection highlight starts exactly at the selected character") { exactAloudStart(selected.position) }
             }
             prefs.edit().putInt(PreferKey.contentSelectSpeakMod, 0).commit()
             val selected = selectBodyWord()
@@ -958,7 +1000,10 @@ class ReadAloudMenuUiTest {
     private fun aloudHighlightMatchesPosition(position: Int): Boolean {
         val chapter = ReadBook.curTextChapter ?: return false
         if (!prefs.getBoolean(PreferKey.readAloudByPage, false)) {
-            val paragraph = chapter.paragraphs.firstOrNull { position in it.chapterIndices } ?: return false
+            val paragraph = chapter.paragraphs.firstOrNull {
+                position >= it.chapterPosition && position < it.lastLine.chapterPosition + it.lastLine.charSize
+            } ?: return false
+            if (paragraph.firstLine.textPage === paragraph.lastLine.textPage) return exactAloudStart(position)
             return chapter.pages.all { page ->
                 page.hasReadAloudSpan == page.lines.any { it.paragraphNum == paragraph.realNum } &&
                     page.lines.all { line ->
@@ -968,6 +1013,11 @@ class ReadAloudMenuUiTest {
                     }
             }
         }
+        return exactAloudStart(position)
+    }
+
+    private fun exactAloudStart(position: Int): Boolean {
+        val chapter = ReadBook.curTextChapter ?: return false
         val page = chapter.getPageByReadPos(position) ?: return false
         val line = page.lines.firstOrNull {
             position >= it.chapterPosition && position < it.chapterPosition + it.charSize
