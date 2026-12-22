@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_aloud_back_short">原进度</string>
+    <string name="read_aloud_here_short">从本页听</string>
+</resources>

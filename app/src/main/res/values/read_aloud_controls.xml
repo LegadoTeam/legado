@@ -17,8 +17,8 @@
     <string formatted="false" name="read_aloud_controls_reveal_summary">关闭朗读和阅读菜单后显示，仍按当前朗读位置决定控件类型</string>
     <string formatted="false" name="read_aloud_controls_reset">恢复默认位置</string>
     <string formatted="false" name="read_aloud_controls_reset_summary">清除拖动位置；贴边开启时仍贴靠边缘</string>
-    <string name="read_aloud_back_short">原进度</string>
-    <string name="read_aloud_here_short">从本页听</string>
+    <string name="read_aloud_back_short">Follow</string>
+    <string name="read_aloud_here_short">Read here</string>
     <string name="read_aloud_start">首次朗读起始设置</string>
     <string name="read_aloud_start_page">页首开始朗读</string>
     <string name="read_aloud_start_sentence">句首开始朗读</string>

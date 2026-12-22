@@ -17,6 +17,4 @@
     <string formatted="false" name="read_aloud_controls_reveal_summary">Close the read-aloud and reader menus to show controls for the current playback position.</string>
     <string formatted="false" name="read_aloud_controls_reset">Reset position</string>
     <string formatted="false" name="read_aloud_controls_reset_summary">Clear the dragged position. Edge docking still applies when enabled.</string>
-    <string name="read_aloud_back_short">Speech</string>
-    <string name="read_aloud_here_short">Here</string>
 </resources>

@@ -103,7 +103,8 @@ class ReadAloudControls(
             if (BaseReadAloudService.pause) R.string.resume else R.string.pause,
         )
         val background = context.bottomBackground
-        val foreground = context.getPrimaryTextColor(ColorUtils.isColorLight(background))
+        // The light theme's default text color is translucent. Only fade the control surface.
+        val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
         val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
         (bar.background.mutate() as GradientDrawable).apply {
             setColor(ColorUtils.withAlpha(background, opacity))
@@ -152,11 +153,8 @@ class ReadAloudControls(
             this.width = scaled(1f).coerceAtLeast(1)
             this.height = scaled(20f)
         }
-        binding.tvBackToSpeech.setText(if (compact) R.string.read_aloud_back_short else R.string.back_to_speaking_position)
-        binding.tvReadFromHere.setText(if (compact) R.string.read_aloud_here_short else R.string.read_aloud_from_here)
         listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
             text.includeFontPadding = false
-            text.maxLines = if (compact) 1 else 2
             text.updateLayoutParams<LinearLayout.LayoutParams> {
                 marginStart = if (compact) 0 else scaled(4f)
                 this.height = height
