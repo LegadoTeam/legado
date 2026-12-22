@@ -4,13 +4,19 @@ import androidx.room.*
 import io.legado.app.data.entities.RssArticle
 import kotlinx.coroutines.flow.Flow
 
+// 订阅源的普通分类按换行分隔，保留独立的分类键供搜索文章重读。
+internal const val RSS_SEARCH_CACHE_SORT = "\nlegado:rss-search"
+
 @Dao
 interface RssArticleDao {
 
     @Query("select * from rssArticles where origin = :origin and link = :link and sort = :sort")
     fun get(origin: String, link: String, sort: String): RssArticle?
 
-    @Query("select * from rssArticles where origin = :origin and link = :link")
+    @Query(
+        "select * from rssArticles where origin = :origin and link = :link " +
+            "order by sort = '$RSS_SEARCH_CACHE_SORT' limit 1"
+    )
     fun getByLink(origin: String, link: String): RssArticle?
 
     @Query(
