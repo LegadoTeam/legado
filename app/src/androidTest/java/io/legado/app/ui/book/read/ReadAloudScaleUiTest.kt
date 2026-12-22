@@ -242,6 +242,16 @@ class ReadAloudScaleUiTest {
                 val label = activity.findViewById<TextView>(id)
                 assertTrue(label.isShown)
                 assertEquals(255, Color.alpha(label.currentTextColor))
+                assertTrue(label.shadowRadius > 0f)
+                assertEquals(255, Color.alpha(label.shadowColor))
+                assertTrue(kotlin.math.abs(Color.green(label.shadowColor) -
+                    Color.green(label.currentTextColor)) > 128)
+            }
+        }
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 100).commit()
+        await("opaque background no longer needs a contrasting shadow") { activity ->
+            listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
+                activity.findViewById<TextView>(it).shadowRadius == 0f
             }
         }
     }

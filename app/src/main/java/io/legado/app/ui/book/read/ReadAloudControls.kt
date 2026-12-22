@@ -2,6 +2,7 @@ package io.legado.app.ui.book.read
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
@@ -113,8 +114,16 @@ class ReadAloudControls(
         binding.ivPauseAloud.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        binding.tvBackToSpeech.setTextColor(foreground)
-        binding.tvReadFromHere.setTextColor(foreground)
+        // At low opacity the reader text can show directly through the action labels.
+        val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
+        for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
+            label.setTextColor(foreground)
+            if (opacity < .65f) {
+                label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
+            } else if (label.shadowRadius > 0f) {
+                label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+        }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         updateSize(showPause)
         position()
