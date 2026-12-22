@@ -2,8 +2,13 @@ package io.legado.app.ui.book.read
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -44,6 +49,8 @@ class ReadAloudControls(
     private var movement = 0f
     private var wasFollowing = true
     private var running = false
+    private var actionTint: Int? = null
+    private val pauseFeedback = binding.ivPauseAloud.background
     private var dragging = false
     private var downX = 0f
     private var downY = 0f
@@ -103,7 +110,8 @@ class ReadAloudControls(
             if (BaseReadAloudService.pause) R.string.resume else R.string.pause,
         )
         val background = context.bottomBackground
-        val foreground = context.getPrimaryTextColor(ColorUtils.isColorLight(background))
+        // The light theme's default text color is translucent. Only fade the control surface.
+        val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
         val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
         (bar.background.mutate() as GradientDrawable).apply {
             setColor(ColorUtils.withAlpha(background, opacity))
@@ -112,8 +120,38 @@ class ReadAloudControls(
         binding.ivPauseAloud.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        binding.tvBackToSpeech.setTextColor(foreground)
-        binding.tvReadFromHere.setTextColor(foreground)
+        // At low opacity the reader text can show directly through labels and icons.
+        val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
+        val tint = if (opacity < .65f) ColorUtils.withAlpha(contrast, .85f * (1f - opacity / .65f)) else null
+        for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
+            label.setTextColor(foreground)
+            if (actionTint == tint) continue
+            if (tint != null) {
+                // Protect only the glyph area, leaving the user's bar opacity intact.
+                label.text = SpannableString(label.text.toString()).apply {
+                    setSpan(BackgroundColorSpan(tint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
+            } else {
+                label.text = label.text.toString()
+                label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+        }
+        if (actionTint != tint) {
+            fun iconBacking() = tint?.let { color ->
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                }
+            }
+            binding.ivBackToSpeech.background = iconBacking()
+            binding.ivReadFromHere.background = iconBacking()
+            binding.ivPauseAloud.background = iconBacking()?.let { circle ->
+                val feedback = pauseFeedback?.constantState?.newDrawable(context.resources)
+                if (feedback == null) circle else LayerDrawable(arrayOf(circle, feedback))
+            } ?: pauseFeedback
+            actionTint = tint
+        }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         updateSize(showPause)
         position()
@@ -152,11 +190,8 @@ class ReadAloudControls(
             this.width = scaled(1f).coerceAtLeast(1)
             this.height = scaled(20f)
         }
-        binding.tvBackToSpeech.setText(if (compact) R.string.read_aloud_back_short else R.string.back_to_speaking_position)
-        binding.tvReadFromHere.setText(if (compact) R.string.read_aloud_here_short else R.string.read_aloud_from_here)
         listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
             text.includeFontPadding = false
-            text.maxLines = if (compact) 1 else 2
             text.updateLayoutParams<LinearLayout.LayoutParams> {
                 marginStart = if (compact) 0 else scaled(4f)
                 this.height = height
