@@ -12,6 +12,7 @@ import io.legado.app.databinding.ItemBookshelfGridGroupBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
 import io.legado.app.utils.gone
 import io.legado.app.utils.invisible
 import io.legado.app.utils.visible
@@ -122,8 +123,7 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
             } else {
                 binding.rlLoading.inVisible()
                 if (AppConfig.showUnread) {
-                    binding.bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                    binding.bvUnread.setHighlight(item.lastCheckCount > 0)
+                    binding.bvUnread.updateBookshelfUnread(item)
                 } else {
                     binding.bvUnread.invisible()
                 }
@@ -179,8 +179,7 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
             } else {
                 binding.rlLoading.inVisible()
                 if (AppConfig.showUnread) {
-                    binding.bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                    binding.bvUnread.setHighlight(item.lastCheckCount > 0)
+                    binding.bvUnread.updateBookshelfUnread(item)
                 } else {
                     binding.bvUnread.invisible()
                 }

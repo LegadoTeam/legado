@@ -71,6 +71,34 @@ data class TextChapter(
         return getPage(getPageIndexByCharIndex(readPos))
     }
 
+    /** 仅跨页时高亮完整自然段，单页仍从朗读位置开始。 */
+    fun upParagraphAloudSpan(chapterStart: Int, onChanged: (TextPage) -> Unit = {}) {
+        // HTML 行可自带换行，下一段起点不能同时算作上一段的末尾。
+        val paragraph = if (chapterStart < 0) null else {
+            val paragraphs = getParagraphs(false)
+            val result = paragraphs.fastBinarySearchBy(chapterStart) { it.chapterPosition }
+            paragraphs.getOrNull(if (result >= 0) result else -result - 2)
+        }
+        val paragraphEnd = paragraph?.lastLine?.let { it.chapterPosition + it.charSize } ?: -1
+        val paragraphStart = if (paragraph != null &&
+            paragraph.firstLine.textPage !== paragraph.lastLine.textPage
+        ) paragraph.chapterPosition else chapterStart
+        pages.forEach { page ->
+            if (paragraph == null || chapterStart >= paragraphEnd || page.lines.isEmpty() ||
+                paragraphEnd <= page.chapterPosition ||
+                paragraphStart >= page.chapterPosition + page.text.length
+            ) {
+                if (!page.hasReadAloudSpan) return@forEach
+                page.removePageAloudSpan()
+            } else {
+                val start = paragraphStart - page.chapterPosition
+                val end = paragraphEnd - page.chapterPosition
+                if (!page.upPageAloudSpan(start, end)) return@forEach
+            }
+            onChanged(page)
+        }
+    }
+
     val lastPage: TextPage? get() = pages.lastOrNull()
 
     val lastIndex: Int get() = pages.lastIndex

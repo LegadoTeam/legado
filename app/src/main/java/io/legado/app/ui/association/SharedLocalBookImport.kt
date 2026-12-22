@@ -1,6 +1,9 @@
 package io.legado.app.ui.association
 
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.R
 import io.legado.app.constant.AppPattern
@@ -10,9 +13,12 @@ import io.legado.app.ui.book.import.local.ImportBook
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
+import io.legado.app.utils.inputStream
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.openInputStream
+import io.legado.app.utils.toReadPfd
 import splitties.init.appCtx
+import java.io.DataInputStream
 import java.io.File
 
 /** Own the complete input batch before showing a preview or opening a reader. */
@@ -48,6 +54,57 @@ internal fun previewSharedLocalBooks(files: List<File>): List<ImportBook> {
             book.name = "$name (${suffix++})"
         }
         ImportBook(doc, false, book)
+    }
+}
+
+/** ACTION_VIEW can point at the original through a different provider. Keep only the folder's URI. */
+internal fun findOpenedLocalBook(source: Uri, staged: FileDoc, directory: Uri): Uri? {
+    return try {
+        val candidate = if (directory.isContentScheme()) {
+            val grants = appCtx.contentResolver.persistedUriPermissions
+            if (grants.none { it.isReadPermission && it.uri == directory }) return null
+            DocumentFile.fromTreeUri(appCtx, directory)?.findFile(staged.name)?.uri ?: return null
+        } else {
+            val file = File(directory.path ?: return null, staged.name)
+            if (!file.isFile) return null
+            Uri.fromFile(file)
+        }
+        if (!source.isSameBookFile(candidate)) return null
+
+        // A picker can outlive the original file or grant. Don't reuse a changed document.
+        staged.openInputStream().getOrThrow().use { snapshot ->
+            DataInputStream(candidate.inputStream(appCtx).getOrThrow()).use { current ->
+                val expected = ByteArray(DEFAULT_BUFFER_SIZE)
+                val actual = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = snapshot.read(expected)
+                    if (count < 0) break
+                    current.readFully(actual, 0, count)
+                    if (!expected.contentEquals(actual)) return null
+                }
+                candidate.takeIf { current.read() == -1 }
+            }
+        }
+    } catch (_: Exception) {
+        // Fall back to the staged copy when the provider cannot prove identity or readability.
+        null
+    }
+}
+
+private fun Uri.isSameBookFile(candidate: Uri): Boolean {
+    if (this == candidate) return true
+    if (candidate.isContentScheme() && authority == candidate.authority &&
+        DocumentsContract.isDocumentUri(appCtx, this)
+    ) {
+        return DocumentsContract.getDocumentId(this) == DocumentsContract.getDocumentId(candidate)
+    }
+    return toReadPfd(appCtx).getOrThrow().use { source ->
+        candidate.toReadPfd(appCtx).getOrThrow().use { destination ->
+            val a = Os.fstat(source.fileDescriptor)
+            val b = Os.fstat(destination.fileDescriptor)
+            OsConstants.S_ISREG(a.st_mode) && OsConstants.S_ISREG(b.st_mode) &&
+                a.st_ino != 0L && a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        }
     }
 }
 

@@ -78,6 +78,20 @@ object SourceHelp {
         deleteBookSourceKeys(sources.map { it.bookSourceUrl })
     }
 
+    /**
+     * 覆盖式导入：清空旧书源与写入新书源在同一事务内完成，
+     * 并像普通删除一样清理旧源的全局状态、源变量和源配置。
+     */
+    fun replaceBookSources(sources: List<BookSource>) {
+        val oldKeys = appDb.bookSourceDao.all.map { it.bookSourceUrl }.distinct()
+        appDb.runInTransaction {
+            oldKeys.forEach(::deleteBookSourceInternal)
+            sources.forEach { appDb.bookSourceDao.insert(it) }
+        }
+        SourceConfig.removeSources(oldKeys)
+        AppCacheManager.clearSourceVariables()
+    }
+
     private fun deleteBookSourceKeys(keys: Collection<String>) {
         if (keys.isEmpty()) return
         val sourceKeys = keys.distinct()

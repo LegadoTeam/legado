@@ -738,9 +738,15 @@
     <string name="mcp_port_summary">Current port %s</string>
     <string name="js_source_api_token_required_title">Require access token</string>
     <string name="js_source_api_token_required_summary">When enabled, Web source and MCP APIs require the token. Only disable this on a trusted network.</string>
-    <string name="js_source_api_token_title">Web and MCP access token</string>
-    <string name="js_source_api_token_summary">Used when access token protection is enabled</string>
-    <string name="js_source_api_token_configured">Configured</string>
+    <string name="js_source_api_token_title">Manual access token</string>
+    <string name="js_source_api_token_summary">Leave empty to generate and rotate a new token on every service start; filling it disables rotation</string>
+    <string name="js_source_api_token_configured">Set manually; rotation disabled</string>
+    <string name="web_token_mirror_title">Mirror token to external storage</string>
+    <string name="web_token_mirror_summary">Write the auto-generated token to Android/data/&lt;pkg&gt;/files/api_token.txt in plain text for adb; disabling deletes the file; manual tokens are never written</string>
+    <string name="js_source_api_token_copy_title">Current access token</string>
+    <string name="js_source_api_token_copy_summary">Tap to copy the current token</string>
+    <string name="js_source_api_token_copied">Access token copied</string>
+    <string name="js_source_api_token_save_failed">Failed to save access token</string>
     <string name="qr_share">QR code sharing</string>
     <string name="str_share">Strings sharing</string>
     <string name="wifi_share">Wifi sharing</string>
@@ -1394,6 +1400,8 @@
     <string name="webdav_book_auto_upload_s">Upload imported local books to the WebDAV books directory so other devices can read them directly</string>
     <string name="web_service_wake_lock">WebService Wake up Lock</string>
     <string name="web_service_wake_lock_summary">The wake-up lock is enabled when the web service is enabled, and some phones will be killed when the wake-up lock is enabled.</string>
+    <string name="web_dangerous_ops">Allow dangerous Web operations</string>
+    <string name="web_dangerous_ops_summary">When enabled, the Web API can restore backups and overwrite data. Keep it off unless needed.</string>
     <string name="read_aloud_wake_lock">Read aloud service wake-up lock</string>
     <string name="read_aloud_wake_lock_summary">The wake-up lock is enabled when reading aloud is enabled, and the wake-up lock on some mobile phones will be killed in the background.</string>
     <string name="audio_play_wake_lock">Audio service wake-up lock</string>

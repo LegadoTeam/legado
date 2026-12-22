@@ -51,20 +51,20 @@ object BookSourceController {
         return returnData
     }
 
-    fun saveSources(postData: String?): ReturnData {
+    fun saveSources(postData: String?, replace: Boolean = false): ReturnData {
         postData ?: return ReturnData().setErrorMsg("数据为空")
-        val okSources = arrayListOf<BookSource>()
         val bookSources = GSON.fromJsonArray<BookSource>(postData).getOrNull()
         if (bookSources.isNullOrEmpty()) {
             return ReturnData().setErrorMsg("转换源失败")
         }
-        bookSources.forEach { bookSource ->
-            if (bookSource.bookSourceName.isNotBlank()
-                && bookSource.bookSourceUrl.isNotBlank()
-            ) {
-                appDb.bookSourceDao.insert(bookSource)
-                okSources.add(bookSource)
-            }
+        val okSources = BookSourceImport.validSources(bookSources)
+        if (okSources.isEmpty()) {
+            return ReturnData().setErrorMsg("没有可导入的书源（名称和 URL 不能为空）")
+        }
+        if (replace) {
+            SourceHelp.replaceBookSources(okSources)
+        } else {
+            okSources.forEach { appDb.bookSourceDao.insert(it) }
         }
         return ReturnData().setData(okSources)
     }

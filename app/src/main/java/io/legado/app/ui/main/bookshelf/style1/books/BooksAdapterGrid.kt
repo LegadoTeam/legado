@@ -11,6 +11,7 @@ import io.legado.app.databinding.ItemBookshelfGridBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
 import io.legado.app.utils.gone
 import io.legado.app.utils.invisible
 import io.legado.app.utils.visible
@@ -96,8 +97,7 @@ class BooksAdapterGrid(context: Context, private val callBack: CallBack) :
                 } else {
                     rlLoading.inVisible()
                     if (AppConfig.showUnread) {
-                        bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                        bvUnread.setHighlight(item.lastCheckCount > 0)
+                        bvUnread.updateBookshelfUnread(item)
                     } else {
                         bvUnread.invisible()
                     }
@@ -111,8 +111,7 @@ class BooksAdapterGrid(context: Context, private val callBack: CallBack) :
                 } else {
                     rlLoading.inVisible()
                     if (AppConfig.showUnread) {
-                        bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                        bvUnread.setHighlight(item.lastCheckCount > 0)
+                        bvUnread.updateBookshelfUnread(item)
                     } else {
                         bvUnread.invisible()
                     }
