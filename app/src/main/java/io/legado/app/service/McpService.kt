@@ -80,6 +80,7 @@ class McpService : BaseService() {
     }
 
     override fun onCreate() {
+        ServiceAutoStart.process.mcp.skip()
         super.onCreate()
         destroyed = false
         stopping = false
@@ -217,7 +218,7 @@ class McpService : BaseService() {
         if (stopping) return
         notificationList = McpAccess.endpointUrls(addresses, port).toMutableList()
         hostAddress = notificationList.first()
-        startForegroundNotification()
+        refreshForegroundNotification()
         postEvent(EventBus.MCP_SERVICE, hostAddress)
     }
 

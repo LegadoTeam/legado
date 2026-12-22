@@ -33,6 +33,7 @@ import io.legado.app.model.CheckSource
 import io.legado.app.model.ImageProvider
 import io.legado.app.receiver.SharedReceiverActivity
 import io.legado.app.service.McpService
+import io.legado.app.service.ServiceAutoStart
 import io.legado.app.service.WebService
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.video.config.SettingsDialog
@@ -77,6 +78,16 @@ class OtherConfigFragment : PreferenceFragment(),
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
+        val startupPrefs = ServiceAutoStart.preferences(requireContext())
+        for (key in listOf(PreferKey.webServiceAutoStart, PreferKey.mcpServiceAutoStart)) {
+            findPreference<SwitchPreference>(key)?.apply {
+                isChecked = startupPrefs.getBoolean(key, false)
+                setOnPreferenceChangeListener { _, enabled ->
+                    startupPrefs.edit().putBoolean(key, enabled == true).apply()
+                    true
+                }
+            }
+        }
         upPreferenceSummary(PreferKey.userAgent, AppConfig.userAgent)
         upPreferenceSummary(PreferKey.preDownloadNum, AppConfig.preDownloadNum.toString())
         upPreferenceSummary(PreferKey.threadCount, AppConfig.threadCount.toString())
