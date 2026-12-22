@@ -170,7 +170,7 @@ data class TextPage(
             var y = (ChapterProvider.visibleHeight - layout.height) / 2f
             if (y < 0) y = 0f
             for (lineIndex in 0 until layout.lineCount) {
-                val textLine = TextLine()
+                val textLine = TextLine(pagePosition = layout.getLineStart(lineIndex))
                 textLine.lineTop = ChapterProvider.paddingTop + y + layout.getLineTop(lineIndex)
                 textLine.lineBase =
                     ChapterProvider.paddingTop + y + layout.getLineBaseline(lineIndex)
@@ -179,7 +179,7 @@ data class TextPage(
                 var x = ChapterProvider.paddingLeft +
                         (visibleWidth - layout.getLineMax(lineIndex)) / 2
                 textLine.text =
-                    text.substring(layout.getLineStart(lineIndex), layout.getLineEnd(lineIndex))
+                    text.substring(textLine.pagePosition, layout.getLineEnd(lineIndex))
                 for (i in textLine.text.indices) {
                     val char = textLine.text[i].toString()
                     var cw = StaticLayout.getDesiredWidth(char, paint)
@@ -275,17 +275,10 @@ data class TextPage(
      * @return 字符在本页位置
      */
     fun getPosByLineColumn(lineIndex: Int, columnIndex: Int): Int {
-        var length = 0
-        val maxIndex = min(lineIndex, lineSize - 1)
-        for (index in 0 until maxIndex) {
-            length += textLines[index].charSize
-            if (textLines[index].isParagraphEnd) {
-                length++
-            }
-        }
-        val columns = textLines[maxIndex].columns
+        val line = textLines[min(lineIndex, lineSize - 1)]
+        var length = line.pagePosition
         for (index in 0 until columnIndex) {
-            length += columns[index].positionLength
+            length += line.columns[index].positionLength
         }
         return length
     }

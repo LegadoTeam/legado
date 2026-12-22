@@ -45,6 +45,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.TTS
 import io.legado.app.help.TextSelectMenuConfig
+import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.config.LocalConfig
@@ -64,6 +65,7 @@ import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -716,6 +718,48 @@ class ReadAloudMenuUiTest {
         } finally {
             scenario!!.onActivity { service.clearTTS() }
             recorder.shutdown()
+        }
+    }
+
+    @Test fun selectedReadFromHereUsesStoredOffsetsAfterHtmlAndPlainHeadings() {
+        val fixture = checkNotNull(book)
+        val savedAdapt = AppConfig.adaptSpecialStyle
+        try {
+            AppConfig.adaptSpecialStyle = true
+            val contents = listOf(
+                "<usehtml><h1>标题</h1><br><p>甲😀读乙</p></usehtml>",
+                "[newpage]", "　　小标题", "　　甲😀测乙"
+            )
+            val chapter = runBlocking {
+                withTimeout(30_000) {
+                    val layout = ChapterProvider.getTextChapterAsync(
+                        this, fixture, BookChapter(bookUrl = fixture.bookUrl, url = "selection-offset"),
+                        "", BookContent(false, contents, null), 1, saveChapterData = false
+                    )
+                    for (ignored in layout.layoutChannel) Unit
+                    layout
+                }
+            }
+            scenario!!.onActivity {
+                for (marker in listOf("读", "测")) {
+                    val page = chapter.pages.single { marker in it.text }
+                    val lineIndex = page.lines.indexOfFirst { marker in it.text }
+                    val line = page.lines[lineIndex]
+                    assertEquals(marker == "读", line.isHtml)
+                    val column = line.columns.indexOfFirst { it is TextBaseColumn && it.charData == marker }
+                    assertTrue(column > 0)
+                    val position = page.getPosByLineColumn(lineIndex, column)
+                    assertEquals(chapter.getContent().indexOf(marker), page.chapterPosition + position)
+                    assertTrue(chapter.getNeedReadAloud(page.index, false, position).startsWith(marker + "乙"))
+                    page.upPageAloudSpan(position)
+                    assertEquals(marker + "乙", line.columns.filterIsInstance<TextBaseColumn>()
+                        .filter { it.isReadAloud }.joinToString("") { it.charData })
+                }
+                val message = TextPage(text = "提示\n甲读乙").format()
+                assertEquals(message.text.indexOf("读"), message.getPosByLineColumn(1, 1))
+            }
+        } finally {
+            AppConfig.adaptSpecialStyle = savedAdapt
         }
     }
 
