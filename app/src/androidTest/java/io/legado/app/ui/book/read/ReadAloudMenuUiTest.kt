@@ -427,6 +427,52 @@ class ReadAloudMenuUiTest {
         assertTrue("Paused cursor updates must not start playback", BaseReadAloudService.pause)
     }
 
+    @Test fun returnAfterPausedManualPageTurnUsesPreparedCursorWithoutRestartingSpeech() {
+        prefs.edit().putBoolean(PreferKey.readAloudFollowManualPage, true)
+            .putBoolean(PreferKey.readAloudByPage, false).commit()
+        val service = startReadAloudService(paused = false)
+        val chapter = checkNotNull(ReadBook.curTextChapter)
+        assertTrue(chapter.pageSize >= 3)
+        val spoken = chapter.getPage(0)!!.lines.first { !it.isTitle }.chapterPosition + 1
+        scenario!!.onActivity {
+            BaseReadAloudService.updateReadAloudChapterIndex(ReadBook.durChapterIndex)
+            service.upTtsProgress(spoken)
+        }
+        await("the reader observes speech on the first page") {
+            ReadBook.durChapterPos == spoken && chapter.getPage(0)!!.hasReadAloudSpan
+        }
+        onView(withId(R.id.iv_pause_aloud)).perform(click())
+        await("speech paused and the old highlight cleared") {
+            BaseReadAloudService.pause && !chapter.getPage(0)!!.hasReadAloudSpan
+        }
+
+        // A paused page turn prepares the new position without another engine callback.
+        val prepared = chapter.getReadLength(1)
+        swipePage(next = true)
+        await("manual page turn updates the paused service cursor") {
+            ReadBook.durPageIndex == 1 && ReadAloud.followReadAloudPosition &&
+                ReadAloud.readAloudChapterStart == prepared && BaseReadAloudService.pause
+        }
+        val session = speechSession(service)
+        scenario!!.onActivity { ReadBook.skipToPage(2) }
+        await("seeking detaches the reader from the prepared page") {
+            ReadBook.durPageIndex == 2 && !ReadAloud.followReadAloudPosition &&
+                it.findViewById<View>(R.id.ll_back_to_speech).isShown
+        }
+        onView(withId(R.id.ll_back_to_speech)).perform(click())
+        await("return highlights the prepared page instead of the last spoken page") {
+            val page = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
+            ReadAloud.followReadAloudPosition && ReadBook.durChapterPos == prepared &&
+                page === chapter.getPage(1) && page.lines.first().isReadAloud
+        }
+        screenshot("aloud-paused-manual-page-return")
+        scenario!!.onActivity {
+            assertTrue(BaseReadAloudService.pause)
+            assertEquals(prepared, ReadAloud.readAloudChapterStart)
+            assertEquals(session, speechSession(service))
+        }
+    }
+
     @Test fun initialSpeechChoiceUsesTheNativeDialogAndSurvivesSettingsBackup() {
         prefs.edit().remove(PreferKey.readAloudStart).commit()
         assertTrue(AppConfig.readAloudStartAtSentence)

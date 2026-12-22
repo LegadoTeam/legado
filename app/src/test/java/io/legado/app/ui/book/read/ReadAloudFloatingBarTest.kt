@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,7 +15,7 @@ class ReadAloudFloatingBarTest {
         for (following in listOf(false, true)) {
             for (pause in listOf(false, true)) {
                 for (position in listOf(false, true)) {
-                    org.junit.Assert.assertEquals(if (following) pause else position,
+                    assertEquals(if (following) pause else position,
                         ReadAloudBarVisibility.shouldShow(true, following, false, pause, position))
                     assertFalse(ReadAloudBarVisibility.shouldShow(false, following, false, pause, position))
                     assertFalse(ReadAloudBarVisibility.shouldShow(true, following, true, pause, position))
@@ -34,7 +35,7 @@ class ReadAloudFloatingBarTest {
         assertTrue(layout.contains("@+id/ll_back_to_speech"))
         assertTrue(layout.contains("@+id/ll_read_from_here"))
         assertTrue(layout.contains("android:layout_width=\"match_parent\""))
-        assertTrue(layout.contains("android:maxLines=\"2\""))
+        assertEquals(2, layout.lineSequence().count { it.contains("android:maxLines=\"1\"") })
         assertTrue(host.contains("@layout/view_read_aloud_float_bar"))
         assertTrue(activity.contains("backToSpeakingPosition()"))
         assertTrue(activity.contains("binding.readAloudFloatBarContainer.llReadFromHere.setOnClickListener"))
