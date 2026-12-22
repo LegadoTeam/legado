@@ -108,6 +108,17 @@ class ContentEditSearchTest {
             openSearch(dialog)
             dialog.binding.searchInput.setText("替换")
         }
+        // Android 13+ keeps the system clipboard preview above the next Activity's buttons.
+        // Close it after verifying both copies, before capturing the editor or leaving this test.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val descriptor = instrumentation.uiAutomation.executeShellCommand(
+                "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS"
+            )
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use {
+                assertTrue(it.readText().contains("Broadcast completed"))
+            }
+            instrumentation.uiAutomation.waitForIdle(200, 5_000)
+        }
         awaitCount("1/1")
         screenshot("content-plain-text-edited")
         // A new Fragment gets a new ViewModel: only its saved canonical draft can retain the tags.
