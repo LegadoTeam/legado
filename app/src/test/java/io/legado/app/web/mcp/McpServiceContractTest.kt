@@ -38,7 +38,7 @@ class McpServiceContractTest {
 
         val service = projectFile("app/src/main/java/io/legado/app/service/McpService.kt")
         assertTrue(
-            service.indexOf("AppConfig.jsSourceApiTokenRequired && token.isNullOrBlank()") <
+            service.indexOf("AppConfig.ensureJsSourceApiToken()") <
                 service.indexOf("embeddedServer(")
         )
         assertTrue(service.contains("tokenRequiredProvider = { AppConfig.jsSourceApiTokenRequired }"))
@@ -49,7 +49,7 @@ class McpServiceContractTest {
         assertTrue(manifest.contains("PROPERTY_SPECIAL_USE_FGS_SUBTYPE"))
 
         val settings = projectFile("app/src/main/java/io/legado/app/ui/config/OtherConfigFragment.kt")
-        assertTrue(settings.contains("previousToken != token"))
+        assertTrue(settings.contains("AppConfig.setManualJsSourceApiToken("))
         assertTrue(settings.contains("McpService.restart(requireContext())"))
 
         val network = projectFile(

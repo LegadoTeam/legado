@@ -34,8 +34,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
-class SearchModel(private val scope: CoroutineScope, private val callBack: CallBack) {
-    val threadCount = AppConfig.threadCount
+class SearchModel(
+    private val scope: CoroutineScope,
+    private val callBack: CallBack,
+    private val threadCountOverride: Int? = null,
+) {
+    val threadCount = threadCountOverride ?: AppConfig.threadCount
     private var searchPool: ExecutorCoroutineDispatcher? = null
     private var mSearchId = 0L
     private var searchPage = 1
