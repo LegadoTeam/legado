@@ -26,7 +26,10 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.EnhancedProgressSync
+import io.legado.app.help.ProgressResult
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.ui.config.BackupConfigFragment
@@ -49,6 +52,7 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
 @RunWith(AndroidJUnit4::class)
@@ -65,6 +69,8 @@ class BackupOptionsTest {
     @Volatile private var upload: ByteArray? = null
     @Volatile private var failUpload = false
     @Volatile private var failAuthorization = false
+    @Volatile private var progressResponse: (() -> NanoHTTPD.Response)? = null
+    @Volatile private var putCondition: String? = null
     private var scenario: ActivityScenario<ConfigActivity>? = null
     private val defaultArchive = File(context.externalFiles, "backup.zip")
     private var savedDefaultArchive: ByteArray? = null
@@ -72,9 +78,13 @@ class BackupOptionsTest {
         override fun serve(session: IHTTPSession): Response {
             requests += "${session.method} ${session.uri}"
             if (failAuthorization) return newFixedLengthResponse(Response.Status.UNAUTHORIZED, "text/plain", "invalid credentials")
+            if (session.method == Method.GET && session.uri.contains("/bookProgress/")) {
+                progressResponse?.let { return it() }
+            }
             val files = HashMap<String, String>()
             session.parseBody(files)
             if (session.method == Method.PUT) {
+                putCondition = session.headers["if-match"] ?: session.headers["if-none-match"]
                 upload = files["content"]?.let { File(it).readBytes() }
                 return newFixedLengthResponse(if (failUpload) Response.Status.INTERNAL_ERROR else Response.Status.CREATED,
                     "text/plain", "upload")
@@ -115,6 +125,67 @@ class BackupOptionsTest {
         server.stop()
         directory.deleteRecursively()
         savedDefaultArchive?.let { defaultArchive.writeBytes(it) } ?: defaultArchive.delete()
+    }
+
+    @Test fun enhancedSyncOnlyPushesNavigationAndKeepsTheRealReadingTime() {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+        val sync = EnhancedProgressSync()
+        val cloud = BookProgress(book).copy(durChapterIndex = 14, durChapterTime = 1)
+        progressResponse = {
+            NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud)).apply { addHeader("ETag", "\"v1\"") }
+        }
+        val prompted = CountDownLatch(1)
+        sync.sync(book, 7, 0, { if (it == cloud) prompted.countDown() }, null, null) { true }
+        assertTrue(prompted.await(10, TimeUnit.SECONDS))
+        assertNull(upload)
+
+        sync.moved(book, 7, 0)
+        assertTrue(EnhancedProgressSync.hasPendingChange(book))
+        assertFalse(EnhancedProgressSync.hasPendingChange(book.copy(bookUrl = "other-source")))
+        book.durChapterTime = Long.MAX_VALUE // saveRead's recency must not become the edit time
+        val sent = CountDownLatch(1)
+        sync.sync(book, 7, 0, null, { sent.countDown() }, null) { true }
+        assertTrue(sent.await(10, TimeUnit.SECONDS))
+        val saved = GSON.fromJson(String(checkNotNull(upload)), BookProgress::class.java)
+        assertEquals(7, saved.durChapterIndex)
+        assertTrue(saved.durChapterTime in 2L..System.currentTimeMillis())
+        assertEquals("\"v1\"", putCondition)
+        assertFalse(EnhancedProgressSync.hasPendingChange(book))
+
+        sync.moved(book, 7, 3)
+        sync.accepted(book)
+        assertFalse(EnhancedProgressSync.hasPendingChange(book))
+    }
+
+    @Test fun enhancedSyncDistinguishesMissingFromFailedOrStaleGets() = runBlocking(Dispatchers.IO) {
+        val local = BookProgress(book)
+        for (status in listOf(NanoHTTPD.Response.Status.BAD_REQUEST, NanoHTTPD.Response.Status.INTERNAL_ERROR,
+                NanoHTTPD.Response.Status.OK)) {
+            progressResponse = { NanoHTTPD.newFixedLengthResponse(status, "application/json", "{}") }
+            assertTrue(runCatching { AppWebDav.syncEnhancedProgress(local, null) { true } }.isFailure)
+        }
+        val missing = NanoHTTPD.Response.Status.NOT_FOUND
+        val active = AtomicBoolean(true)
+        progressResponse = {
+            active.set(false) // The reader moved while the GET was in flight.
+            NanoHTTPD.newFixedLengthResponse(missing, "text/plain", "missing")
+        }
+        assertNull(AppWebDav.syncEnhancedProgress(local, null) { active.get() })
+        assertNull(upload)
+        progressResponse = {
+            preferences.edit().putString(PreferKey.webDavAccount, "changed").commit()
+            NanoHTTPD.newFixedLengthResponse(missing, "text/plain", "missing")
+        }
+        assertNull(AppWebDav.syncEnhancedProgress(local, null) { true })
+        assertNull(upload)
+        preferences.edit().putString(PreferKey.webDavAccount, "test").commit()
+        progressResponse = { NanoHTTPD.newFixedLengthResponse(missing, "text/plain", "missing") }
+        assertEquals(ProgressResult.Uploaded, AppWebDav.syncEnhancedProgress(local, null) { true })
+        assertEquals("*", putCondition)
+        preferences.edit().remove(PreferKey.webDavPassword).commit()
+        assertNull(AppWebDav.syncEnhancedProgress(local, null) { true })
+        assertEquals(1, requests.count { it.startsWith("PUT ") })
     }
 
     @Test fun manualChoiceConfirmsBeforeCreatingLocalAndWebDavArchives() {

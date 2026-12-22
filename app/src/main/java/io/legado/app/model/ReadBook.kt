@@ -19,6 +19,7 @@ import io.legado.app.data.entities.ReadRecord
 import io.legado.app.data.entities.updateSnapshot
 import io.legado.app.data.entities.saveWithCover
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.HighlightAnchor
 import io.legado.app.help.HighlightMatcher
 import io.legado.app.help.HighlightRuleMatcher
@@ -734,6 +735,11 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    private val enhancedSync = EnhancedProgressSync()
+
+    fun markProgressChanged(time: Long = System.currentTimeMillis()) =
+        enhancedSync.moved(book, durChapterIndex, durChapterPos, time)
+
     fun setProgress(progress: BookProgress) {
         if (BaseReadAloudService.isRun) {
             ReadAloud.detachReadAloudFollow()
@@ -744,6 +750,7 @@ object ReadBook : CoroutineScope by MainScope() {
         ) {
             durChapterIndex = progress.durChapterIndex
             durChapterPos = progress.durChapterPos
+            enhancedSync.accepted(book)
             saveRead()
             clearTextChapter()
             callBack?.upContent()
@@ -760,7 +767,11 @@ object ReadBook : CoroutineScope by MainScope() {
     //恢复跳转前进度
     fun restoreLastBookProgress() {
         lastBookProgress?.let {
+            val moved = durChapterIndex != it.durChapterIndex || durChapterPos != it.durChapterPos
             setProgress(it)
+            if (moved && durChapterIndex == it.durChapterIndex && durChapterPos == it.durChapterPos) {
+                markProgressChanged()
+            }
             lastBookProgress = null
         }
     }
@@ -829,7 +840,7 @@ object ReadBook : CoroutineScope by MainScope() {
 
     /**
      * 同步阅读进度
-     * 如果当前进度快于服务器进度或者没有进度进行上传，如果慢与服务器进度则执行传入动作
+     * 增强模式只推送实际阅读移动，普通手动同步保留原来的进度比较。
      */
     fun syncProgress(
         newProgressAction: ((progress: BookProgress) -> Unit)? = null,
@@ -838,6 +849,16 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        if (AppConfig.syncBookProgressPlus) {
+            val chapter = durChapterIndex
+            val position = durChapterPos
+            val reader = callBack
+            enhancedSync.sync(book, chapter, position, newProgressAction, uploadSuccessAction, syncSuccessAction) {
+                this.book === book && durChapterIndex == chapter && durChapterPos == position &&
+                    (newProgressAction == null || callBack === reader)
+            }
+            return
+        }
         Coroutine.async {
             AppWebDav.getBookProgress(book)
         }.onError {
@@ -925,6 +946,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 hasNextPage = true
                 it.getPage(durPageIndex)?.removePageAloudSpan()
                 durChapterPos = nextPagePos
+                markProgressChanged()
                 callBack?.cancelSelect()
                 callBack?.upContent()
                 saveRead(true)
@@ -946,6 +968,7 @@ object ReadBook : CoroutineScope by MainScope() {
             if (prevPagePos >= 0) {
                 hasPrevPage = true
                 durChapterPos = prevPagePos
+                markProgressChanged()
                 callBack?.upContent()
                 saveRead(true)
             }
@@ -965,6 +988,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
             durChapterPos = 0
             durChapterIndex++
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             prevTextChapter?.invalidateHighlightRuleMatches()
             prevTextChapter = curTextChapter
@@ -1007,6 +1031,7 @@ object ReadBook : CoroutineScope by MainScope() {
         if (durChapterIndex < simulatedChapterSize - 1) {
             durChapterPos = 0
             durChapterIndex++
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             prevTextChapter?.invalidateHighlightRuleMatches()
             prevTextChapter = curTextChapter
@@ -1045,6 +1070,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
             durChapterPos = if (toLast) prevTextChapter?.lastReadLength ?: Int.MAX_VALUE else 0
             durChapterIndex--
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             nextTextChapter?.invalidateHighlightRuleMatches()
             nextTextChapter = curTextChapter
@@ -1073,7 +1099,9 @@ object ReadBook : CoroutineScope by MainScope() {
         if (BaseReadAloudService.isRun) {
             ReadAloud.detachReadAloudFollow()
         }
+        val previous = durChapterPos
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
+        if (previous != durChapterPos) markProgressChanged()
         callBack?.upContent {
             success?.invoke()
         }
@@ -1087,7 +1115,9 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
         recycleRecorders(durPageIndex, index)
+        val previous = durChapterPos
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
+        if (previous != durChapterPos) markProgressChanged()
         saveRead(true)
         curPageChanged(
             pageChanged = true,
@@ -1118,6 +1148,7 @@ object ReadBook : CoroutineScope by MainScope() {
         highlightLayoutTitleLength: Int? = null,
         highlightAnchorText: String? = null,
         pdfPageIndex: Int? = null,
+        navigation: Boolean = true,
         success: (() -> Unit)? = null
     ) {
         if (BaseReadAloudService.isRun) {
@@ -1126,8 +1157,10 @@ object ReadBook : CoroutineScope by MainScope() {
         if (index < chapterSize) {
             clearTextChapter()
             if (upContent) callBack?.upContent()
+            val moved = durChapterIndex != index || ReadBook.durChapterPos != durChapterPos
             durChapterIndex = index
             ReadBook.durChapterPos = durChapterPos
+            if (navigation && moved) markProgressChanged()
             pendingHighlightJump = highlightLayoutTitleLength?.let { sourceTitleLength ->
                 book?.let {
                     PendingHighlightJump(

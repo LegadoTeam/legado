@@ -321,6 +321,29 @@ open class WebDav(
         }
     }
 
+    internal class Download(
+        val bytes: ByteArray,
+        val condition: Pair<String, String>?,
+        val modifiedAt: Long?
+    )
+
+    /** Compare the server's timestamps to each other to account for clock differences. */
+    internal suspend fun downloadForUpdate(): Download {
+        val url = httpUrl ?: throw WebDavException("WebDav下载出错\nurl为空")
+        return webDavClient.newCallResponse { url(url) }.use { response ->
+            checkResult(response)
+            val etag = response.header("ETag")?.takeIf { it.startsWith('"') }
+            val condition = etag?.let { "If-Match" to it }
+                ?: response.header("Last-Modified")?.let { "If-Unmodified-Since" to it }
+            val date = response.headers.getDate("Date")?.time
+            val modified = response.headers.getDate("Last-Modified")?.time
+            val modifiedAt = if (date != null && modified != null) {
+                System.currentTimeMillis() - (date - modified)
+            } else modified
+            Download(response.body.bytes(), condition, modifiedAt)
+        }
+    }
+
     /**
      * 上传文件
      */
@@ -364,7 +387,10 @@ open class WebDav(
     }
 
     @Throws(WebDavException::class)
-    suspend fun upload(byteArray: ByteArray, contentType: String = DEFAULT_CONTENT_TYPE) {
+    suspend fun upload(byteArray: ByteArray, contentType: String = DEFAULT_CONTENT_TYPE) =
+        upload(byteArray, contentType, null)
+
+    internal suspend fun upload(byteArray: ByteArray, contentType: String, condition: Pair<String, String>?) {
         // 务必注意RequestBody不要嵌套，不然上传时内容可能会被追加多余的文件信息
         kotlin.runCatching {
             withContext(IO) {
@@ -372,6 +398,7 @@ open class WebDav(
                 val url = httpUrl ?: throw NoStackTraceException("url不能为空")
                 webDavClient.newCallResponse {
                     url(url)
+                    condition?.let { (name, value) -> header(name, value) }
                     put(fileBody)
                 }.use {
                     checkResult(it)

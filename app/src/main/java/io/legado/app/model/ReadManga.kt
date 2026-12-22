@@ -11,6 +11,7 @@ import io.legado.app.data.entities.ReadRecord
 import io.legado.app.data.entities.updateSnapshot
 import io.legado.app.data.entities.saveWithCover
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.ConcurrentRateLimiter
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
@@ -297,13 +298,14 @@ object ReadManga : CoroutineScope by MainScope() {
     /**
      * 加载下一章
      */
-    fun moveToNextChapter(toFirst: Boolean = false): Boolean {
+    fun moveToNextChapter(toFirst: Boolean = false, navigation: Boolean = true): Boolean {
         if (durChapterIndex < simulatedChapterSize - 1) {
             if (toFirst) {
                 mCallback?.showLoading()
                 durChapterPos = 0
             }
             durChapterIndex++
+            if (navigation) markProgressChanged()
             prevMangaChapter = curMangaChapter
             curMangaChapter = nextMangaChapter
             nextMangaChapter = null
@@ -324,13 +326,14 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
-    fun moveToPrevChapter(toFirst: Boolean = false): Boolean {
+    fun moveToPrevChapter(toFirst: Boolean = false, navigation: Boolean = true): Boolean {
         if (durChapterIndex > 0) {
             if (toFirst) {
                 mCallback?.showLoading()
                 durChapterPos = 0
             }
             durChapterIndex--
+            if (navigation) markProgressChanged()
             nextMangaChapter = curMangaChapter
             curMangaChapter = prevMangaChapter
             prevMangaChapter = null
@@ -524,10 +527,10 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
-    /**
-     * 同步阅读进度
-     * 如果当前进度快于服务器进度或者没有进度进行上传，如果慢与服务器进度则执行传入动作
-     */
+    private val enhancedSync = EnhancedProgressSync()
+
+    fun markProgressChanged() = enhancedSync.moved(book, durChapterIndex, durChapterPos)
+
     fun syncProgress(
         newProgressAction: ((progress: BookProgress) -> Unit)? = null,
         uploadSuccessAction: (() -> Unit)? = null,
@@ -535,6 +538,16 @@ object ReadManga : CoroutineScope by MainScope() {
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        if (AppConfig.syncBookProgressPlus) {
+            val chapter = durChapterIndex
+            val position = durChapterPos
+            val reader = mCallback
+            enhancedSync.sync(book, chapter, position, newProgressAction, uploadSuccessAction, syncSuccessAction) {
+                this.book === book && durChapterIndex == chapter && durChapterPos == position &&
+                    (newProgressAction == null || mCallback === reader)
+            }
+            return
+        }
         Coroutine.async {
             AppWebDav.getBookProgress(book)
         }.onError {
@@ -565,6 +578,7 @@ object ReadManga : CoroutineScope by MainScope() {
             (durChapterIndex != progress.durChapterIndex
                     || durChapterPos != progress.durChapterPos)
         ) {
+            enhancedSync.accepted(book)
             mCallback?.showLoading()
             if (progress.durChapterIndex == durChapterIndex) {
                 durChapterPos = progress.durChapterPos
