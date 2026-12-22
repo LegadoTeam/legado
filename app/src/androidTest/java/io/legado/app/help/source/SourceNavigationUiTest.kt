@@ -36,8 +36,11 @@ import io.legado.app.model.webBook.WebBook
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.utils.defaultSharedPreferences
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -51,7 +54,6 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class SourceNavigationUiTest {
@@ -67,11 +69,16 @@ class SourceNavigationUiTest {
         val savedLocal = localKeys.associateWith { LocalConfig.all[it] }
         val starts = CopyOnWriteArrayList<Intent>()
         val requests = CopyOnWriteArrayList<String>()
-        val tocGate = AtomicReference<CountDownLatch?>()
+        val tocEntered = CompletableDeferred<Unit>()
+        val releaseToc = CountDownLatch(1)
+        val tocReleased = CompletableDeferred<Boolean>()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 requests += session.uri
-                if (session.uri.startsWith("/toc/")) tocGate.get()?.await(10, TimeUnit.SECONDS)
+                // Only the first TOC of the enabled round needs to stay in flight.
+                if (session.uri.startsWith("/toc/") && tocEntered.complete(Unit)) {
+                    tocReleased.complete(releaseToc.await(10, TimeUnit.SECONDS))
+                }
                 val id = session.uri.substringAfterLast('/')
                 return newFixedLengthResponse("<h2>Shelf navigation $id</h2>" +
                     "<a href='/chapter/$id'>Chapter $id</a><p>HTTP body $id</p>")
@@ -98,6 +105,12 @@ class SourceNavigationUiTest {
             source.ruleContent = ContentRule(content = "@js:java.openUrl('https://navigation.invalid/content');result",
                 callBackJs = "java.openUrl('https://navigation.invalid/' + event);java.ajax('$base/event/' + event);true;")
             appDb.bookSourceDao.insert(source)
+            // Keep the same source key, but distinguish interactive intents from any leaked shelf intent.
+            val detailUrls = listOf("https://navigation.invalid/detail-header", "https://navigation.invalid/detail-info")
+            val detailSource = source.copy(
+                header = "@js:java.openUrl('${detailUrls[0]}'); '{}'",
+                ruleBookInfo = source.getBookInfoRule().copy(init = "@js:java.openUrl('${detailUrls[1]}');result"),
+            )
             preferences.edit().putBoolean(PreferKey.cronet, false).putInt(PreferKey.preDownloadNum, 1)
                 .putBoolean(PreferKey.autoRefresh, false).putBoolean(PreferKey.autoCheckNewBackup, false)
                 .putBoolean("autoUpdateVariant", false).putString(PreferKey.defaultHomePage, "bookshelf").commit()
@@ -123,21 +136,27 @@ class SourceNavigationUiTest {
                 instrumentation.addMonitor(monitor)
                 requests.clear()
                 starts.clear()
-                val gate = CountDownLatch(1)
-                tocGate.set(gate)
-                onView(allOf(withId(R.id.refresh_layout), isDisplayed())).perform(swipeDown())
-                withTimeout(10_000) { while (requests.none { it.startsWith("/toc/") }) delay(20) }
-                if (blocked) {
-                    // The refresh remains in flight: its context must not leak to this reader request.
-                    assertTrue(starts.isEmpty())
-                    withContext(IO) { WebBook.getBookInfoAwait(source,
-                        Book(bookUrl = "$base/interactive", origin = source.bookSourceUrl)) }
-                    instrumentation.waitForIdleSync()
-                    assertEquals(2, starts.size) // Header + detail init retain their navigation.
-                    starts.clear()
+                coroutineScope {
+                    // Espresso may wait for refresh to settle before perform() returns.
+                    // Start the independent reader request from the server signal instead.
+                    val parallelDetail = if (blocked) async(IO) {
+                        try {
+                            withTimeout(10_000) { tocEntered.await() }
+                            assertTrue("Background navigation: $starts", starts.isEmpty())
+                            val detail = WebBook.getBookInfoAwait(detailSource,
+                                Book(bookUrl = "$base/interactive", origin = source.bookSourceUrl))
+                            assertEquals("Shelf navigation interactive", detail.name)
+                            assertEquals(detailUrls, starts.map { it.getStringExtra("uri") })
+                        } finally {
+                            releaseToc.countDown()
+                        }
+                        assertTrue("TOC timed out before the parallel detail completed",
+                            withTimeout(10_000) { tocReleased.await() })
+                        Log.i("SourceNavigationTest", "Interactive detail completed while shelf TOC was held")
+                    } else null
+                    onView(allOf(withId(R.id.refresh_layout), isDisplayed())).perform(swipeDown())
+                    parallelDetail?.await()
                 }
-                gate.countDown()
-                tocGate.set(null)
                 withTimeout(30_000) {
                     while (!requests.containsAll(listOf("/event/startShelfRefresh", "/event/endShelfRefresh", "/event/pre")) ||
                         pair.any { appDb.bookChapterDao.getChapter(it.bookUrl, 0)?.let { chapter ->
@@ -147,7 +166,8 @@ class SourceNavigationUiTest {
                 instrumentation.waitForIdleSync()
                 pair.forEach { assertEquals(1, appDb.bookChapterDao.getChapterCount(it.bookUrl)) }
                 if (blocked) {
-                    assertTrue("Background navigation: $starts", starts.isEmpty())
+                    assertEquals("Only the interactive detail may navigate", detailUrls,
+                        starts.map { it.getStringExtra("uri") })
                     File(context.getExternalFilesDir("ui-regression"), "source-navigation-shelf-blocked.png")
                         .outputStream().use { instrumentation.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
                 } else {
@@ -161,7 +181,7 @@ class SourceNavigationUiTest {
                 pair.forEach { appDb.bookDao.delete(it); appDb.bookChapterDao.delByBook(it.bookUrl) }
             }
         } finally {
-            tocGate.getAndSet(null)?.countDown()
+            releaseToc.countDown()
             instrumentation.removeMonitor(monitor)
             scenario?.close()
             server.stop()
