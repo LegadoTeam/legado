@@ -16,9 +16,12 @@ import android.text.Spanned
 import android.text.style.TtsSpan
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.Observer
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
@@ -43,6 +46,8 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
+import io.legado.app.databinding.ItemReviewCommentBinding
 import io.legado.app.help.HighlightGeometry
 import io.legado.app.help.HighlightMatcher
 import io.legado.app.help.HighlightTextBuilder
@@ -56,6 +61,8 @@ import io.legado.app.help.config.ReadTipConfig
 import io.legado.app.help.config.ReaderInfoTemplate
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.parseReadConfigObject
+import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.localBook.TextFile
@@ -77,6 +84,7 @@ import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.LineColumnLayout
 import io.legado.app.utils.GSON
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.eventObservable
 import io.legado.app.utils.getPrefString
@@ -2170,6 +2178,136 @@ class TitleFontWeightRenderingTest {
             assertEquals(BatteryLevelSpan(85, true), text.getSpans(0, text.length, BatteryLevelSpan::class.java).single())
         }
         screenshot("battery-number-reader-restored")
+    }
+
+    @Test
+    fun reviewDialogUsesDayThemeAndReaderBrightness() {
+        checkReviewDialog("review-dialog-day", night = false, followPage = false, brightness = 0.36f)
+    }
+
+    @Test
+    fun reviewDialogUsesNightThemeAndSystemBrightness() {
+        checkReviewDialog("review-dialog-night", night = true, followPage = false,
+            brightness = BRIGHTNESS_OVERRIDE_NONE)
+    }
+
+    @Test
+    fun reviewDialogFollowsLightPageInNightMode() {
+        checkReviewDialog("review-dialog-page", night = true, followPage = true, brightness = 0.12f)
+    }
+
+    private fun checkReviewDialog(name: String, night: Boolean, followPage: Boolean, brightness: Float) {
+        val originalMode = context.getPrefString(PreferKey.themeMode)
+        val originalDelegate = AppCompatDelegate.getDefaultNightMode()
+        val preferences = context.defaultSharedPreferences
+        val originalFollow = preferences.all[PreferKey.readBarStyleFollowPage] as? Boolean
+        val pageColor = if (night && !followPage) "#172032" else "#D3E4C5"
+        val pageText = if (night && !followPage) Color.WHITE else Color.rgb(31, 62, 41)
+        val source = BookSource(
+            bookSourceUrl = "https://review-dialog.invalid",
+            bookSourceName = "段评配色",
+            mainJs = """
+                function getReviewSummary() { return []; }
+                function getReviewDetail() {
+                    return { items: [
+                        { name: "山岚", badge: "作者", content: {
+                            text: "这一段藏着上一章的线索。", time: "刚刚", likeCount: 12
+                        }, replies: [{
+                            name: "小舟", content: { replyToName: "山岚", text: "是那封信吗？" }
+                        }] },
+                        { name: "青禾", content: { text: "我也记得那段对话。", time: "昨天", likeCount: 5 } }
+                    ] };
+                }
+            """.trimIndent(),
+        )
+        try {
+            instrumentation.runOnMainSync {
+                context.putPrefString(PreferKey.themeMode, if (night) "2" else "1")
+                ThemeConfig.applyDayNightInit(context)
+                AppConfig.readBarStyleFollowPage = followPage
+                if (followPage) {
+                    // A color-looking image path must not opt the dialog into page colors.
+                    for ((type, value) in listOf(1 to pageColor, 2 to pageColor, 0 to "invalid")) {
+                        ReadBookConfig.durConfig.setCurBg(type, value)
+                        val fallback = ReviewDialogPalette.current(context)
+                        assertEquals(context.backgroundColor, fallback.background)
+                        assertEquals(context.bottomBackground, fallback.toolbarBackground)
+                    }
+                }
+                ReadBookConfig.durConfig.setCurBg(0, pageColor)
+                ReadBookConfig.durConfig.setCurTextColor(pageText)
+            }
+            launchReader()
+            awaitReader { it.hasWindowFocus() }
+            lateinit var dialog: ReviewDetailDialog
+            scenario!!.onActivity { reader ->
+                assertEquals(night, AppConfig.isNightTheme)
+                ReadBook.bookSource = source
+                reader.window.attributes = reader.window.attributes.apply { screenBrightness = brightness }
+                reader.onReviewClick(paragraphNum = 1, count = 3, chapterIndex = 0)
+                dialog = reader.supportFragmentManager.fragments
+                    .filterIsInstance<ReviewDetailDialog>().single()
+            }
+            fun firstRow() = dialog.requireView().findViewById<RecyclerView>(R.id.recycler_view)
+                .findViewHolderForAdapterPosition(0)?.itemView
+            awaitReader {
+                val message = dialog.requireView().findViewById<TextView>(R.id.tv_msg)
+                check(!message.isShown) { "Failed to load local reviews: ${message.text}" }
+                val row = firstRow() ?: return@awaitReader false
+                row.isShown && row.width > 0 &&
+                    row.findViewById<TextView>(R.id.tv_content).text.toString() == "这一段藏着上一章的线索。"
+            }
+            screenshot(name)
+            scenario!!.onActivity { reader ->
+                val window = checkNotNull(dialog.requireDialog().window)
+                assertEquals(brightness, window.attributes.screenBrightness, 0f)
+                val root = dialog.requireView()
+                val background = reviewSurface(root)
+                val toolbar = reviewSurface(root.findViewById(R.id.tool_bar))
+                assertEquals(if (followPage) Color.parseColor(pageColor) else reader.backgroundColor, background)
+                assertEquals(night && !followPage, ColorUtils.calculateLuminance(background) < 0.5)
+                if (!followPage) assertEquals(reader.bottomBackground, toolbar)
+                val item = ItemReviewCommentBinding.bind(checkNotNull(firstRow()))
+                if (followPage) assertEquals(pageText, item.tvContent.currentTextColor)
+                for (label in listOf(item.tvName, item.tvContent, item.tvTime, item.tvLikeCount)) {
+                    assertTrue(label.isShown)
+                    assertTrue(ColorUtils.calculateContrast(label.currentTextColor, background) >= 4.5)
+                }
+                val count = checkNotNull(root.findViewWithTag<TextView>("review_count_tag"))
+                assertTrue(ColorUtils.calculateContrast(count.currentTextColor, toolbar) >= 4.5)
+                val badge = item.llBadges.getChildAt(0) as TextView
+                assertTrue(ColorUtils.calculateContrast(badge.currentTextColor, reviewSurface(badge)) >= 4.5)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                if (ReadBook.bookSource === source) ReadBook.bookSource = null
+            }
+            try {
+                scenario?.close()
+                scenario = null
+            } finally {
+                instrumentation.runOnMainSync {
+                    if (originalFollow == null) {
+                        preferences.edit().remove(PreferKey.readBarStyleFollowPage).apply()
+                    } else AppConfig.readBarStyleFollowPage = originalFollow
+                    context.putPrefString(PreferKey.themeMode, originalMode)
+                    ThemeConfig.applyDayNightInit(context)
+                    AppCompatDelegate.setDefaultNightMode(originalDelegate)
+                }
+            }
+        }
+    }
+
+    private fun reviewSurface(view: View): Int {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(bitmap)
+            canvas.translate(-(view.width / 2).toFloat(), -(view.height / 2).toFloat())
+            checkNotNull(view.background).draw(canvas)
+            bitmap.getPixel(0, 0)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @Test
