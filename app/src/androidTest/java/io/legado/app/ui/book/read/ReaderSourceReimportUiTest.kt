@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.View
+import android.widget.TextView
 import androidx.core.net.toUri
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -486,6 +487,17 @@ class ReaderSourceReimportUiTest {
     }
 
     private fun showMenu() {
+        // After recreation ReadView can show the retained chapter before initData runs.
+        // Its content refresh cancels a tap between ACTION_DOWN and ACTION_UP, so wait
+        // for the new menu to bind before draining frames and tapping.
+        await("reader menu bound to the displayed chapter") {
+            val chapter = ReadBook.curTextChapter ?: return@await false
+            val reader = it.findViewById<ReadView>(R.id.read_view)
+            val page = reader.curPage.textPage
+            val title = it.findViewById<TextView>(R.id.tv_chapter_name)
+            reader.hasWindowFocus() && chapter.isCompleted && !page.isMsgPage &&
+                page.textChapter === chapter && title.isVisible && title.text.toString() == chapter.title
+        }
         awaitDraw()
         if (!main { it.findViewById<ReadMenu>(R.id.read_menu).isVisible }) {
             onView(withId(R.id.read_view)).perform(click())
