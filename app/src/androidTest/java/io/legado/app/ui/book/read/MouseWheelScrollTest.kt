@@ -44,6 +44,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class MouseWheelScrollTest {
@@ -376,6 +378,17 @@ class MouseWheelScrollTest {
     }
 
     private fun screenshot(name: String) {
+        val rendered = CountDownLatch(1)
+        scenario!!.onActivity { activity ->
+            val root = checkNotNull(speedSeekBar(activity)).rootView
+            if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
+                root.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
+                root.invalidate()
+            } else {
+                root.postOnAnimation { root.postOnAnimation { rendered.countDown() } }
+            }
+        }
+        assertTrue("Reader settings frame was not drawn", rendered.await(5, TimeUnit.SECONDS))
         instrumentation.waitForIdleSync()
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
