@@ -2,6 +2,8 @@ package io.legado.app.help.book
 
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.data.entities.Book
+import io.legado.app.help.webDavExportUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,6 +34,16 @@ class BookExportFileNameTest {
         val bookmark = File(temporary.root, normalizeExportFileName("bookmark-书/名 作\u0000者", "json"))
         bookmark.writeText("[]")
         assertEquals("[]", File(temporary.root, "bookmark-书_名 作者.json").readText())
+    }
+
+    @Test
+    fun webDavExportEncodesTheFileNameOnceWithoutChangingTheDirectory() {
+        val directory = "https://dav.example/dav/a%20b/books/"
+        val fileName = "书#1+2 %2F,{} [1].epub"
+        val url = webDavExportUrl(directory, fileName).toHttpUrl()
+        assertEquals(listOf("dav", "a b", "books", fileName), url.pathSegments)
+        assertNull(url.fragment)
+        assertNull(url.query)
     }
 
     @Test
