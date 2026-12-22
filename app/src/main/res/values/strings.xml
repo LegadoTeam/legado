@@ -1585,7 +1585,7 @@
     <string name="disable_horizontal_page_snap">禁用水平翻页效果</string>
     <string name="enable_manga_gray">开启图片灰色</string>
     <string name="play_mode">播放模式</string>
-    <string name="speed_control">语速控制</string>
+    <string name="speed_control">Playback speed %.1f times</string>
     <string name="next">下一首</string>
     <string name="previous">上一首</string>
     <string name="custom_hosts">Custom Hosts</string>
