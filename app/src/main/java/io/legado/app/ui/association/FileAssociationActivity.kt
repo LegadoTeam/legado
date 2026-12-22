@@ -105,14 +105,16 @@ class FileAssociationActivity :
             startActivityForBook(it)
             finish()
         }
-        viewModel.notSupportedLiveData.observe(this) { data ->
+        viewModel.notSupportedLiveData.observe(this) { file ->
+            if (file == null) return@observe
             binding.rotateLoading.gone()
             alert(
                 title = appCtx.getString(R.string.draw),
-                message = appCtx.getString(R.string.file_not_supported, data.second)
+                message = appCtx.getString(R.string.file_not_supported, file.name)
             ) {
                 yesButton {
-                    viewModel.importBook(data.first)
+                    binding.rotateLoading.visible()
+                    viewModel.openUnsupportedBook()
                 }
                 noButton {
                     finish()
