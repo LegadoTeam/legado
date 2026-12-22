@@ -40,7 +40,8 @@ internal object ParagraphSpeechQueue {
     fun build(items: List<ParagraphItem>, maxInputLength: Int): List<ParagraphSpeechItem> {
         require(maxInputLength >= 2)
         return items.flatMap { item ->
-            val text = item.text.toString()
+            val original = item.text.toString()
+            val text = if (item.isTableRow) original.replace('│', ' ').replace('┃', ' ') else original
             if (item.isImage || text.isBlank() || text.matches(AppPattern.notReadAloudRegex)) {
                 emptyList()
             } else {
