@@ -242,7 +242,7 @@ jobs:
       RELEASE_LABEL: ${{ needs.prepare.outputs.label }}
       ylogin: ${{ secrets.LANZOU_ID }}
       phpdisk_info: ${{ secrets.LANZOU_PSD }}
-      LANZOU_FOLDER_ID: ${{ secrets.LANZOU_FOLDER_ID }}
+      LANZOU_FOLDER_ID: 14420688
       LANZOU_URL: ${{ secrets.LANZOU_URL }}
     steps:
       - uses: actions/checkout@v7
