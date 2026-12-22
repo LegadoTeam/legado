@@ -35,7 +35,8 @@ concurrency:
 
 jobs:
   native-release:
-    runs-on: ubuntu-latest
+    # Keep API 23's legacy system image on the host used by its last passing run.
+    runs-on: ${{ matrix.api == 23 && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -49,7 +50,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6.4.0
+      - uses: gradle/actions/setup-gradle@v6.5.0
       - name: Verify untouched official Cronet artifacts
         run: bash .github/scripts/verify-cronet.sh
       - name: Build minified release with platform instrumentation
