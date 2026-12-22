@@ -59,6 +59,7 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
+import io.legado.app.utils.isNightMode
 import kotlinx.coroutines.launch
 import org.chromium.base.ThreadUtils
 import splitties.init.appCtx
@@ -69,7 +70,7 @@ import java.util.logging.Level
 
 class App : Application() {
 
-    private lateinit var oldConfig: Configuration
+    private var systemNight = false
 
     override fun onCreate() {
         super.onCreate()
@@ -77,11 +78,8 @@ class App : Application() {
         if (isDebuggable) {
             ThreadUtils.hasSubtleSideEffectsSetThreadAssertsDisabledForTesting(true)
         }
-        oldConfig = Configuration(resources.configuration)
-        ResourceThemeGeneration.observeSystemNight(
-            oldConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-            AppConfig.themeMode !in listOf("1", "2", "3"),
-        )
+        systemNight = resources.configuration.isNightMode
+        ResourceThemeGeneration.observeSystemNight(systemNight, AppConfig.nightModeOverride == null)
         WallpaperTheme.syncWithPreferences(this)
         applyDayNightInit(this)
         registerActivityLifecycleCallbacks(LifecycleHelp)
@@ -146,19 +144,14 @@ class App : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val oldNightMode = oldConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val newNightMode = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        oldConfig = Configuration(newConfig)
-        if (oldNightMode != newNightMode) {
-            val followsSystem = AppConfig.themeMode !in listOf("1", "2", "3")
-            ResourceThemeGeneration.observeSystemNight(
-                newNightMode == Configuration.UI_MODE_NIGHT_YES,
-                followsSystem,
-            )
-            if (followsSystem) {
-                // 阅读页等界面没有监听 RECREATE 事件，需要一起刷新主题。
-                applyDayNight(this, recreateAllActivities = true)
-            }
+        val night = newConfig.isNightMode
+        if (systemNight == night) return
+        systemNight = night
+        val followsSystem = AppConfig.nightModeOverride == null
+        ResourceThemeGeneration.observeSystemNight(night, followsSystem)
+        if (followsSystem) {
+            // 系统会重建阅读页，主页通过 RECREATE 刷新，播放器自行处理 uiMode。
+            applyDayNight(this)
         }
     }
 
