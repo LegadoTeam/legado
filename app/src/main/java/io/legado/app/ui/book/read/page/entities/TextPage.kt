@@ -276,9 +276,10 @@ data class TextPage(
      */
     fun getPosByLineColumn(lineIndex: Int, columnIndex: Int): Int {
         val line = textLines[min(lineIndex, lineSize - 1)]
+        val columns = line.columns
         var length = line.pagePosition
         for (index in 0 until columnIndex) {
-            length += line.columns[index].positionLength
+            length += columns[index].positionLength
         }
         return length
     }

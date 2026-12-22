@@ -45,6 +45,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.TTS
 import io.legado.app.help.TextSelectMenuConfig
+import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_CHAR
+import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_STR
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.LifecycleHelp
@@ -63,7 +65,9 @@ import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudControlsDialog
 import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
+import io.legado.app.ui.book.read.page.entities.column.TextHtmlColumn
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import fi.iki.elonen.NanoHTTPD
@@ -719,6 +723,18 @@ class ReadAloudMenuUiTest {
             scenario!!.onActivity { service.clearTTS() }
             recorder.shutdown()
         }
+    }
+
+    @Test fun htmlRuleConsumesOnePositionAfterAHeading() {
+        // The rule draws three dashes but occupies a single character in the chapter.
+        val heading = "标题\n"
+        val page = TextPage(text = heading + HR_PLACE_CHAR + "\n正文")
+        val rule = TextLine(text = HR_PLACE_CHAR + "\n", pagePosition = heading.length, isHtml = true)
+        rule.addColumn(TextHtmlColumn(0f, 100f, HR_PLACE_STR, 16f, null, null))
+        page.addLine(TextLine(text = heading, isHtml = true, isParagraphEnd = true))
+        page.addLine(rule)
+        assertEquals(heading.length, page.getPosByLineColumn(1, 0))
+        assertEquals(heading.length + 1, page.getPosByLineColumn(1, 1))
     }
 
     @Test fun selectedReadFromHereUsesStoredOffsetsAfterHtmlAndPlainHeadings() {
