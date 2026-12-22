@@ -22,7 +22,7 @@ class JsSourceWebApiContractTest {
         val appConfig = readProjectFile(
             "app/src/main/java/io/legado/app/help/config/AppConfig.kt"
         )
-        val tokenStorage = appConfig.substringAfter("var jsSourceApiToken")
+        val tokenStorage = appConfig.substringAfter("val jsSourceApiToken: String?")
             .substringBefore("var tocUiUseReplace")
 
         assertTrue(tokenStorage.contains(".commit()"))
@@ -39,7 +39,7 @@ class JsSourceWebApiContractTest {
             "app/src/main/java/io/legado/app/ui/config/OtherConfigFragment.kt"
         )
         val protectionPreference = preferences
-            .substringBefore("android:key=\"jsSourceApiToken\"")
+            .substringBefore("android:key=\"jsSourceApiTokenManual\"")
             .substringAfterLast("<io.legado.app.lib.prefs.SwitchPreference")
         val protectionChange = settings
             .substringAfter("PreferKey.jsSourceApiTokenRequired ->")
@@ -163,21 +163,22 @@ class JsSourceWebApiContractTest {
         )
 
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val validationIndex = server.indexOf("validateJsSourceRequest(session.headers)")
+        val validationIndex = server.indexOf("validateJsSourceRequest(")
         val parseBodyIndex = server.indexOf("session.parseBody(files)")
         assertTrue(validationIndex >= 0)
         assertTrue(parseBodyIndex >= 0)
         assertTrue(validationIndex < parseBodyIndex)
-        val rejectionBranch = server.substringAfter("if (requestError != null)")
-            .substringBefore("} else")
+        assertTrue(server.contains("postEarlyError("))
+        assertTrue(server.contains("preparePostBody("))
+        val rejectionBranch = server.substringAfter("requestError != null")
+            .substringBefore("uri == \"/restoreBackup\"")
         assertTrue(rejectionBranch.contains("shouldCloseConnection = true"))
         assertTrue(server.contains("response.closeConnection(true)"))
-        assertTrue(server.contains("PROTECTED_SOURCE_WRITE_ROUTES"))
         assertTrue(server.contains("/deleteBookSources"))
         assertTrue(server.contains("/saveRssSource"))
         assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken"))
         assertFalse(server.contains("WebOriginPolicy"))
-        val protectedRouteCheck = server.indexOf("uri in PROTECTED_SOURCE_WRITE_ROUTES")
+        val protectedRouteCheck = server.indexOf("ApiRoutes.requiresToken(uri)")
         assertTrue(protectedRouteCheck >= 0)
         assertTrue(protectedRouteCheck < parseBodyIndex)
     }
@@ -203,9 +204,9 @@ class JsSourceWebApiContractTest {
     fun `HTTP server rethrows cancellation before generic errors`() {
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
         val cancellationCatch = server.indexOf("catch (e: CancellationException)")
-        val genericCatch = server.indexOf("catch (e: Exception)")
-
         assertTrue(cancellationCatch >= 0)
+        val genericCatch = server.indexOf("catch (e: Exception)", cancellationCatch)
+
         assertTrue(genericCatch > cancellationCatch)
         assertTrue(server.contains("x-legado-token"))
         val webSocketServer = readProjectFile(
@@ -285,7 +286,7 @@ class JsSourceWebApiContractTest {
     @Test
     fun `HTTP log read routes require the source API token`() {
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val tokenCheck = server.indexOf("uri in PROTECTED_HTTP_LOG_READ_ROUTES")
+        val tokenCheck = server.indexOf("ApiRoutes.requiresToken(uri)")
         val logsRoute = server.indexOf("\"/getHttpLogs\" -> HttpLogController.getLogs")
         val detailRoute = server.indexOf("\"/getHttpLog\" -> HttpLogController.getLog")
 
@@ -293,7 +294,7 @@ class JsSourceWebApiContractTest {
         assertTrue(logsRoute > tokenCheck)
         assertTrue(detailRoute > tokenCheck)
         assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken(session.headers)"))
-        assertTrue(server.contains("PROTECTED_HTTP_LOG_READ_ROUTES"))
+        assertFalse(server.contains("PROTECTED_HTTP_LOG_READ_ROUTES"))
         val getBranch = server.substringAfter("Method.GET ->")
             .substringBefore("else -> Unit")
         val rejectionBranch = getBranch.substringAfter("if (requestError != null)")

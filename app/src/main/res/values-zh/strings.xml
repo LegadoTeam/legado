@@ -740,9 +740,15 @@
     <string name="mcp_port_summary">当前端口 %s</string>
     <string name="js_source_api_token_required_title">访问令牌保护</string>
     <string name="js_source_api_token_required_summary">开启时 Web 书源与 MCP 接口必须提供令牌；仅在可信网络中关闭</string>
-    <string name="js_source_api_token_title">Web 与 MCP 访问令牌</string>
-    <string name="js_source_api_token_summary">开启访问令牌保护时使用</string>
-    <string name="js_source_api_token_configured">已配置</string>
+    <string name="js_source_api_token_title">手动访问令牌</string>
+    <string name="js_source_api_token_summary">留空则每次启动自动生成并轮换；填写后不再轮换</string>
+    <string name="js_source_api_token_configured">已手动设置，启动不轮换</string>
+    <string name="web_token_mirror_title">令牌写入外部目录</string>
+    <string name="web_token_mirror_summary">把自动生成的令牌明文写到 Android/data/包名/files/api_token.txt，便于 adb 读取（同机应用可能读到）；关闭会删除该文件；手动令牌不会写入</string>
+    <string name="js_source_api_token_copy_title">当前访问令牌</string>
+    <string name="js_source_api_token_copy_summary">点击复制当前令牌</string>
+    <string name="js_source_api_token_copied">访问令牌已复制</string>
+    <string name="js_source_api_token_save_failed">保存访问令牌失败</string>
     <string name="qr_share">二维码分享</string>
     <string name="str_share">字符串分享</string>
     <string name="wifi_share">WiFi 分享</string>
@@ -1393,6 +1399,8 @@
     <string name="webdav_book_auto_upload_s">导入本地书籍后自动上传到 WebDAV 的 books 目录，便于其它设备直接读取</string>
     <string name="web_service_wake_lock">WebService唤醒锁</string>
     <string name="web_service_wake_lock_summary">开启web服务的时候启用唤醒锁,有些手机开启唤醒锁会被杀后台</string>
+    <string name="web_dangerous_ops">危险操作开关</string>
+    <string name="web_dangerous_ops_summary">开启后 Web 接口允许恢复备份、覆盖数据等危险操作；平时建议关闭</string>
     <string name="read_aloud_wake_lock">朗读服务唤醒锁</string>
     <string name="read_aloud_wake_lock_summary">开启朗读的时候启用唤醒锁,有些手机开启唤醒锁会被杀后台</string>
     <string name="audio_play_wake_lock">音频服务唤醒锁</string>

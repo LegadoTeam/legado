@@ -15,6 +15,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.AppConfig
 import io.legado.app.receiver.NetworkChangedListener
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.applyPromotedProgress
@@ -146,6 +147,7 @@ class WebService : BaseService() {
                 terminalStopJob?.cancel()
                 terminalStopJob = null
                 stopping = false
+                AppConfig.onServiceStartToken()
                 upWebServer()
             }
         }

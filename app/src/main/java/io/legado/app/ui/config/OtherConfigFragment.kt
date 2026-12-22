@@ -25,7 +25,6 @@ import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.AppFreezeMonitor
 import io.legado.app.help.DispatchersMonitor
 import io.legado.app.help.config.AppConfig
-import io.legado.app.help.config.normalizeJsSourceApiToken
 import io.legado.app.help.http.Cronet
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.prefs.fragment.PreferenceFragment
@@ -42,6 +41,8 @@ import io.legado.app.ui.widget.code.addJsonPattern
 import io.legado.app.ui.widget.number.NumberPickerDialog
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.getPrefBoolean
+import io.legado.app.utils.observeEventSticky
+import io.legado.app.utils.sendToClip
 import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.putPrefBoolean
@@ -92,34 +93,44 @@ class OtherConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.threadCount, AppConfig.threadCount.toString())
         upPreferenceSummary(PreferKey.webPort, AppConfig.webPort.toString())
         upPreferenceSummary(PreferKey.mcpPort, AppConfig.mcpPort.toString())
-        findPreference<EditTextPreference>(PreferKey.jsSourceApiToken)?.let {
-            it.isPersistent = false
-            it.text = AppConfig.jsSourceApiToken
-            it.setOnPreferenceChangeListener { _, newValue ->
-                val previousToken = AppConfig.jsSourceApiToken
-                val token = normalizeJsSourceApiToken(newValue?.toString())
-                AppConfig.jsSourceApiToken = token
-                upPreferenceSummary(PreferKey.jsSourceApiToken, token)
-                if (
-                    McpService.isRun &&
-                    AppConfig.jsSourceApiTokenRequired &&
-                    previousToken != token
-                ) {
-                    if (token == null) {
-                        McpService.stop(requireContext())
-                    } else {
-                        McpService.restart(requireContext())
-                    }
+        findPreference<EditTextPreference>(PreferKey.jsSourceApiTokenManual)?.let { preference ->
+            preference.isPersistent = false
+            preference.text = AppConfig.manualJsSourceApiToken.orEmpty()
+            upManualTokenSummary(preference)
+            preference.setOnPreferenceChangeListener { _, newValue ->
+                if (!AppConfig.setManualJsSourceApiToken(newValue?.toString())) {
+                    toastOnUi(R.string.js_source_api_token_save_failed)
+                    return@setOnPreferenceChangeListener false
                 }
+                preference.text = AppConfig.manualJsSourceApiToken.orEmpty()
+                upManualTokenSummary(preference)
+                upCurrentTokenSummary()
                 true
             }
-            it.setOnBindEditTextListener { editText ->
+            preference.setOnBindEditTextListener { editText ->
                 editText.inputType =
                     InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_CLASS_TEXT
                 editText.setSelection(editText.text.length)
             }
         }
-        upPreferenceSummary(PreferKey.jsSourceApiToken, AppConfig.jsSourceApiToken)
+        upCurrentTokenSummary()
+        // 服务启动会轮换自动令牌，页面开着时也要刷新显示
+        observeEventSticky<String>(EventBus.WEB_SERVICE) { upCurrentTokenSummary() }
+        observeEventSticky<String>(EventBus.MCP_SERVICE) { upCurrentTokenSummary() }
+        findPreference<Preference>(PreferKey.jsSourceApiTokenCopy)?.setOnPreferenceClickListener {
+            val token = AppConfig.ensureJsSourceApiToken()
+            if (token.isNullOrBlank()) {
+                toastOnUi(R.string.js_source_api_token_save_failed)
+            } else {
+                requireContext().sendToClip(token)
+                toastOnUi(R.string.js_source_api_token_copied)
+            }
+            true
+        }
+        findPreference<SwitchPreference>(PreferKey.webTokenMirror)?.setOnPreferenceChangeListener { _, newValue ->
+            AppConfig.syncTokenMirror(newValue == true)
+            true
+        }
         AppConfig.defaultBookTreeUri?.let {
             upPreferenceSummary(PreferKey.defaultBookTreeUri, it)
         }
@@ -350,6 +361,29 @@ class OtherConfigFragment : PreferenceFragment(),
             putExtra(Settings.EXTRA_APP_PACKAGE, requireContext().packageName)
         }
 
+    override fun onResume() {
+        super.onResume()
+        upCurrentTokenSummary()
+    }
+
+    private fun upManualTokenSummary(preference: Preference) {
+        preference.summary = if (AppConfig.hasManualJsSourceApiToken) {
+            getString(R.string.js_source_api_token_configured)
+        } else {
+            getString(R.string.js_source_api_token_summary)
+        }
+    }
+
+    private fun upCurrentTokenSummary() {
+        val preference = findPreference<Preference>(PreferKey.jsSourceApiTokenCopy) ?: return
+        val token = AppConfig.jsSourceApiToken
+        preference.summary = if (token.isNullOrBlank()) {
+            getString(R.string.js_source_api_token_copy_summary)
+        } else {
+            token
+        }
+    }
+
     private fun upPreferenceSummary(preferenceKey: String, value: String?) {
         val preference = findPreference<Preference>(preferenceKey) ?: return
         when (preferenceKey) {
@@ -359,11 +393,6 @@ class OtherConfigFragment : PreferenceFragment(),
             PreferKey.threadCount -> preference.summary = getString(R.string.threads_num, value)
             PreferKey.webPort -> preference.summary = getString(R.string.web_port_summary, value)
             PreferKey.mcpPort -> preference.summary = getString(R.string.mcp_port_summary, value)
-            PreferKey.jsSourceApiToken -> preference.summary = if (value.isNullOrBlank()) {
-                getString(R.string.js_source_api_token_summary)
-            } else {
-                getString(R.string.js_source_api_token_configured)
-            }
             PreferKey.bitmapCacheSize -> preference.summary =
                 getString(R.string.bitmap_cache_size_summary, value)
             PreferKey.imageRetainNum -> preference.summary =

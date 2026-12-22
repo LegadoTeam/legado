@@ -95,6 +95,12 @@
             android:summary="@string/web_service_wake_lock_summary"
             android:title="@string/web_service_wake_lock" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webDangerousOps"
+            android:summary="@string/web_dangerous_ops_summary"
+            android:title="@string/web_dangerous_ops" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="defaultBookTreeUri"
             android:summary="@string/book_tree_uri_s"
@@ -246,9 +252,22 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.EditTextPreference
-            android:key="jsSourceApiToken"
+            android:key="jsSourceApiTokenManual"
             android:summary="@string/js_source_api_token_summary"
             android:title="@string/js_source_api_token_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webTokenMirror"
+            android:summary="@string/web_token_mirror_summary"
+            android:title="@string/web_token_mirror_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="jsSourceApiTokenCopy"
+            android:summary="@string/js_source_api_token_copy_summary"
+            android:title="@string/js_source_api_token_copy_title"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference

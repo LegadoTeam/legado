@@ -343,6 +343,28 @@ class BackupOptionsTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun webAccessSettingsStayOnThisDeviceAcrossBackupAndLegacyRestore() = runBlocking(Dispatchers.IO) {
+        val local = mapOf(
+            PreferKey.jsSourceApiTokenRequired to true,
+            PreferKey.webDangerousOps to false,
+            PreferKey.webTokenMirror to false
+        )
+        preferences.edit().apply { local.forEach { (key, value) -> putBoolean(key, value) } }.commit()
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        ZipFile(File(directory, "backup.zip")).use { zip ->
+            val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+            local.keys.forEach { assertFalse("Archive must omit $it", config.contains(it)) }
+        }
+        val legacy = File(directory, "legacy")
+        writePreferenceSnapshot(context, legacy.path, "config") {
+            local.forEach { (key, value) -> putBoolean(key, !value) }
+            putBoolean(PreferKey.autoBackup, false)
+        }
+        Restore.restoreLocked(legacy.path)
+        assertFalse(AppConfig.autoBackup)
+        local.forEach { (key, value) -> assertEquals(key, value, preferences.all[key]) }
+    }
+
     @Test fun actualArchivePreservesReaderControlsIncludingExplicitFalse() = runBlocking(Dispatchers.IO) {
         val values = linkedMapOf<String, Any>(
             PreferKey.readPaddingLargeControls to true,
