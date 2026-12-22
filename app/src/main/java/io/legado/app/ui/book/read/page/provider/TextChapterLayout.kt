@@ -226,8 +226,8 @@ class TextChapterLayout(
         }
 
     private fun chapterPosition(): Int =
-        (textPages.lastOrNull()?.lines?.lastOrNull()?.run {
-            chapterPosition + charSize + if (isParagraphEnd) 1 else 0
+        (textPages.lastOrNull { it.lines.isNotEmpty() }?.let { page ->
+            page.chapterPosition + page.text.length
         } ?: 0) + stringBuilder.length
 
     private fun highlightLineInsets(start: Int, end: Int): Pair<Int, Int> {
@@ -1449,10 +1449,10 @@ class TextChapterLayout(
             else -> lastLine.paragraphNum
         }
         textLine.paragraphNum = paragraphNum
-        textLine.chapterPosition =
-            (textPages.lastOrNull()?.lines?.lastOrNull()?.run {
-                chapterPosition + charSize + if (isParagraphEnd) 1 else 0
-            } ?: 0) + sbLength
+        val chapterPosition = textPages.lastOrNull { it.lines.isNotEmpty() }?.let { page ->
+            page.chapterPosition + page.text.length
+        } ?: 0
+        textLine.chapterPosition = chapterPosition + sbLength
         textLine.pagePosition = sbLength
     }
 

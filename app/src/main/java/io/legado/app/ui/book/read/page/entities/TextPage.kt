@@ -60,6 +60,8 @@ data class TextPage(
     var paddingTop = ChapterProvider.paddingTop
     var isCompleted = false
     var hasReadAloudSpan = false
+    private var readAloudStart = -1
+    private var readAloudEnd = -1
 
     @JvmField
     var textChapter = emptyTextChapter
@@ -159,6 +161,7 @@ data class TextPage(
     fun format(): TextPage {
         if (textLines.isEmpty()) isMsgPage = true
         if (isMsgPage && ChapterProvider.viewWidth > 0) {
+            removePageAloudSpan()
             textLines.clear()
             val visibleWidth = ChapterProvider.visibleRight - ChapterProvider.paddingLeft
             val paint = ChapterProvider.contentPaint
@@ -170,7 +173,7 @@ data class TextPage(
             var y = (ChapterProvider.visibleHeight - layout.height) / 2f
             if (y < 0) y = 0f
             for (lineIndex in 0 until layout.lineCount) {
-                val textLine = TextLine()
+                val textLine = TextLine(pagePosition = layout.getLineStart(lineIndex))
                 textLine.lineTop = ChapterProvider.paddingTop + y + layout.getLineTop(lineIndex)
                 textLine.lineBase =
                     ChapterProvider.paddingTop + y + layout.getLineBaseline(lineIndex)
@@ -179,7 +182,7 @@ data class TextPage(
                 var x = ChapterProvider.paddingLeft +
                         (visibleWidth - layout.getLineMax(lineIndex)) / 2
                 textLine.text =
-                    text.substring(layout.getLineStart(lineIndex), layout.getLineEnd(lineIndex))
+                    text.substring(textLine.pagePosition, layout.getLineEnd(lineIndex))
                 for (i in textLine.text.indices) {
                     val char = textLine.text[i].toString()
                     var cw = StaticLayout.getDesiredWidth(char, paint)
@@ -218,30 +221,43 @@ data class TextPage(
 
     /**
      * 更新朗读标志
-     * @param aloudSpanStart 朗读文字开始位置
+     * @param aloudSpanStart 页内起点。只有传入完整跨页范围时，起点才可以在前页。
+     * @param aloudSpanEnd 页内终点（不包含），默认至本页当前自然段结束
+     * @return 高亮范围是否变化
      */
-    fun upPageAloudSpan(aloudSpanStart: Int) {
-        var lineStart = 0
-        var inParagraph = false
-        hasReadAloudSpan = false
-        for (line in textLines) {
-            val lineLength = line.text.length + if (line.isParagraphEnd) 1 else 0
-            val startsHere = aloudSpanStart >= lineStart && aloudSpanStart < lineStart + lineLength
-            if (startsHere) inParagraph = true
-            line.isReadAloud = inParagraph
-            if (inParagraph) hasReadAloudSpan = true
-            if (inParagraph) {
-                var columnStart = lineStart
-                for (column in line.columns) {
-                    if (column is TextBaseColumn) {
-                        column.isReadAloud = !startsHere || columnStart + column.positionLength > aloudSpanStart
-                    }
-                    columnStart += column.positionLength
+    fun upPageAloudSpan(aloudSpanStart: Int, aloudSpanEnd: Int? = null): Boolean {
+        val end = min(aloudSpanEnd ?: text.length, text.length)
+        val start = if (aloudSpanStart < 0 && aloudSpanEnd != null && end > 0 &&
+            textLines.isNotEmpty() && aloudSpanStart >= -chapterPosition
+        ) 0 else aloudSpanStart
+        if (hasReadAloudSpan && start == readAloudStart && end == readAloudEnd) return false
+        val wasHighlighted = hasReadAloudSpan
+        removePageAloudSpan()
+        if (start < 0 || start >= end) return wasHighlighted
+        val lineIndex = findReadAloudLineIndex(
+            lineCount = textLines.size,
+            contentLength = text.length,
+            position = start
+        ) { textLines[it].pagePosition }
+        if (lineIndex < 0) return wasHighlighted
+
+        readAloudStart = start
+        readAloudEnd = end
+        for (index in lineIndex until textLines.size) {
+            val line = textLines[index]
+            if (line.pagePosition >= end) break
+            line.isReadAloud = true
+            var columnStart = line.pagePosition
+            for (column in line.columns) {
+                val columnEnd = columnStart + column.positionLength
+                if (column is TextBaseColumn) {
+                    column.isReadAloud = columnStart < end && columnEnd > start
                 }
+                columnStart = columnEnd
             }
-            if (line.isParagraphEnd) inParagraph = false
-            lineStart += lineLength
+            if (line.isParagraphEnd) break
         }
+        return true
     }
 
     /**
@@ -270,15 +286,9 @@ data class TextPage(
      * @return 字符在本页位置
      */
     fun getPosByLineColumn(lineIndex: Int, columnIndex: Int): Int {
-        var length = 0
-        val maxIndex = min(lineIndex, lineSize - 1)
-        for (index in 0 until maxIndex) {
-            length += textLines[index].charSize
-            if (textLines[index].isParagraphEnd) {
-                length++
-            }
-        }
-        val columns = textLines[maxIndex].columns
+        val line = textLines[min(lineIndex, lineSize - 1)]
+        val columns = line.columns
+        var length = line.pagePosition
         for (index in 0 until columnIndex) {
             length += columns[index].positionLength
         }

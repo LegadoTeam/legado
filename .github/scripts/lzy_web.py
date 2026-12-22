@@ -5,6 +5,10 @@ import time
 
 import requests
 
+MAX_ATTEMPTS = 3
+# 慢速线路单包曾耗时近 18 分钟。所有尝试共享预算，避免逐次重置。
+UPLOAD_BUDGET_SECONDS = 30 * 60
+
 # Cookie 中 phpdisk_info 的值
 cookie_phpdisk_info = os.environ.get('phpdisk_info', '').strip()
 # Cookie 中 ylogin 的值
@@ -29,7 +33,7 @@ def log(msg):
     china_time = datetime.datetime.now(
         datetime.timezone(datetime.timedelta(hours=8))
     )
-    print(f"[{china_time.strftime('%Y.%m.%d %H:%M:%S')}] {msg}")
+    print(f"[{china_time.strftime('%Y.%m.%d %H:%M:%S')}] {msg}", flush=True)
 
 
 # 检查是否已登录
@@ -41,14 +45,18 @@ def login_by_cookie():
     if not cookie['ylogin']:
         log('ERROR: 请指定 Cookie 中 ylogin 的值！')
         return False
-    res = requests.get(
-        url_account,
-        headers=headers,
-        cookies=cookie,
-        allow_redirects=False,
-        timeout=30,
-        verify=True,
-    )
+    try:
+        res = requests.get(
+            url_account,
+            headers=headers,
+            cookies=cookie,
+            allow_redirects=False,
+            timeout=30,
+            verify=True,
+        )
+    except requests.RequestException as exc:
+        log(f'ERROR: 登录检查失败 ({type(exc).__name__})')
+        return False
     location = res.headers.get('Location', '')
     if res.status_code >= 300 or 'accounts.woozooo.com' in location or '网盘用户登录' in res.text:
         log(f'ERROR: 登录失败,请更新Cookie (HTTP {res.status_code})')
@@ -71,8 +79,12 @@ def upload_file(file_dir, folder_id):
         "name": file_name,
         "folder_id_bb_n": folder_id,
     }
-    for attempt in range(1, 4):
-        log(f'开始第{attempt}次请求')
+    start = time.monotonic()
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining = UPLOAD_BUDGET_SECONDS - (time.monotonic() - start)
+        if remaining <= 0:
+            break
+        log(f'{file_name} 第 {attempt}/{MAX_ATTEMPTS} 次上传，剩余 {remaining:.0f} 秒')
         try:
             with open(file_dir, "rb") as upload_stream:
                 files = {
@@ -84,18 +96,31 @@ def upload_file(file_dir, folder_id):
                     files=files,
                     headers=headers,
                     cookies=cookie,
-                    timeout=3600,
+                    # requests 限制单次网络等待，工作流另设整个上传步骤的时限。
+                    timeout=remaining,
                 )
+            status = response.status_code
+            log(f'{file_name} HTTP {status}，累计耗时 {time.monotonic() - start:.0f} 秒')
+            if 400 <= status < 500 and status not in (408, 429):
+                log(f'ERROR: {file_name} 上传被拒绝 (HTTP {status})')
+                return False
             response.raise_for_status()
-            log(f'response -> {response.text}')
             res = response.json()
-            log(f"{file_dir} -> {res.get('info', '未知响应')}")
-            if res.get('zt') == 1:
+            zt = res.get('zt') if isinstance(res, dict) else None
+            if zt == 1:
+                log(f'{file_name} 上传成功 (zt=1)')
                 return True
-        except Exception as e:
-            log(f'第{attempt}次请求异常: {e}')
-        if attempt < 3:
-            time.sleep(2)
+            log(f'蓝奏上传未确认成功，zt={zt if isinstance(zt, int) else "未知"}')
+        except (requests.RequestException, ValueError) as exc:
+            log(f'第 {attempt} 次上传失败 ({type(exc).__name__})')
+        except OSError as exc:
+            log(f'ERROR: 文件读取失败 ({type(exc).__name__})')
+            return False
+        delay = 2 ** attempt
+        if attempt == MAX_ATTEMPTS or time.monotonic() - start + delay >= UPLOAD_BUDGET_SECONDS:
+            break
+        time.sleep(delay)
+    log(f'ERROR: {file_name} 上传失败，累计耗时 {time.monotonic() - start:.0f} 秒')
     return False
 
 

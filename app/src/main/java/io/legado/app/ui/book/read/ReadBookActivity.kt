@@ -297,6 +297,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
     private var readerOverflowPopup: PopupAction? = null
     override val isInitFinish: Boolean get() = viewModel.isInitFinish
+    override val allowNativePageTurnEffect: Boolean
+        get() = isInitFinish && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            !paragraphModeActive && !menuLayoutIsVisible
     override val isScroll: Boolean get() = binding.readView.isScroll
     private val isAutoPage get() = binding.readView.isAutoPage
     override var isShowingSearchResult = false
@@ -855,6 +858,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         ReadBook.paragraphReaderVisibleSession = 0L
         paragraphReaderSession = 0L
         super.onPause()
+        binding.readView.cancelPendingNativePageTurn()
         binding.readView.cancelTouchGestures()
         autoPageStop()
         backupJob?.cancel()
@@ -1908,6 +1912,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.readView.cancelTouchGesturesOnContentUpdate()
             if (paragraphModeActive) renderParagraphContent()
             else binding.readView.upContent(relativePosition, shouldResetPageOffset)
+            updateCrossPageAloudHighlight()
             scheduleAloudFollowCheck()
             observeBookmarks()
             upBookmarkIndicator()
@@ -1939,6 +1944,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readView.cancelTouchGesturesOnContentUpdate()
         if (paragraphModeActive) renderParagraphContent()
         else binding.readView.upContent(relativePosition, shouldResetPageOffset)
+        updateCrossPageAloudHighlight()
         scheduleAloudFollowCheck()
         observeBookmarks()
         upBookmarkIndicator()
@@ -2007,6 +2013,34 @@ class ReadBookActivity : BaseReadBookActivity(),
         handler.post(restoreAloudFollowRunnable)
     }
 
+    private fun updateCrossPageAloudHighlight() {
+        if (paragraphModeActive || !BaseReadAloudService.isPlay() ||
+            getPrefBoolean(PreferKey.readAloudByPage)
+        ) return
+        val chapter = ReadBook.curTextChapter ?: return
+        val chapterStart = if (chapter.position == ReadAloud.readAloudChapterIndex) {
+            ReadAloud.readAloudChapterStart
+        } else -1
+        binding.readView.run {
+            var redraw = false
+            chapter.upParagraphAloudSpan(chapterStart) { page ->
+                // 滚动模式由当前视图同时绘制本页和后两页。
+                if (isScroll) {
+                    if (page.index - curPage.textPage.index in 0..2) redraw = true
+                } else when {
+                    page === curPage.textPage -> redraw = true
+                    page === prevPage.textPage -> prevPage.invalidateContentView()
+                    page === nextPage.textPage -> nextPage.invalidateContentView()
+                    else -> Unit
+                }
+            }
+            if (redraw) {
+                curPage.invalidateContentView()
+                submitRenderTask()
+            }
+        }
+    }
+
     private fun restoreAloudFollowOnVisiblePage() {
         if (paragraphModeActive) return
         if (!BaseReadAloudService.isRun || ReadAloud.followReadAloudPosition ||
@@ -2022,7 +2056,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         val speakingPage = chapter.getPageByReadPos(chapterStart) ?: return
         if (chapter.getPageByReadPos(line.chapterPosition) !== speakingPage) return
         ReadAloud.restoreReadAloudFollow()
-        speakingPage.upPageAloudSpan(chapterStart - chapter.getReadLength(speakingPage.index))
+        if (getPrefBoolean(PreferKey.readAloudByPage)) {
+            speakingPage.upPageAloudSpan(chapterStart - chapter.getReadLength(speakingPage.index))
+        } else {
+            chapter.upParagraphAloudSpan(chapterStart)
+        }
         binding.readView.upContent(resetPageOffset = false)
     }
 
@@ -2108,11 +2146,15 @@ class ReadBookActivity : BaseReadBookActivity(),
     private fun upTextChapterAloudSpan(chapterStart: Int) {
         if (chapterStart < 0) return
         val textChapter = ReadBook.curTextChapter ?: return
-        lifecycleScope.launch(IO) {
+        lifecycleScope.launch(Main.immediate) {
             ReadBook.durChapterPos = chapterStart
             val pageIndex = ReadBook.durPageIndex
             val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
-            textChapter.getPage(pageIndex)?.upPageAloudSpan(aloudSpanStart)
+            if (getPrefBoolean(PreferKey.readAloudByPage)) {
+                textChapter.getPage(pageIndex)?.upPageAloudSpan(aloudSpanStart)
+            } else {
+                textChapter.upParagraphAloudSpan(chapterStart)
+            }
             upContent()
         }
     }
@@ -3461,13 +3503,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                 return@observeEvent
             }
             if (it == Status.STOP || it == Status.PAUSE) {
-                ReadBook.curTextChapter?.let { textChapter ->
-                    val page = textChapter.getPageByReadPos(ReadBook.durChapterPos)
-                    if (page != null) {
-                        page.removePageAloudSpan()
-                        readView.upContent(resetPageOffset = false)
-                    }
-                }
+                ReadBook.prevTextChapter?.upParagraphAloudSpan(-1)
+                ReadBook.curTextChapter?.upParagraphAloudSpan(-1)
+                ReadBook.nextTextChapter?.upParagraphAloudSpan(-1)
+                readView.upContent(resetPageOffset = false)
             }
             updateReadAloudFloatBar()
         }
@@ -3482,6 +3521,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 return@observeEventSticky
             }
             if (!ReadAloud.followReadAloudPosition) {
+                updateCrossPageAloudHighlight()
                 scheduleAloudFollowCheck()
                 return@observeEventSticky
             }
@@ -3495,14 +3535,20 @@ class ReadBookActivity : BaseReadBookActivity(),
                         val pageIndex = ReadBook.durPageIndex
                         val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
                         val page = textChapter.getPage(pageIndex)
-                        page?.upPageAloudSpan(aloudSpanStart)
-                        if (readView.isTouching && readView.curPage.textPage === page) {
-                            // Same-page speech ranges must not cancel the user's pending swipe.
-                            readView.curPage.invalidateContentView()
-                            readView.submitRenderTask()
-                        } else {
-                            upContent()
+                        val byPage = getPrefBoolean(PreferKey.readAloudByPage)
+                        // 保留正在进行的手势。非滚动模式，同一页的自然段只更新变化的高亮。
+                        val keepViewport = readView.curPage.textPage === page &&
+                            (readView.isTouching || (!byPage && !readView.isScroll))
+                        if (byPage) {
+                            if (page?.upPageAloudSpan(aloudSpanStart) == true && keepViewport) {
+                                readView.curPage.invalidateContentView()
+                                readView.submitRenderTask()
+                            }
+                        } else if (keepViewport) {
+                            updateCrossPageAloudHighlight()
+                            if (!readView.isTouching) screenOffTimerStart()
                         }
+                        if (!keepViewport) upContent()
                     }
                 }
             }

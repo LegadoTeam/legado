@@ -45,13 +45,18 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.TTS
 import io.legado.app.help.TextSelectMenuConfig
+import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_CHAR
+import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_STR
+import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.BackupConfig
 import io.legado.app.help.storage.Restore
+import io.legado.app.model.CacheBook
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
@@ -62,8 +67,11 @@ import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudControlsDialog
 import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
+import io.legado.app.ui.book.read.page.entities.column.TextHtmlColumn
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -78,6 +86,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -106,7 +115,7 @@ class ReadAloudMenuUiTest {
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsWidth,
         PreferKey.readAloudControlsX, PreferKey.readAloudControlsY,
         PreferKey.readAloudWakeLock, PreferKey.ttsTimer, PreferKey.readAloudStart,
-        PreferKey.preDownloadNum, PreferKey.cronet,
+        PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.recordLog,
         PreferKey.readAloudByPage, PreferKey.contentSelectSpeakMod,
         PreferKey.textSelectMenuConfig, PreferKey.longPressSelectParagraph,
         PreferKey.streamReadAloudAudio).associateWith { prefs.all[it] }
@@ -168,7 +177,11 @@ class ReadAloudMenuUiTest {
         speechServer?.stop()
         speechSource?.let { appDb.bookSourceDao.delete(it) }
         book?.let {
-            speechChapters.forEach { chapter -> BookHelp.delContent(it, chapter) }
+            speechChapters.forEach { chapter ->
+                CacheBook.errorDownloadMap.remove(chapter.primaryStr())
+                CacheBook.successDownloadSet.remove(chapter.primaryStr())
+                BookHelp.delContent(it, chapter)
+            }
             appDb.bookChapterDao.delByBook(it.bookUrl)
             appDb.bookDao.delete(it)
         }
@@ -547,6 +560,7 @@ class ReadAloudMenuUiTest {
                 recorder.calls.clear()
                 var expected = 0
                 var requested = 0
+                val previousSession = (field("playbackSessionId").get(service) as AtomicLong).get()
                 scenario!!.onActivity { activity ->
                     val chapter = ReadBook.curTextChapter!!
                     requested = chapter.getReadLength(1)
@@ -557,8 +571,9 @@ class ReadAloudMenuUiTest {
                         rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
                 }
                 await("real TTS preparation and queued paragraphs") {
-                    service.readAloudNumber == expected && recorder.calls.size >= 2 &&
-                        recorder.calls.last().last &&
+                    (field("playbackSessionId").get(service) as AtomicLong).get() > previousSession &&
+                        service.readAloudNumber == expected && recorder.calls.size >= 2 &&
+                        recorder.calls.first().position == expected && recorder.calls.last().last &&
                         recorder.calls.last().id.split(':')[2].toInt() == service.contentList.lastIndex
                 }
                 val calls = synchronized(recorder.calls) { recorder.calls.toList() }
@@ -600,14 +615,14 @@ class ReadAloudMenuUiTest {
                     session, (field("playbackSessionId").get(service) as AtomicLong).get())
                 assertEquals(calls.size, recorder.calls.size)
                 listener.onStart(calls.first().id)
-                await("initial highlight begins exactly at the prepared speech position") {
+                await("initial highlight matches the configured paragraph or page range") {
                     ReadAloud.readAloudChapterStart == expected && ReadBook.durChapterPos == expected &&
-                        exactAloudStart(expected)
+                        aloudHighlightMatchesPosition(expected)
                 }
                 val samePagePosition = expected + 3
                 listener.onRangeStart(calls.first().id, 3, 4, 0)
-                await("a range on the same page updates the real cursor and highlighted characters") {
-                    ReadAloud.readAloudChapterStart == samePagePosition && exactAloudStart(samePagePosition)
+                await("a range updates the real cursor while preserving the configured highlight") {
+                    ReadAloud.readAloudChapterStart == samePagePosition && aloudHighlightMatchesPosition(samePagePosition)
                 }
                 screenshot("aloud-start-$mode-split-$splitByPage-exact-character")
                 if (!splitByPage) {
@@ -618,7 +633,7 @@ class ReadAloudMenuUiTest {
                     listener.onRangeStart(calls.first().id, boundary - calls.first().position,
                         boundary - calls.first().position + 1, 0)
                     await("a real range crosses the page inside the same utterance") {
-                        ReadBook.durChapterPos == boundary && exactAloudStart(boundary)
+                        ReadBook.durChapterPos == boundary && aloudHighlightMatchesPosition(boundary)
                     }
                     assertEquals("Range following never requeues the paragraph", calls.size, recorder.calls.size)
                 }
@@ -634,7 +649,7 @@ class ReadAloudMenuUiTest {
                 await("range-less engine follows the next paragraph at its actual start") {
                     ReadAloud.readAloudChapterStart == next.position && ReadBook.durChapterPos == next.position &&
                         ReadBook.durPageIndex == ReadBook.curTextChapter!!.getPageIndexByCharIndex(next.position) &&
-                        exactAloudStart(next.position)
+                        aloudHighlightMatchesPosition(next.position)
                 }
                 assertEquals("Page following does not stop the audio endpoint", stops, recorder.stops)
                 assertEquals("Page following preserves the queued speech session", session,
@@ -666,10 +681,91 @@ class ReadAloudMenuUiTest {
                 await("a same-page range during touch-down does not swallow the manual page turn") {
                     ReadBook.durPageIndex == pageBeforeSwipe + 1 && !ReadAloud.followReadAloudPosition
                 }
+                if (!splitByPage) {
+                    await("manual page turns retain the entire spoken paragraph highlight") {
+                        aloudHighlightMatchesPosition(next.position + 3)
+                    }
+                    assertEquals("Manual page turns do not restart speech", session,
+                        (field("playbackSessionId").get(service) as AtomicLong).get())
+                    assertEquals(calls.size, recorder.calls.size)
+                    screenshot("aloud-detached-$mode-whole-paragraph")
+                }
             }
         } finally {
             scenario!!.onActivity { service.clearTTS() }
             recorder.shutdown()
+        }
+    }
+
+    @Test fun deviceEngineKeepsDetachedCrossPageParagraphHighlighted() {
+        val engine = InstrumentationRegistry.getArguments().getString("readAloudTestEngine")
+        assumeTrue("A configured device TTS engine is required", !engine.isNullOrBlank())
+        val file = checkNotNull(textFile)
+        file.writeText("跨页朗读测试，养老院这个词应连续朗读，手动翻页仍保持整段高亮。".repeat(240) + "\n下一自然段。")
+        val fixture = checkNotNull(book)
+        appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
+            title = "Playback controls", start = 0L, end = file.length()))
+        prefs.edit().putBoolean(PreferKey.readAloudByPage, false)
+            .putBoolean(PreferKey.recordLog, true)
+            .putBoolean(PreferKey.readAloudFollowManualPage, false)
+            .putBoolean(PreferKey.readAloudControlsRealtime, false).commit()
+        scenario!!.onActivity {
+            it.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            TextFile.clear()
+            ReadBook.clearTextChapter()
+            ReadBook.loadContent(resetPageOffset = true)
+        }
+        await("device fixture spans at least three rendered pages") {
+            ReadBook.curTextChapter?.isCompleted == true && ReadBook.curTextChapter!!.pageSize >= 3
+        }
+        shell("pm grant ${context.packageName} $notificationPermission")
+        shell("dumpsys deviceidle whitelist +${context.packageName}")
+        serviceStarted = true
+        scenario!!.onActivity { activity ->
+            ReadBook.book!!.setTtsEngine(org.json.JSONObject()
+                .put("title", "Device regression").put("value", engine).toString())
+            ReadAloud.upReadAloudClass()
+            ReadAloud.play(activity, startPos = ReadBook.curTextChapter!!.paragraphs.first { it.length > 4000 }.chapterPosition)
+        }
+        await("device engine starts real speech with a highlighted paragraph") {
+            val service = readAloudService() ?: return@await false
+            val listener = TTSReadAloudService::class.java.getDeclaredField("ttsUtteranceListener")
+                .apply { isAccessible = true }.get(service)
+            val started = listener.javaClass.getDeclaredField("startCallbackLogged")
+                .apply { isAccessible = true }.getBoolean(listener)
+            started && BaseReadAloudService.isPlay() && aloudHighlightMatchesPosition(ReadAloud.readAloudChapterStart)
+        }
+        val service = checkNotNull(readAloudService())
+        val session = TTSReadAloudService::class.java.getDeclaredField("playbackSessionId")
+            .apply { isAccessible = true }.get(service) as AtomicLong
+        val initialSession = session.get()
+        repeat(2) { index ->
+            swipePage(next = true)
+            await("device speech keeps the detached page ${index + 1} highlighted") {
+                ReadBook.durPageIndex == index + 1 && !ReadAloud.followReadAloudPosition &&
+                    aloudHighlightMatchesPosition(ReadAloud.readAloudChapterStart)
+            }
+            assertEquals("Manual browsing preserves the real engine session", initialSession, session.get())
+            assertFalse(BaseReadAloudService.pause)
+            scenario!!.onActivity { activity ->
+                val page = activity.findViewById<ReadView>(R.id.read_view).curPage.textPage
+                assertTrue("Displayed page is the browsed chapter page", page === ReadBook.curTextChapter!!.getPage(ReadBook.durPageIndex))
+                assertTrue("Displayed page retains highlighted lines", page.lines.all { it.isReadAloud })
+            }
+            screenshot("aloud-device-$engine-page-${index + 1}", ReadBookConfig.textAccentColor)
+        }
+        scenario!!.onActivity { ReadAloud.pause(it) }
+        await("pause clears the whole cross-page highlight") {
+            BaseReadAloudService.pause && ReadBook.curTextChapter!!.pages.none { it.hasReadAloudSpan }
+        }
+        scenario!!.onActivity { ReadAloud.resume(it) }
+        await("resume restores the spoken paragraph without moving the browsed page") {
+            BaseReadAloudService.isPlay() && ReadBook.durPageIndex == 2 &&
+                aloudHighlightMatchesPosition(ReadAloud.readAloudChapterStart)
+        }
+        scenario!!.onActivity { ReadAloud.stop(it) }
+        await("stop clears all cross-page highlights") {
+            !BaseReadAloudService.isRun && ReadBook.curTextChapter!!.pages.none { it.hasReadAloudSpan }
         }
     }
 
@@ -716,6 +812,67 @@ class ReadAloudMenuUiTest {
         } finally {
             scenario!!.onActivity { service.clearTTS() }
             recorder.shutdown()
+        }
+    }
+
+    @Test fun htmlRuleConsumesOnePositionAfterAHeading() {
+        // The rule draws three dashes but occupies a single character in the chapter.
+        val heading = "标题\n"
+        val page = TextPage(text = heading + HR_PLACE_CHAR + "\n正文")
+        val rule = TextLine(text = HR_PLACE_CHAR + "\n", pagePosition = heading.length, isHtml = true)
+        rule.addColumn(TextHtmlColumn(0f, 100f, HR_PLACE_STR, 16f, null, null))
+        page.addLine(TextLine(text = heading, isHtml = true, isParagraphEnd = true))
+        page.addLine(rule)
+        assertEquals(heading.length, page.getPosByLineColumn(1, 0))
+        assertEquals(heading.length + 1, page.getPosByLineColumn(1, 1))
+    }
+
+    @Test fun selectedReadFromHereUsesStoredOffsetsAfterHtmlAndPlainHeadings() {
+        val fixture = checkNotNull(book)
+        val savedAdapt = AppConfig.adaptSpecialStyle
+        try {
+            AppConfig.adaptSpecialStyle = true
+            val contents = listOf(
+                "<usehtml><h1>标题</h1><br><p>甲😀读乙</p></usehtml>",
+                "[newpage]", "　　小标题", "　　甲😀测乙"
+            )
+            val chapter = runBlocking {
+                withTimeout(30_000) {
+                    val layout = ChapterProvider.getTextChapterAsync(
+                        this, fixture, BookChapter(bookUrl = fixture.bookUrl, url = "selection-offset"),
+                        "", BookContent(false, contents, null), 1, saveChapterData = false
+                    )
+                    for (ignored in layout.layoutChannel) Unit
+                    layout
+                }
+            }
+            scenario!!.onActivity {
+                for (marker in listOf("读", "测")) {
+                    val page = chapter.pages.single { marker in it.text }
+                    val lineIndex = page.lines.indexOfFirst { marker in it.text }
+                    val line = page.lines[lineIndex]
+                    assertEquals(marker == "读", line.isHtml)
+                    val column = line.columns.indexOfFirst { it is TextBaseColumn && it.charData == marker }
+                    assertTrue(column > 0)
+                    val position = page.getPosByLineColumn(lineIndex, column)
+                    assertEquals(chapter.getContent().indexOf(marker), page.chapterPosition + position)
+                    assertTrue(chapter.getNeedReadAloud(page.index, false, position).startsWith(marker + "乙"))
+                    page.upPageAloudSpan(position)
+                    assertEquals(marker + "乙", line.columns.filterIsInstance<TextBaseColumn>()
+                        .filter { it.isReadAloud }.joinToString("") { it.charData })
+                    chapter.upParagraphAloudSpan(line.chapterPosition)
+                    assertTrue(line.isReadAloud)
+                    assertTrue(page.lines.take(lineIndex).none { it.isReadAloud })
+                    assertTrue(line.columns.filterIsInstance<TextBaseColumn>().all { it.isReadAloud })
+                    chapter.upParagraphAloudSpan(page.chapterPosition + position)
+                    assertEquals(marker + "乙", line.columns.filterIsInstance<TextBaseColumn>()
+                        .filter { it.isReadAloud }.joinToString("") { it.charData })
+                }
+                val message = TextPage(text = "提示\n甲读乙").format()
+                assertEquals(message.text.indexOf("读"), message.getPosByLineColumn(1, 1))
+            }
+        } finally {
+            AppConfig.adaptSpecialStyle = savedAdapt
         }
     }
 
@@ -861,6 +1018,25 @@ class ReadAloudMenuUiTest {
         return checkNotNull(result)
     }
 
+    private fun aloudHighlightMatchesPosition(position: Int): Boolean {
+        val chapter = ReadBook.curTextChapter ?: return false
+        if (!prefs.getBoolean(PreferKey.readAloudByPage, false)) {
+            val paragraph = chapter.paragraphs.firstOrNull {
+                position >= it.chapterPosition && position < it.lastLine.chapterPosition + it.lastLine.charSize
+            } ?: return false
+            if (paragraph.firstLine.textPage === paragraph.lastLine.textPage) return exactAloudStart(position)
+            return chapter.pages.all { page ->
+                page.hasReadAloudSpan == page.lines.any { it.paragraphNum == paragraph.realNum } &&
+                    page.lines.all { line ->
+                        val highlighted = line.paragraphNum == paragraph.realNum
+                        line.isReadAloud == highlighted &&
+                            line.columns.filterIsInstance<TextBaseColumn>().all { it.isReadAloud == highlighted }
+                    }
+            }
+        }
+        return exactAloudStart(position)
+    }
+
     private fun exactAloudStart(position: Int): Boolean {
         val chapter = ReadBook.curTextChapter ?: return false
         val page = chapter.getPageByReadPos(position) ?: return false
@@ -898,15 +1074,89 @@ class ReadAloudMenuUiTest {
     @Test fun awaitingChapterLayoutCannotRestartSpeechWhenTheReaderCatchesUp() =
         verifyCrossChapterReturn(awaitLoad = true)
 
-    private fun verifyCrossChapterReturn(awaitLoad: Boolean) {
-        scenario!!.close()
+    @Test fun failedLookaheadStopsOnlyWhenSpeechReachesItAndCanBeRetried() =
+        verifySpeechLoadError(detachedParagraph = false)
+
+    @Test fun detachedParagraphSpeechStopsOnDownloadFailureWithoutMovingTheReader() =
+        verifySpeechLoadError(detachedParagraph = true)
+
+    private fun verifySpeechLoadError(detachedParagraph: Boolean) {
         val requests = AtomicInteger()
-        val body = (0..240).joinToString("\n") {
-            "Paragraph $it has several sentences. The current utterance must continue. 阅读进度保持不变。"
+        val failSecond = AtomicBoolean(true)
+        openSpeechChapters("正常正文。", requests, startIndex = 0, failSecond = failSecond)
+        val service = startReadAloudService(paused = false)
+        val recorder = RecordingSpeech(context)
+        fun field(name: String) = TTSReadAloudService::class.java.getDeclaredField(name).apply { isAccessible = true }
+        scenario!!.onActivity {
+            field("textToSpeech").set(service, recorder)
+            field("ttsInitFinish").setBoolean(service, true)
+            if (detachedParagraph) ReadAloud.playParagraph(it, 0) else ReadBook.readAloud()
         }
+        await("the first chapter reaches TTS") {
+            synchronized(recorder.calls) { recorder.calls.any { it.text.contains("正常正文") } }
+        }
+        // Invalidate just the next chapter while the first is still playing.
+        BookHelp.delContent(checkNotNull(book), speechChapters[1])
+        scenario!!.onActivity {
+            ReadBook.clearResourceChapters(1..1)
+            ReadBook.loadContent(1)
+        }
+        await("failed lookahead renders an error page") {
+            val next = ReadBook.nextTextChapter
+            next?.isCompleted == true && next.contentLoadFailed
+        }
+        val attempts = requests.get()
+        val spoken = synchronized(recorder.calls) { recorder.calls.toList() }
+        scenario!!.onActivity {
+            assertTrue(attempts > 0)
+            assertTrue(BaseReadAloudService.isPlay())
+            assertEquals(0, ReadBook.durChapterIndex)
+            val failed = checkNotNull(ReadBook.nextTextChapter)
+            assertFalse(failed.hasBodyContent)
+            assertEquals("", failed.getNeedReadAloud(0, false, 0))
+            if (detachedParagraph) {
+                ReadAloud.detachReadAloudFollow()
+                ReadBook.clearResourceChapters(1..1) // force a fresh speech-only request
+            }
+        }
+        val listener = field("ttsUtteranceListener").get(service) as UtteranceProgressListener
+        spoken.forEach { listener.onDone(it.id) }
+        await("the failed chapter stops speech") { !BaseReadAloudService.isRun && readAloudService() == null }
+        assertEquals(spoken.size, recorder.calls.size)
+        assertEquals(if (detachedParagraph) 0 else 1, ReadBook.durChapterIndex)
+        if (detachedParagraph) {
+            assertTrue(requests.get() > attempts)
+        } else {
+            assertTrue(ReadBook.curTextChapter?.contentLoadFailed == true)
+            screenshot("aloud-stopped-on-content-error")
+        }
+
+        failSecond.set(false)
+        scenario!!.onActivity {
+            ReadBook.clearResourceChapters(1..1)
+            ReadBook.loadContent(1)
+        }
+        await("retry returns speakable text for the same chapter") {
+            val retried = if (detachedParagraph) ReadBook.nextTextChapter else ReadBook.curTextChapter
+            retried?.isCompleted == true && retried.chapter.index == 1 && !retried.contentLoadFailed &&
+                retried.hasBodyContent && retried.getNeedReadAloud(0, false, 0).contains("正常正文")
+        }
+    }
+
+    private fun openSpeechChapters(
+        body: String,
+        requests: AtomicInteger,
+        startIndex: Int = 1,
+        failSecond: AtomicBoolean = AtomicBoolean(false)
+    ) {
+        scenario!!.close()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 requests.incrementAndGet()
+                if (session.uri == "/chapter/1" && failSecond.get()) {
+                    return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "")
+                        .apply { addHeader("Cache-Control", "no-store") }
+                }
                 return newFixedLengthResponse(Response.Status.OK, "text/plain", body)
                     .apply { addHeader("Cache-Control", "no-store") }
             }
@@ -919,7 +1169,7 @@ class ReadAloudMenuUiTest {
         appDb.bookDao.delete(previousBook)
         val fixture = previousBook.copy(bookUrl = "$base/book", tocUrl = "$base/toc",
             origin = source.bookSourceUrl, type = BookType.text,
-            totalChapterNum = 3, durChapterIndex = 1, durChapterPos = 0).apply {
+            totalChapterNum = 3, durChapterIndex = startIndex, durChapterPos = 0, canUpdate = false).apply {
             setUseReplaceRule(false)
             setReSegment(false)
         }
@@ -938,10 +1188,21 @@ class ReadAloudMenuUiTest {
         scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
             .putExtra("bookUrl", fixture.bookUrl).putExtra("inBookshelf", true))
         await("three-chapter speech fixture") {
-            ReadBook.durChapterIndex == 1 && ReadBook.curTextChapter?.isCompleted == true &&
-                ReadBook.prevTextChapter?.isCompleted == true && ReadBook.nextTextChapter?.isCompleted == true &&
+            ReadBook.durChapterIndex == startIndex && ReadBook.curTextChapter?.isCompleted == true &&
+                (startIndex == 0 || ReadBook.prevTextChapter?.isCompleted == true) &&
+                ReadBook.nextTextChapter?.isCompleted == true &&
                 it.findViewById<ReadView>(R.id.read_view).curPage.textPage.textChapter === ReadBook.curTextChapter
         }
+    }
+
+    private fun verifyCrossChapterReturn(awaitLoad: Boolean) {
+        val requests = AtomicInteger()
+        val body = (0..240).joinToString("\n") {
+            "Paragraph $it has several sentences. The current utterance must continue. 阅读进度保持不变。"
+        }
+        openSpeechChapters(body, requests)
+        val fixture = checkNotNull(book)
+        val chapters = speechChapters
         val service = startReadAloudService(paused = false)
         for (download in listOf(false, true)) for (paused in listOf(false, true)) {
             val realtime = awaitLoad || !paused
@@ -1154,7 +1415,7 @@ class ReadAloudMenuUiTest {
         throw AssertionError("Timed out waiting for $description: $state")
     }
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, expectedTextColor: Int? = null) {
         instrumentation.waitForIdleSync()
         val rendered = CountDownLatch(1)
         scenario!!.onActivity {
@@ -1166,6 +1427,12 @@ class ReadAloudMenuUiTest {
         try {
             File(context.getExternalFilesDir("ui-regression"), "$name.png").outputStream().use {
                 assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            expectedTextColor?.let { color ->
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                assertTrue("The displayed page contains the configured highlight color ${Integer.toHexString(color)}",
+                    pixels.count { it == color } > 100)
             }
         } finally { bitmap.recycle() }
     }

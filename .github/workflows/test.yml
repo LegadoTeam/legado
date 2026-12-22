@@ -70,6 +70,10 @@ jobs:
         if: ${{ matrix.type == 'release' }}
         run: bash .github/scripts/test-extract-latest-update.sh
 
+      - name: Verify Lanzou Upload Retries
+        if: ${{ matrix.type == 'release' }}
+        run: python3 .github/scripts/test_lzy_web.py
+
       - name: Verify Help Highlight Bundle
         if: ${{ matrix.type == 'release' }}
         run: node .github/scripts/test-help-highlight.js
@@ -95,7 +99,7 @@ jobs:
         run: bash .github/scripts/test-push-web-assets.sh
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6.4.0
+        uses: gradle/actions/setup-gradle@v6.5.0
 
       - name: Prepare Assets
         run: |

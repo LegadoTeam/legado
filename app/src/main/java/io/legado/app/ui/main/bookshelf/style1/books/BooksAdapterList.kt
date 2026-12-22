@@ -11,6 +11,7 @@ import io.legado.app.databinding.ItemBookshelfListBinding
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
 import io.legado.app.utils.invisible
 import io.legado.app.utils.toTimeAgo
 import splitties.views.onLongClick
@@ -72,8 +73,7 @@ class BooksAdapterList(
         } else {
             binding.rlLoading.gone()
             if (AppConfig.showUnread) {
-                binding.bvUnread.setHighlight(item.lastCheckCount > 0)
-                binding.bvUnread.setBadgeCount(item.getUnreadChapterNum())
+                binding.bvUnread.updateBookshelfUnread(item)
             } else {
                 binding.bvUnread.invisible()
             }

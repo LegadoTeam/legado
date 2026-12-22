@@ -254,7 +254,7 @@ object ChapterProvider {
         bookContent: BookContent,
         chapterSize: Int,
         saveChapterData: Boolean = true,
-        hasBodyContent: Boolean = bookContent.textList.isNotEmpty(),
+        contentLoadFailed: Boolean = false,
     ): TextChapter {
 
         val textChapter = TextChapter(
@@ -265,7 +265,8 @@ object ChapterProvider {
             bookChapter.isVip,
             bookChapter.isPay,
             bookContent.effectiveReplaceRules,
-            hasBodyContent = hasBodyContent,
+            hasBodyContent = !contentLoadFailed && bookContent.textList.isNotEmpty(),
+            contentLoadFailed = contentLoadFailed,
             isTransient = !saveChapterData,
         ).apply {
             createLayout(scope, book, bookContent, saveChapterData)
