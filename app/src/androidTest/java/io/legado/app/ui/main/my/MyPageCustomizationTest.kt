@@ -8,11 +8,15 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
+import androidx.preference.PreferenceGroupAdapter
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -125,6 +129,7 @@ class MyPageCustomizationTest {
         awaitMain { !it.findPreference<Preference>("autoTaskManage")!!.isVisible }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     @Test fun autoStartSwitchesAreLocalIndependentAndApplyOnlyToTheNextProcess() {
         val webKey = PreferKey.webServiceAutoStart
         val mcpKey = PreferKey.mcpServiceAutoStart
@@ -149,6 +154,8 @@ class MyPageCustomizationTest {
             val intent = Intent(context, ConfigActivity::class.java)
                 .putExtra("configTag", ConfigTag.OTHER_CONFIG)
             ActivityScenario.launch<ConfigActivity>(intent).use { settings ->
+                val firstProcess = ServiceAutoStart()
+                instrumentation.waitForIdleSync()
                 settings.onActivity {
                     val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
                         as OtherConfigFragment
@@ -156,9 +163,20 @@ class MyPageCustomizationTest {
                     val mcp = fragment.findPreference<SwitchPreference>(mcpKey)!!
                     assertFalse(web.isChecked)
                     assertFalse(mcp.isChecked)
-                    val firstProcess = ServiceAutoStart()
                     firstProcess.onForeground(recordingContext)
-                    web.performClick()
+                    val list = fragment.listView
+                    val position = (list.adapter as PreferenceGroupAdapter).getPreferenceAdapterPosition(webKey)
+                    assertTrue(position >= 0)
+                    (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, list.height / 4)
+                }
+                onView(withText(R.string.web_service_auto_start)).check(matches(isCompletelyDisplayed()))
+                    .perform(click())
+                onView(withText(R.string.mcp_service_auto_start)).check(matches(isCompletelyDisplayed()))
+                settings.onActivity {
+                    val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                        as OtherConfigFragment
+                    val web = fragment.findPreference<SwitchPreference>(webKey)!!
+                    val mcp = fragment.findPreference<SwitchPreference>(mcpKey)!!
                     firstProcess.onForeground(recordingContext)
                     assertTrue(launches.isEmpty())
                     assertTrue(web.isChecked)
@@ -170,7 +188,6 @@ class MyPageCustomizationTest {
                     nextProcess.onForeground(recordingContext)
                     val expected = if (webRunning) emptyList() else listOf(WebService::class.java.name)
                     assertEquals(expected, launches)
-                    fragment.scrollToPreference(mcpKey)
                 }
                 screenshot("service-auto-start-web-only")
                 settings.recreate()
