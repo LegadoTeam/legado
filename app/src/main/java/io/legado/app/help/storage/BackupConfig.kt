@@ -116,6 +116,10 @@ object BackupConfig {
         PreferKey.webTokenMirror,
         PreferKey.launcherIcon,
         PreferKey.bitmapCacheSize,
+        PreferKey.webService,
+        PreferKey.mcpService,
+        PreferKey.webServiceAutoStart,
+        PreferKey.mcpServiceAutoStart,
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock

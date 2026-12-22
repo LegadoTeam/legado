@@ -337,7 +337,11 @@ abstract class BaseReadAloudService : BaseService(),
         if (announcedParagraphId == speech.item.id) return
         announcedParagraphId = speech.item.id
         if (followReadAloudPosition && ReadBook.durChapterIndex == chapter.chapter.index) {
+            val previous = ReadBook.durChapterPos
             ReadBook.durChapterPos = speech.item.chapterPosition
+            if (previous != ReadBook.durChapterPos && ReadBook.paragraphReaderVisibleSession != 0L) {
+                ReadBook.markProgressChanged()
+            }
             ReadBook.book?.config?.paragraphAnchor = anchor
             ReadBook.saveRead(true)
         }
@@ -547,7 +551,7 @@ abstract class BaseReadAloudService : BaseService(),
             paragraphBookUrl, textChapter?.chapter?.index ?: -1, ReadBook.paragraphReaderVisibleSession
         ))
         notificationManager.cancel(NotificationId.ReadAloudService)
-        ReadBook.uploadProgress()
+        ReadBook.syncAloudProgress()
         upNotificationJob?.invokeOnCompletion {
             if (currentService == null) notificationManager.cancel(NotificationId.ReadAloudService)
         }
@@ -701,7 +705,7 @@ abstract class BaseReadAloudService : BaseService(),
         upReadAloudNotification()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         postEvent(EventBus.ALOUD_STATE, Status.PAUSE)
-        ReadBook.uploadProgress()
+        ReadBook.syncAloudProgress()
         doDs()
     }
 

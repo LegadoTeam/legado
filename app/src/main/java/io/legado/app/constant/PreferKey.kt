@@ -108,6 +108,8 @@ object PreferKey {
     const val keepLight = "keep_light"
     const val webService = "webService"
     const val mcpService = "mcpService"
+    const val webServiceAutoStart = "webServiceAutoStart"
+    const val mcpServiceAutoStart = "mcpServiceAutoStart"
     const val autoTaskService = "autoTaskService"
     const val mcpPort = "mcpPort"
     const val webDavUrl = "web_dav_url"

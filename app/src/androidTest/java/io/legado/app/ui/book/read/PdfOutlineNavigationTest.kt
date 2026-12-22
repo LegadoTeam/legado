@@ -26,6 +26,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ReadManga
 import io.legado.app.model.localBook.PdfFile
@@ -140,11 +141,15 @@ class PdfOutlineNavigationTest {
             }
             reader.onActivity { it.openChapterList() }
             waitUntil { outlineRows()?.contains("目标十三页") == true }
-            clickOutline("目标十三页")
-            waitUntil {
-                ReadBook.durChapterIndex == 1 && ReadBook.curTextChapter
-                    ?.getPageByReadPos(ReadBook.durChapterPos)?.lines
-                    ?.flatMap { it.columns }?.filterIsInstance<ImageColumn>()?.firstOrNull()?.src == "12"
+            withReaderProgressMarker(book) {
+                clickOutline("目标十三页")
+                waitUntil {
+                    ReadBook.durChapterIndex == 1 && ReadBook.curTextChapter
+                        ?.getPageByReadPos(ReadBook.durChapterPos)?.lines
+                        ?.flatMap { it.columns }?.filterIsInstance<ImageColumn>()?.firstOrNull()?.src == "12" &&
+                        EnhancedProgressSync.hasPendingChange(book, 1, ReadBook.durChapterPos)
+                }
+                assertTrue(ReadBook.durChapterPos > 0)
             }
             screenshot("pdf-reader-page-13")
             assertEquals(chapters, appDb.bookChapterDao.getChapterList(book.bookUrl))

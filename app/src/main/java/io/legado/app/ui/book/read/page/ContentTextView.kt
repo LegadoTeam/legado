@@ -201,7 +201,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      * 以内容显示区域顶端为界，pageOffset的绝对值为textPage上方的高度
      * pageOffset + textPage.height 为 textPage 下方的高度
      */
-    fun scroll(mOffset: Int) {
+    fun scroll(mOffset: Int, fromReader: Boolean = false) {
         if (pageFactory.isRefreshingResources) return
         cancelHighlightTap()
         val previousOffset = pageOffset
@@ -237,7 +237,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             }
         }
         val moved = if (textPage === previousPage) pageOffset - previousOffset else mOffset
-        if (!longScreenshot && moved != 0) callBack.onReadScroll(moved)
+        if (fromReader && !longScreenshot && moved != 0) callBack.onReadScroll(moved)
         postInvalidateOnAnimation()
     }
 

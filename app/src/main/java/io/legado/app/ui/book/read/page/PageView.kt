@@ -450,7 +450,7 @@ class PageView(context: Context) : FrameLayout(context) {
      * 滚动事件
      */
     fun scroll(offset: Int) {
-        binding.contentTextView.scroll(offset)
+        binding.contentTextView.scroll(offset, fromReader = true)
     }
 
     fun isAtChapterTop(): Boolean {

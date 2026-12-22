@@ -155,6 +155,8 @@ class ReadView(context: Context, attrs: AttributeSet) :
     private val isPageDragging: Boolean get() = pressDown && pageDelegate?.isMoved == true
     private var isMove = false
     private val readPositionVersion = ReadPositionVersion()
+    private var scrolledChapter: TextChapter? = null
+    private var lastScrollTime = 0L
     private val nativePageTurn = IReaderPageTurnSession(
         this, ::nativePageTurnPosition, ::nativePageTurnFrame, ::isNativePageTurnEnabled,
         readPositionVersion::snapshot,
@@ -869,10 +871,13 @@ class ReadView(context: Context, attrs: AttributeSet) :
             9 -> callBack.changeReplaceRuleState()
             10 -> callBack.openChapterList()
             11 -> callBack.openSearchActivity(null)
-            12 -> ReadBook.syncProgress(
-                { progress -> callBack.sureNewProgress(progress) },
-                { context.longToastOnUi(context.getString(R.string.upload_book_success)) },
-                { context.longToastOnUi(context.getString(R.string.sync_book_progress_success)) })
+            12 -> {
+                if (AppConfig.syncBookProgressPlus) updateScrollReadPosition()
+                ReadBook.syncProgress(
+                    { progress -> callBack.sureNewProgress(progress) },
+                    { context.longToastOnUi(context.getString(R.string.upload_book_success)) },
+                    { context.longToastOnUi(context.getString(R.string.sync_book_progress_success)) })
+            }
 
             13 -> {
                 if (BaseReadAloudService.isPlay()) {
@@ -1085,6 +1090,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * @param resetPageOffset 滚动阅读是是否重置位置
      */
     override fun upContent(relativePosition: Int, resetPageOffset: Boolean) {
+        if (resetPageOffset && relativePosition == 0) scrolledChapter = null
         if (BuildConfig.DEBUG && relativePosition == 0) Log.d("ReadPosition",
             "bind scroll=$isScroll reset=$resetPageOffset position=${ReadBook.durChapterPos} " +
                 "chapter=${System.identityHashCode(ReadBook.curTextChapter)}")
@@ -1229,6 +1235,11 @@ class ReadView(context: Context, attrs: AttributeSet) :
         return curPage.getReadPosition()
     }
 
+    internal fun onReaderScroll() {
+        scrolledChapter = curPage.textPage.textChapter
+        lastScrollTime = System.currentTimeMillis()
+    }
+
     fun updateScrollReadPosition(preserveText: Boolean = false) {
         // Paragraph mode keeps this renderer laid out, but its old page is not the reader's viewport.
         if (visibility != View.VISIBLE) return
@@ -1243,10 +1254,19 @@ class ReadView(context: Context, attrs: AttributeSet) :
         if (isScroll || (preserveText && ReadBook.isScroll)) {
             val (chapterIndex, line) = getReadPosition() ?: return
             if (chapterIndex != ReadBook.durChapterIndex) return
+            // Search and layout changes also capture the viewport before onPause.
+            val scrolled = scrolledChapter === ReadBook.curTextChapter
+            scrolledChapter = null
+            val previous = ReadBook.durChapterPos
+            // Restoring a remote character inside a wrapped line must not round it down on exit.
+            if (!scrolled && !preserveText && AppConfig.syncBookProgressPlus && AppConfig.syncBookProgress) return
             // A second size/config callback must retain the restored character if
             // wrapping only moved it within the first visible line.
             if (!preserveText || ReadBook.durChapterPos !in line.chapterIndices) {
                 ReadBook.durChapterPos = line.chapterPosition
+                if (scrolled && previous != ReadBook.durChapterPos) {
+                    ReadBook.markProgressChanged(lastScrollTime)
+                }
             }
         }
         // Horizontal pages contain the saved character anywhere on the page. A
