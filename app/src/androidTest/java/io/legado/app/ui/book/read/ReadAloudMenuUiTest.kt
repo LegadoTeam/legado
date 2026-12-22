@@ -771,7 +771,8 @@ class ReadAloudMenuUiTest {
 
     @Test fun oversizedParagraphUsesOnlyTheEngineLimitAndKeepsItsSingleParagraphCursor() {
         val file = checkNotNull(textFile)
-        file.writeText("甲".repeat(3999) + "😀" + "养老院完整长段落".repeat(700) + "。\n最后一段。")
+        val beforeComma = "甲".repeat(3999) + "😀" + "乙".repeat(3500) + "，"
+        file.writeText(beforeComma + "养老院完整长段落".repeat(300) + "。\n最后一段。")
         val fixture = checkNotNull(book)
         appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
             title = "Playback controls", start = 0L, end = file.length()))
@@ -801,6 +802,9 @@ class ReadAloudMenuUiTest {
             val calls = synchronized(recorder.calls) { recorder.calls.toList() }
             assertEquals(service.contentList.drop(service.nowSpeak).joinToString(""), calls.joinToString("") { it.text })
             assertTrue(calls.all { it.text.length <= TextToSpeech.getMaxSpeechInputLength() })
+            val commaChunk = calls.first { it.text.endsWith('，') }
+            assertFalse(commaChunk.last)
+            assertEquals(commaChunk.position + commaChunk.text.length, calls[calls.indexOf(commaChunk) + 1].position)
             assertTrue(calls.any { it.text.length > ReadBook.curTextChapter!!.pages.maxOf { page -> page.text.length } })
             assertFalse(calls.any { Character.isHighSurrogate(it.text.last()) || Character.isLowSurrogate(it.text.first()) })
             assertFalse(calls.first().last)

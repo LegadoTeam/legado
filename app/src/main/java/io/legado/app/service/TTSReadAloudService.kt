@@ -27,16 +27,6 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun pendingSpeechPageMoves(currentPageIndex: Int, targetPageIndex: Int): Int =
     (targetPageIndex - currentPageIndex).coerceAtLeast(0)
 
-/** Keep a paragraph intact unless the engine's UTF-16 input limit requires a split. */
-internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
-    var end = minOf(text.length, start + limit)
-    if (end == text.length) return end
-    val boundary = text.lastIndexOfAny(charArrayOf('。', '！', '？', '.', '!', '?', '；', ';', ' '), end - 1)
-    if (boundary >= start) return boundary + 1
-    if (Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end--
-    return end
-}
-
 /**
  * 本地朗读
  */

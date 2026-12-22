@@ -3,6 +3,28 @@ package io.legado.app.service
 import io.legado.app.constant.AppPattern
 import io.legado.app.ui.book.read.paragraph.ParagraphItem
 
+/** Keep a paragraph intact unless the engine's UTF-16 input limit requires a split. */
+internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
+    require(limit >= 2)
+    if (text.length - start <= limit) return text.length
+    val end = start + limit
+    var wordEnd = -1
+    for (i in end - 1 downTo start) {
+        when (text[i]) {
+            '。', '！', '？', '；', '，', '!', '?', ';', '\n' -> return i + 1
+            '.', ',' -> {
+                // Leave decimals and thousands separators inside the number.
+                if (i == 0 || !text[i - 1].isDigit() || !text[i + 1].isDigit()) return i + 1
+            }
+            ' ' -> if (wordEnd == -1 && i > start) wordEnd = i + 1
+        }
+    }
+    if (wordEnd != -1) return wordEnd
+    return if (Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) {
+        end - 1
+    } else end
+}
+
 internal data class ParagraphSpeechItem(
     val item: ParagraphItem,
     val textStart: Int,
@@ -48,15 +70,7 @@ internal object ParagraphSpeechQueue {
                 val chunks = arrayListOf<ParagraphSpeechItem>()
                 var start = 0
                 while (start < text.length) {
-                    var end = (start.toLong() + maxInputLength)
-                        .coerceAtMost(text.length.toLong()).toInt()
-                    if (end < text.length) {
-                        if (Character.isHighSurrogate(text[end - 1])) end--
-                        val sentenceEnd = (end - 1 downTo start).firstOrNull {
-                            text[it] in "。！？.!?；;\n"
-                        }
-                        if (sentenceEnd != null) end = sentenceEnd + 1
-                    }
+                    val end = speechChunkEnd(text, start, maxInputLength)
                     val chunk = text.substring(start, end)
                     if (!chunk.matches(silentChunk)) {
                         chunks.add(ParagraphSpeechItem(item, start, chunk))
