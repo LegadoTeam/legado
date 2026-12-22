@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -599,6 +600,11 @@ class ContentReversalUiTest {
         navigateTo(1)
         scenario!!.recreate()
         awaitReader(1)
+        // The retained page can pass awaitReader before the new activity binds its menu.
+        await("recreated reader menu bound to chapter 2") {
+            val title = it.findViewById<TextView>(R.id.tv_chapter_name)
+            title.isVisible && title.text.toString() == ReadBook.curTextChapter?.title
+        }
         openOverflow()
         assertReverseCheck(true)
         screenshot("content-reversal-second-chapter-returned")
