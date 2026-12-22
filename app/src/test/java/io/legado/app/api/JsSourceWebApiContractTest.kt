@@ -1,11 +1,11 @@
 package io.legado.app.api
 
+import io.legado.app.ProjectSources.repo as readProjectFile
 import io.legado.app.api.controller.BookSourceController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class JsSourceWebApiContractTest {
 
@@ -479,16 +479,6 @@ class JsSourceWebApiContractTest {
         assertTrue(saveIndex > jsIndex)
         assertTrue(debugApiIndex > saveIndex)
         assertTrue(debug.contains("store.changeCurrentSource(data.data)"))
-    }
-
-    private fun readProjectFile(path: String): String {
-        val userDirectory = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
-        val repositoryRoot = generateSequence(userDirectory) { it.parentFile }
-            .firstOrNull { File(it, "app/src/main").isDirectory }
-        requireNotNull(repositoryRoot) { "Repository root not found from $userDirectory" }
-        val file = File(repositoryRoot, path)
-        require(file.isFile) { "Project file not found: $file" }
-        return file.readText()
     }
 
     private fun assertDebugSocketFailureReleasesOwner(source: String) {
