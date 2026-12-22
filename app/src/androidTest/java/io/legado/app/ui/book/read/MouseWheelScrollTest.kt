@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
@@ -378,12 +379,24 @@ class MouseWheelScrollTest {
     }
 
     private fun screenshot(name: String) {
+        // Changing dependent preferences animates their rows. isShown can be true
+        // while RecyclerView is still binding or the new row has zero alpha.
+        awaitReader { activity ->
+            val list = preferenceFragment(activity)?.listView ?: return@awaitReader false
+            val bar = speedSeekBar(activity) ?: return@awaitReader false
+            val row = list.findContainingItemView(bar) ?: return@awaitReader false
+            val visible = Rect()
+            list.hasWindowFocus() && !list.isLayoutRequested && !list.hasPendingAdapterUpdates() &&
+                !list.isAnimating && row.alpha == 1f && bar.getGlobalVisibleRect(visible) &&
+                visible.height() == bar.height
+        }
         val rendered = CountDownLatch(1)
         scenario!!.onActivity { activity ->
-            val root = checkNotNull(speedSeekBar(activity)).rootView
+            val bar = checkNotNull(speedSeekBar(activity))
+            val root = bar.rootView
             if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
                 root.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
-                root.invalidate()
+                bar.invalidate()
             } else {
                 root.postOnAnimation { root.postOnAnimation { rendered.countDown() } }
             }
