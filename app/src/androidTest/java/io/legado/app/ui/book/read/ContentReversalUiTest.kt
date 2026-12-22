@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.isVisible
@@ -558,6 +559,48 @@ class ContentReversalUiTest {
                 if (value == null) remove(key) else putInt(key, value as Int)
             }
         }.commit()
+    }
+
+    @Test fun adjacentPagePreloadKeepsMenuTapButCurrentPageRefreshCancelsIt() {
+        awaitDraw()
+        lateinit var activity: ReadBookActivity
+        scenario!!.onActivity { activity = it }
+        runBlocking(Dispatchers.Main.immediate) {
+            val reader = activity.findViewById<ReadView>(R.id.read_view)
+            assertFalse(reader.isScroll)
+            val menu = activity.findViewById<ReadMenu>(R.id.read_menu)
+            assertFalse(menu.isVisible)
+            var downTime = 0L
+            fun touch(action: Int) {
+                val now = SystemClock.uptimeMillis()
+                if (action == MotionEvent.ACTION_DOWN) downTime = now
+                val event = MotionEvent.obtain(downTime, now, action, reader.width / 2f, reader.height / 2f, 0)
+                try {
+                    reader.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+
+            touch(MotionEvent.ACTION_DOWN)
+            assertTrue(reader.isTouching)
+            activity.upContent(0, false)
+            assertFalse(reader.isTouching)
+            touch(MotionEvent.ACTION_UP)
+            assertFalse(menu.isVisible)
+
+            val page = reader.curPage.textPage
+            touch(MotionEvent.ACTION_DOWN)
+            activity.upContent(1, false)
+            assertTrue(reader.isTouching)
+            activity.upContentAwait(-1, false)
+            assertTrue(reader.isTouching)
+            assertTrue(page === reader.curPage.textPage)
+            touch(MotionEvent.ACTION_UP)
+        }
+        await("menu tap after adjacent page preload") { it.findViewById<ReadMenu>(R.id.read_menu).isVisible }
+        screenshot("reader-menu-after-adjacent-preload")
+        closeReaderMenu()
     }
 
     @Test fun visibleReverseMenuPreservesImagesAndReviewAndRestoresExactRawCache() {
