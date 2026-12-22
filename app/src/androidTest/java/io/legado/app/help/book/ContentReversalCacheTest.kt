@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.app.Application
 import android.util.Size
+import android.view.View
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,6 +22,8 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.ui.book.read.ReadBookViewModel
 import io.legado.app.ui.main.MainViewModel
 import io.legado.app.ui.main.TocUpdatePolicy
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
+import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.Dispatchers.IO
@@ -53,6 +56,55 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class ContentReversalCacheTest {
+    @Test fun changedChapterUrlMarksFinishedBookWithoutInventingUnreadChapters() = withChapter { book, chapter ->
+        val dao = appDb.bookChapterDao
+        val original = listOf("a", "b", "c").mapIndexed { i, id ->
+            chapter.copy(index = i, url = "${book.bookUrl}/$id", title = "Chapter $i")
+        }
+        dao.delByBook(book.bookUrl)
+        dao.insert(*original.toTypedArray())
+        val current = book.copy(
+            origin = "https://example.invalid", totalChapterNum = 3, latestChapterTime = 10L,
+            durChapterIndex = 2, durChapterTitle = original.last().title
+        )
+        fun refresh(toc: List<BookChapter>) = current.copy(lastCheckTime = 20L).apply {
+            sync(current, toc)
+        }
+        val unchanged = refresh(original)
+        assertEquals(0, unchanged.lastCheckCount)
+        assertEquals(10L, unchanged.latestChapterTime)
+        assertEquals(0, refresh(original.reversed()).lastCheckCount)
+        assertEquals(0, refresh(original.map { it.copy(title = "Renamed") }).lastCheckCount)
+        val replaced = refresh(original.toMutableList().apply {
+            this[1] = this[1].copy(url = "${book.bookUrl}/d")
+        })
+        assertEquals(1, replaced.lastCheckCount)
+        assertEquals(20L, replaced.latestChapterTime)
+        assertEquals(2, replaced.durChapterIndex)
+        assertEquals(0, replaced.getUnreadChapterNum())
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val badge = BadgeView(instrumentation.targetContext)
+            badge.updateBookshelfUnread(replaced)
+            assertEquals(View.VISIBLE, badge.visibility)
+            assertTrue(badge.text.isEmpty())
+            assertTrue(badge.contentDescription?.contains(current.name) == true)
+            badge.updateBookshelfUnread(replaced.copy(durChapterIndex = 0))
+            assertEquals("2", badge.text.toString())
+            assertTrue(badge.contentDescription == null)
+            badge.updateBookshelfUnread(unchanged)
+            assertEquals(View.INVISIBLE, badge.visibility)
+        }
+        val pending = current.copy(lastCheckCount = 2)
+        val refreshed = current.copy().apply { sync(pending, original) }
+        assertEquals(2, refreshed.lastCheckCount)
+        dao.delByBook(book.bookUrl)
+        assertEquals(0, refresh(original).lastCheckCount)
+        val volume = original.first().copy(isVolume = true)
+        dao.insert(volume, original[1], original[2])
+        assertEquals(0, refresh(listOf(volume.copy(url = "volume"), original[1], original[2])).lastCheckCount)
+    }
+
     @Test fun acceptedResourceGenerationsSurviveBookChangesAndRespectShelfScope() = withChapter { first, _ ->
         withChapter { second, _ -> runBlocking {
             val instrumentation = InstrumentationRegistry.getInstrumentation()

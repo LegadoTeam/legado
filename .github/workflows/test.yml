@@ -70,6 +70,10 @@ jobs:
         if: ${{ matrix.type == 'release' }}
         run: bash .github/scripts/test-extract-latest-update.sh
 
+      - name: Verify Lanzou Upload Retries
+        if: ${{ matrix.type == 'release' }}
+        run: python3 .github/scripts/test_lzy_web.py
+
       - name: Verify Help Highlight Bundle
         if: ${{ matrix.type == 'release' }}
         run: node .github/scripts/test-help-highlight.js

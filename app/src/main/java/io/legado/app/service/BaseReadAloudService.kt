@@ -44,9 +44,9 @@ import io.legado.app.help.glide.ImageLoader
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.CacheBook
+import io.legado.app.model.ChapterLoadResult
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
-import io.legado.app.model.isContentLoadFailurePlaceholder
 import io.legado.app.model.ParagraphTtsStart
 import io.legado.app.model.ParagraphTtsStopped
 import io.legado.app.receiver.MediaButtonReceiver
@@ -387,9 +387,21 @@ abstract class BaseReadAloudService : BaseService(),
         readAloudChapterStart = readAloudNumber
     }
 
+    // Only a playback target can stop speech. A failed lookahead must leave the current queue alone.
+    private fun stopIfLoadFailed(chapter: TextChapter): Boolean {
+        if (!chapter.contentLoadFailed) return false
+        if (currentService === this && ReadBook.book?.bookUrl == chapter.chapter.bookUrl) {
+            AppLog.put("正文加载失败，已停止朗读，请刷新章节后重试", toast = true)
+            stopSelf()
+        }
+        return true
+    }
+
     private fun newParagraphReadAloud(play: Boolean, position: Int, itemId: String?) {
-        val chapter = ReadBook.curTextChapter?.takeIf { it.isCompleted } ?: return
+        val chapter = ReadBook.curTextChapter ?: return
+        if (!chapter.isCompleted && !chapter.contentLoadFailed) return
         invalidateParagraphPlayback()
+        if (stopIfLoadFailed(chapter)) return
         lastStartedParagraphProgress = null
         restoreReadAloudFollow()
         prepareParagraphChapter(chapter, position, itemId)
@@ -610,10 +622,10 @@ abstract class BaseReadAloudService : BaseService(),
         val toLast = this@BaseReadAloudService.toLast
         readAloudJob?.cancel()
         playStop()
+        val textChapter = ReadBook.curTextChapter ?: return
+        if (stopIfLoadFailed(textChapter) || !textChapter.isCompleted) return
         restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
-            val textChapter = ReadBook.curTextChapter ?: return@execute
-            if (!textChapter.isCompleted) return@execute
             val readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
             val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
                 .split("\n")
@@ -1185,17 +1197,16 @@ abstract class BaseReadAloudService : BaseService(),
                 ?: return@withContext null
             val contentToken = BookHelp.contentSaveToken(book, chapter)
             val source = ReadBook.bookSource?.takeIf { ReadBook.book?.bookUrl == book.bookUrl }
-            val content = BookHelp.getContent(book, chapter)
-                ?: source?.let { CacheBook.getOrCreate(it, book).downloadAwait(chapter) }
+            val content = BookHelp.getContent(book, chapter)?.let { ChapterLoadResult(it) }
+                ?: source?.let { CacheBook.getOrCreate(it, book).downloadResultAwait(chapter) }
                 ?: return@withContext null
             currentCoroutineContext().ensureActive()
             if (ReadBook.book?.bookUrl != book.bookUrl) return@withContext null
-            val (title, contents) = ReadBook.processChapterContent(book, chapter, content)
+            val (title, contents) = ReadBook.processChapterContent(book, chapter, content.text)
             coroutineScope {
                 val loaded = ChapterProvider.getTextChapterAsync(
                     this, book, chapter, title, contents, ReadBook.simulatedChapterSize,
-                    saveChapterData = false, hasBodyContent = contents.textList.isNotEmpty() &&
-                        !content.isContentLoadFailurePlaceholder()
+                    saveChapterData = false, contentLoadFailed = content.failed,
                 )
                 try {
                     for (page in loaded.layoutChannel) currentCoroutineContext().ensureActive()
@@ -1229,6 +1240,7 @@ abstract class BaseReadAloudService : BaseService(),
                 stopSelf()
                 return@onSuccess
             }
+            if (stopIfLoadFailed(nextTextChapter)) return@onSuccess
             if (paragraphPlayback) {
                 prepareParagraphChapter(nextTextChapter, 0, null)
                 if (pause) pageChanged = true
