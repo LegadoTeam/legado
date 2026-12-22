@@ -193,13 +193,16 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 ?.getOrNull()
         }
 
-    var isNightTheme: Boolean
+    // 跟随系统时不固定日夜状态。
+    val nightModeOverride: Boolean?
         get() = when (themeMode) {
-            "1" -> false
+            "1", "3" -> false
             "2" -> true
-            "3" -> false
-            else -> sysConfiguration.isNightMode
+            else -> null
         }
+
+    var isNightTheme: Boolean
+        get() = nightModeOverride ?: sysConfiguration.isNightMode
         set(value) {
             if (isNightTheme != value) {
                 if (value) {
