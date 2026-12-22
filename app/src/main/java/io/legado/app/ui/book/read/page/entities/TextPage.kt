@@ -60,6 +60,8 @@ data class TextPage(
     var paddingTop = ChapterProvider.paddingTop
     var isCompleted = false
     var hasReadAloudSpan = false
+    internal var hasTableRows = false
+        private set
     private var readAloudStart = -1
     private var readAloudEnd = -1
 
@@ -87,6 +89,7 @@ data class TextPage(
 
     fun addLine(line: TextLine) {
         line.textPage = this
+        if (line.isTableRow) hasTableRows = true
         textLines.add(line)
     }
 
@@ -105,6 +108,8 @@ data class TextPage(
         if (leftLineSize == 0) {
             leftLineSize = lineSize
         }
+        // Lines within a row share a baseline. Independent offsets would split its cells.
+        if (hasTableRows && textLines.any { it.tableCell != null }) return
         ChapterProvider.run {
             val lastLine = textLines[leftLineSize - 1]
             if (lastLine.isImage) return@run
@@ -351,7 +356,7 @@ data class TextPage(
         val overflow = 10.dpToPx().toFloat()
         for (i in lines.indices) {
             val line = lines[i]
-            val renderBottom = line.renderBottom()
+            val renderBottom = maxOf(line.renderBottom(), line.lineTop + (line.tableCell?.frameHeight ?: 0f))
             if (line.onlyTextColumn && !line.hasOverflowTextStyle && canvas.quickReject(
                     0f,
                     line.lineTop - overflow,
