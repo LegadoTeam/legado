@@ -243,6 +243,17 @@ fun Book.sync(currentBook: Book, toc: List<BookChapter>) {
     val chapterIndex = BookHelp.getDurChapter(currentBook, toc)
     currentBook.updateTo(this)
     if (toc.isEmpty()) return
+    if (bookUrl == currentBook.bookUrl && toc.size == currentBook.totalChapterNum) {
+        // 在书架更新事务替换旧目录前比较正文 URL，保留尚未读过的更新标记。
+        lastCheckCount = currentBook.lastCheckCount
+        if (lastCheckCount == 0) {
+            val previous = appDb.bookChapterDao.getContentUrls(bookUrl).toHashSet()
+            if (previous.isNotEmpty() && previous.size == toc.count { !it.isVolume }) {
+                lastCheckCount = toc.count { !it.isVolume && it.url !in previous }
+                if (lastCheckCount > 0) latestChapterTime = lastCheckTime
+            }
+        }
+    }
     durChapterIndex = chapterIndex
     durChapterTitle = toc[chapterIndex].getDisplayTitle(
         ContentProcessor.get(this).getTitleReplaceRules(),
