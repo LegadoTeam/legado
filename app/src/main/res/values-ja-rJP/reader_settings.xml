@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_settings_display">画面とシステムバー</string>
+    <string name="reader_settings_layout">ページレイアウトと文字組み</string>
+    <string name="reader_settings_page_turn">ページめくりとキー操作</string>
+    <string name="reader_settings_gestures">ジェスチャーとテキスト選択</string>
+    <string name="reader_settings_menus">メニューとツールバー</string>
+</resources>
