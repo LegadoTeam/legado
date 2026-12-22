@@ -35,6 +35,9 @@ import kotlinx.coroutines.runBlocking
 import splitties.init.appCtx
 import java.io.File
 
+internal fun webDavExportUrl(directory: String, fileName: String): String =
+    directory + UrlUtil.replaceReservedChar(fileName)
+
 /**
  * webDav初始化会访问网络,不要放到主线程
  */
@@ -261,7 +264,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存在,开始上传
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = webDavExportUrl(exportsWebDavUrl, fileName)
                 WebDav(putUrl, it).upload(byteArray, FileUtils.getMimeType(fileName))
             }
         } catch (e: Exception) {
@@ -275,7 +278,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存在,开始上传
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = webDavExportUrl(exportsWebDavUrl, fileName)
                 WebDav(putUrl, it).upload(uri, FileUtils.getMimeType(fileName))
             }
         } catch (e: Exception) {

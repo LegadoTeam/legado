@@ -299,6 +299,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/remove-universal-apks.sh" \
             "$GITHUB_WORKSPACE/apk"
       - name: Upload To Lanzou
+        timeout-minutes: 65
         continue-on-error: true
         run: |
           path="$GITHUB_WORKSPACE/apk/"

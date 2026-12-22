@@ -243,6 +243,17 @@ fun Book.sync(currentBook: Book, toc: List<BookChapter>) {
     val chapterIndex = BookHelp.getDurChapter(currentBook, toc)
     currentBook.updateTo(this)
     if (toc.isEmpty()) return
+    if (bookUrl == currentBook.bookUrl && toc.size == currentBook.totalChapterNum) {
+        // 在书架更新事务替换旧目录前比较正文 URL，保留尚未读过的更新标记。
+        lastCheckCount = currentBook.lastCheckCount
+        if (lastCheckCount == 0) {
+            val previous = appDb.bookChapterDao.getContentUrls(bookUrl).toHashSet()
+            if (previous.isNotEmpty() && previous.size == toc.count { !it.isVolume }) {
+                lastCheckCount = toc.count { !it.isVolume && it.url !in previous }
+                if (lastCheckCount > 0) latestChapterTime = lastCheckTime
+            }
+        }
+    }
     durChapterIndex = chapterIndex
     durChapterTitle = toc[chapterIndex].getDisplayTitle(
         ContentProcessor.get(this).getTitleReplaceRules(),
@@ -324,12 +335,39 @@ fun Book.isSameNameAuthor(other: Any?): Boolean {
     return false
 }
 
-internal fun normalizeExportFileName(name: String, suffix: String): String {
-    return "$name.$suffix".normalizeFileName()
+private const val EXPORT_NAME_BYTES = 200
+private const val EXPORT_TAIL_BYTES = 48
+private val exportControlChars = Regex("""[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]""")
+private val exportLineBreaks = Regex(""" *[\r\n\t\u2028\u2029]+ *""")
+private val reservedExportName = Regex("""CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]""", RegexOption.IGNORE_CASE)
+
+private fun String.cleanExportPart() = replace(exportControlChars, "")
+    .replace(exportLineBreaks, " ")
+    .trim { it.isWhitespace() || it == '.' }
+
+// Keep the existing underscore mapping for exports without changing cache or sync keys.
+internal fun normalizeExportFileName(name: String, suffix: String = "", fallback: String = "book"): String {
+    var base = name.cleanExportPart().normalizeFileName().ifEmpty { fallback }
+    val stem = base.substringBefore('.').trimEnd()
+    if (reservedExportName.matches(stem)) base = stem + "_" + base.substring(stem.length)
+    val extension = suffix.cleanExportPart().normalizeFileName()
+    val fileName = if (extension.isEmpty()) base else "$base.$extension"
+
+    // Leave space for PDF staging names. Keep the volume number and extension at the end,
+    // and distinguish long names whose only difference is in the discarded middle.
+    val bytes = fileName.encodeToByteArray()
+    if (bytes.size <= EXPORT_NAME_BYTES) return fileName
+    val marker = "-${MD5Utils.md5Encode16(fileName)}-"
+    var head = EXPORT_NAME_BYTES - marker.length - EXPORT_TAIL_BYTES
+    var tail = bytes.size - EXPORT_TAIL_BYTES
+    // Neither cut may split a UTF-8 code point.
+    while ((bytes[head].toInt() and 0xc0) == 0x80) head--
+    while ((bytes[tail].toInt() and 0xc0) == 0x80) tail++
+    return bytes.decodeToString(endIndex = head) + marker + bytes.decodeToString(startIndex = tail)
 }
 
 internal fun parseExportFileNameResult(result: Any?): String? {
-    return result?.toString()?.takeIf { it.isNotBlank() }
+    return result?.toString()?.takeIf { it.cleanExportPart().isNotEmpty() }
 }
 
 fun Book.getExportFileName(suffix: String): String {
