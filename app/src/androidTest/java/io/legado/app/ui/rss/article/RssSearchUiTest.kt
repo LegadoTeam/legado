@@ -70,7 +70,7 @@ class RssSearchUiTest {
     private lateinit var source: RssSource
     private lateinit var scenario: ActivityScenario<RssSortActivity>
 
-    private fun launch(nextPage: String? = null, contentRule: String? = null) {
+    private fun launch(nextPage: String? = null, contentRule: String? = null, initialKey: String? = null) {
         preferences.edit().putBoolean(PreferKey.cronet, false)
             .putBoolean(PreferKey.enableRssReadRecord, true).commit()
         server.start()
@@ -84,8 +84,9 @@ class RssSearchUiTest {
         appDb.rssSourceDao.insert(source)
         scenario = ActivityScenario.launch(Intent(context, RssSortActivity::class.java).apply {
             putExtra("sourceUrl", url)
+            putExtra("key", initialKey)
         })
-        awaitPage(null, "feed", 30)
+        awaitPage(initialKey, initialKey ?: "feed", 30)
     }
 
     @After
@@ -106,8 +107,19 @@ class RssSearchUiTest {
     }
 
     @Test
+    fun coldStartWithKeywordLoadsSearchBeforeTheSameNamedCategory() {
+        launch(initialKey = "direct")
+        assertEquals(listOf("direct/1"), requests.toList())
+        scenario.onActivity {
+            assertEquals("direct", it.search.query.toString())
+            it.onBackPressedDispatcher.onBackPressed()
+        }
+        awaitPage(null, "feed", 30)
+    }
+
+    @Test
     fun laterQueryAndEmptyResultsIgnoreSlowRequestAndSameNamedCategory() {
-        launch()
+        launch("PAGE")
         submit("slow")
         assertTrue(started.await(15, TimeUnit.SECONDS))
         submit("B")
@@ -116,6 +128,8 @@ class RssSearchUiTest {
         assertTrue(finished.await(15, TimeUnit.SECONDS))
         scenario.recreate()
         awaitPage("B", "B", 30)
+        nextPage()
+        awaitPage("B", "B", 31, page = 2)
         submit("empty")
         awaitPage("empty", "empty", 0)
         scenario.onActivity { it.search.setQuery("", false) }
