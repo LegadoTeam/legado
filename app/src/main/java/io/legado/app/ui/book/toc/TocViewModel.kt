@@ -12,6 +12,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.help.book.update
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.normalizeExportFileName
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.globalExecutor
 import io.legado.app.model.AudioPlay
@@ -127,7 +128,7 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
         execute {
             val book = bookData.value
                 ?: throw NoStackTraceException(context.getString(R.string.no_book))
-            val fileName = "bookmark-${book.name} ${book.author}.json"
+            val fileName = normalizeExportFileName("bookmark-${book.name} ${book.author}", "json")
             val doc = FileDoc.fromUri(treeUri, true)
             doc.createFileIfNotExist(fileName).writeText(
                 GSON.toJson(
@@ -145,7 +146,7 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
         execute {
             val book = bookData.value
                 ?: throw NoStackTraceException(context.getString(R.string.no_book))
-            val fileName = "bookmark-${book.name} ${book.author}.md"
+            val fileName = normalizeExportFileName("bookmark-${book.name} ${book.author}", "md")
             val treeDoc = FileDoc.fromUri(treeUri, true)
             val fileDoc = treeDoc.createFileIfNotExist(fileName)
                 .openOutputStream()
