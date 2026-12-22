@@ -170,7 +170,7 @@ data class TextPage(
             var y = (ChapterProvider.visibleHeight - layout.height) / 2f
             if (y < 0) y = 0f
             for (lineIndex in 0 until layout.lineCount) {
-                val textLine = TextLine()
+                val textLine = TextLine(pagePosition = layout.getLineStart(lineIndex))
                 textLine.lineTop = ChapterProvider.paddingTop + y + layout.getLineTop(lineIndex)
                 textLine.lineBase =
                     ChapterProvider.paddingTop + y + layout.getLineBaseline(lineIndex)
@@ -179,7 +179,7 @@ data class TextPage(
                 var x = ChapterProvider.paddingLeft +
                         (visibleWidth - layout.getLineMax(lineIndex)) / 2
                 textLine.text =
-                    text.substring(layout.getLineStart(lineIndex), layout.getLineEnd(lineIndex))
+                    text.substring(textLine.pagePosition, layout.getLineEnd(lineIndex))
                 for (i in textLine.text.indices) {
                     val char = textLine.text[i].toString()
                     var cw = StaticLayout.getDesiredWidth(char, paint)
@@ -221,17 +221,23 @@ data class TextPage(
      * @param aloudSpanStart 朗读文字开始位置
      */
     fun upPageAloudSpan(aloudSpanStart: Int) {
-        var lineStart = 0
+        removePageAloudSpan()
+        val lineIndex = findReadAloudLineIndex(
+            lineCount = textLines.size,
+            contentLength = text.length,
+            position = aloudSpanStart
+        ) { textLines[it].pagePosition }
+        if (lineIndex < 0) return
+
         var inParagraph = false
-        hasReadAloudSpan = false
-        for (line in textLines) {
-            val lineLength = line.text.length + if (line.isParagraphEnd) 1 else 0
-            val startsHere = aloudSpanStart >= lineStart && aloudSpanStart < lineStart + lineLength
+        for (index in textLines.indices) {
+            val line = textLines[index]
+            val startsHere = index == lineIndex
             if (startsHere) inParagraph = true
             line.isReadAloud = inParagraph
             if (inParagraph) hasReadAloudSpan = true
             if (inParagraph) {
-                var columnStart = lineStart
+                var columnStart = line.pagePosition
                 for (column in line.columns) {
                     if (column is TextBaseColumn) {
                         column.isReadAloud = !startsHere || columnStart + column.positionLength > aloudSpanStart
@@ -240,7 +246,6 @@ data class TextPage(
                 }
             }
             if (line.isParagraphEnd) inParagraph = false
-            lineStart += lineLength
         }
     }
 
@@ -270,15 +275,9 @@ data class TextPage(
      * @return 字符在本页位置
      */
     fun getPosByLineColumn(lineIndex: Int, columnIndex: Int): Int {
-        var length = 0
-        val maxIndex = min(lineIndex, lineSize - 1)
-        for (index in 0 until maxIndex) {
-            length += textLines[index].charSize
-            if (textLines[index].isParagraphEnd) {
-                length++
-            }
-        }
-        val columns = textLines[maxIndex].columns
+        val line = textLines[min(lineIndex, lineSize - 1)]
+        val columns = line.columns
+        var length = line.pagePosition
         for (index in 0 until columnIndex) {
             length += columns[index].positionLength
         }

@@ -5,7 +5,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Build
@@ -60,6 +59,7 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
+import io.legado.app.utils.isNightMode
 import kotlinx.coroutines.launch
 import org.chromium.base.ThreadUtils
 import splitties.init.appCtx
@@ -70,7 +70,7 @@ import java.util.logging.Level
 
 class App : Application() {
 
-    private lateinit var oldConfig: Configuration
+    private var systemNight = false
 
     override fun onCreate() {
         super.onCreate()
@@ -78,11 +78,8 @@ class App : Application() {
         if (isDebuggable) {
             ThreadUtils.hasSubtleSideEffectsSetThreadAssertsDisabledForTesting(true)
         }
-        oldConfig = Configuration(resources.configuration)
-        ResourceThemeGeneration.observeSystemNight(
-            oldConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-            AppConfig.themeMode !in listOf("1", "2", "3"),
-        )
+        systemNight = resources.configuration.isNightMode
+        ResourceThemeGeneration.observeSystemNight(systemNight, AppConfig.nightModeOverride == null)
         WallpaperTheme.syncWithPreferences(this)
         applyDayNightInit(this)
         registerActivityLifecycleCallbacks(LifecycleHelp)
@@ -147,15 +144,15 @@ class App : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val diff = newConfig.diff(oldConfig)
-        if ((diff and ActivityInfo.CONFIG_UI_MODE) != 0) {
-            ResourceThemeGeneration.observeSystemNight(
-                newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-                AppConfig.themeMode !in listOf("1", "2", "3"),
-            )
+        val night = newConfig.isNightMode
+        if (systemNight == night) return
+        systemNight = night
+        val followsSystem = AppConfig.nightModeOverride == null
+        ResourceThemeGeneration.observeSystemNight(night, followsSystem)
+        if (followsSystem) {
+            // 系统会重建阅读页，主页通过 RECREATE 刷新，播放器自行处理 uiMode。
             applyDayNight(this)
         }
-        oldConfig = Configuration(newConfig)
     }
 
     /**

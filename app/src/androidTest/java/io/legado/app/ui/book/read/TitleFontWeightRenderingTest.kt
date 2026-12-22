@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read
 
+import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,13 +8,17 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.text.Spanned
 import android.text.style.TtsSpan
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.lifecycle.Observer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
@@ -28,9 +33,11 @@ import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.R
 import io.legado.app.constant.BookType
+import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
@@ -41,11 +48,13 @@ import io.legado.app.help.HighlightMatcher
 import io.legado.app.help.HighlightTextBuilder
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.HighlightStyle
+import io.legado.app.help.LifecycleHelp
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadTipConfig
 import io.legado.app.help.config.ReaderInfoTemplate
+import io.legado.app.help.config.ThemeConfig
 import io.legado.app.help.config.parseReadConfigObject
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ImageProvider
@@ -69,7 +78,10 @@ import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.LineColumnLayout
 import io.legado.app.utils.GSON
 import io.legado.app.utils.dpToPx
+import io.legado.app.utils.eventObservable
+import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getTextWidthsCompat
+import io.legado.app.utils.isNightMode
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefString
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +94,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -2157,6 +2170,88 @@ class TitleFontWeightRenderingTest {
             assertEquals(BatteryLevelSpan(85, true), text.getSpans(0, text.length, BatteryLevelSpan::class.java).single())
         }
         screenshot("battery-number-reader-restored")
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun readerFollowsSystemNightAndRefreshesThroughTheNormalThemeNotification() {
+        // This test changes an emulator-wide setting. Leave real devices and custom schedules alone.
+        assumeTrue(Build.HARDWARE in listOf("ranchu", "goldfish") || Build.MODEL.startsWith("sdk_gphone"))
+        val manager = checkNotNull(context.getSystemService(UiModeManager::class.java))
+        val originalMode = when (manager.nightMode) {
+            UiModeManager.MODE_NIGHT_NO -> "no"
+            UiModeManager.MODE_NIGHT_YES -> "yes"
+            UiModeManager.MODE_NIGHT_AUTO -> "auto"
+            else -> null
+        }
+        assumeTrue(originalMode != null)
+        val originalPreference = context.getPrefString(PreferKey.themeMode)
+        val originalDelegate = AppCompatDelegate.getDefaultNightMode()
+        val dayColor = "#D3E4C5"
+        val nightColor = "#172032"
+        val events = eventObservable<String>(EventBus.RECREATE)
+        var refreshes = 0
+        val observer = Observer<String> { refreshes++ }
+        fun setSystemMode(mode: String) {
+            val output = instrumentation.uiAutomation.executeShellCommand("cmd uimode night $mode")
+            ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+            instrumentation.waitForIdleSync()
+        }
+        try {
+            instrumentation.runOnMainSync {
+                for ((mode, delegate) in listOf("1" to AppCompatDelegate.MODE_NIGHT_NO,
+                    "2" to AppCompatDelegate.MODE_NIGHT_YES, "3" to AppCompatDelegate.MODE_NIGHT_NO,
+                    "0" to AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)) {
+                    context.putPrefString(PreferKey.themeMode, mode)
+                    ThemeConfig.applyDayNightInit(context)
+                    assertEquals(delegate, AppCompatDelegate.getDefaultNightMode())
+                }
+                ReadBookConfig.durConfig.bgStr = dayColor
+                ReadBookConfig.durConfig.bgStrNight = nightColor
+            }
+            launchReader()
+            instrumentation.runOnMainSync { events.observeForever(observer) }
+            val bookUrl = checkNotNull(book).bookUrl
+            val originalNight = context.resources.configuration.isNightMode
+            for ((step, night) in listOf(!originalNight, originalNight).withIndex()) {
+                val mode = if (night) "yes" else "no"
+                val expectedColor = Color.parseColor(if (night) nightColor else dayColor)
+                setSystemMode(mode)
+                // The system may temporarily leave ActivityScenario without an Activity during relaunch.
+                val deadline = SystemClock.uptimeMillis() + 20_000
+                while (true) {
+                    var ready = false
+                    instrumentation.runOnMainSync {
+                        val reader = LifecycleHelp.getTopActivity() as? ReadBookActivity ?: return@runOnMainSync
+                        val view = reader.findViewById<ReadView>(R.id.read_view)
+                        val page = view.curPage.textPage
+                        ready = reader.resources.configuration.isNightMode == night &&
+                            AppConfig.isNightTheme == night && reader.hasWindowFocus() &&
+                            !page.isMsgPage && page.textChapter.chapter.bookUrl == bookUrl &&
+                            page.textChapter.isCompleted &&
+                            (view.background as? ColorDrawable)?.color == expectedColor
+                    }
+                    if (ready) break
+                    assertTrue("Timed out waiting for system night $mode", SystemClock.uptimeMillis() < deadline)
+                    SystemClock.sleep(50)
+                }
+                instrumentation.runOnMainSync { assertEquals(step + 1, refreshes) }
+                screenshot("reader-system-night-$mode")
+            }
+            scenario?.close()
+            scenario = null
+        } finally {
+            instrumentation.runOnMainSync { events.removeObserver(observer) }
+            try {
+                setSystemMode(checkNotNull(originalMode))
+            } finally {
+                instrumentation.runOnMainSync {
+                    context.putPrefString(PreferKey.themeMode, originalPreference)
+                    ThemeConfig.applyDayNight(context)
+                    AppCompatDelegate.setDefaultNightMode(originalDelegate)
+                }
+            }
+        }
     }
 
     @Test
