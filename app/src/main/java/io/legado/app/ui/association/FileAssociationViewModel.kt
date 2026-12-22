@@ -46,7 +46,7 @@ class FileAssociationViewModel(application: Application, private val savedState:
     private var stagingDirectory: File? = null
     val onLineImportLive = MutableLiveData<Uri>()
     val openBookLiveData = MutableLiveData<Book>()
-    val notSupportedLiveData = MutableLiveData<Pair<Uri, String>>()
+    val notSupportedLiveData = MutableLiveData<FileDoc?>()
     val importingData = MutableLiveData(false)
     val importedData = MutableLiveData(false)
     private var sharedImportFile: File? = null
@@ -192,12 +192,29 @@ class FileAssociationViewModel(application: Application, private val savedState:
             prepareLocalBooks(listOf(fileDoc.uri), !shared)
             return
         }
-        notSupportedLiveData.postValue(Pair(fileDoc.uri, fileDoc.name))
+        notSupportedLiveData.postValue(fileDoc)
     }
 
+    fun openUnsupportedBook() {
+        val file = notSupportedLiveData.value ?: return
+        notSupportedLiveData.value = null
+        execute {
+            if (!file.isContentScheme || file.uri.hasPersistedReadPermission()) {
+                openBookLiveData.postValue(LocalBook.importFile(file.uri))
+            } else {
+                // Only the confirmed file may bypass the normal book extension filter.
+                val staging = newStagingDirectory()
+                val copy = stageLocalBook(file, File(staging, "0").apply { check(mkdirs()) })
+                prepareLocalBookPreview(staging, listOf(copy), file.uri)
+            }
+        }.onError { reportSharedImportError(it) }
+    }
+
+    private fun newStagingDirectory() =
+        File(context.cacheDir, "shared-books/${UUID.randomUUID()}").also { stagingDirectory = it }
+
     private suspend fun prepareLocalBooks(uris: List<Uri>, openSingle: Boolean) {
-        val staging = File(context.cacheDir, "shared-books/${UUID.randomUUID()}")
-        stagingDirectory = staging
+        val staging = newStagingDirectory()
         val files = collectSharedImportFiles(uris, staging)
         val dataFiles = files.mapNotNull { file ->
             val type = if (file.name.matches(jsFileRegex)) "bookSource"
@@ -236,12 +253,17 @@ class FileAssociationViewModel(application: Application, private val savedState:
             successLive.postValue(type to Uri.fromFile(file).toString())
             return
         }
+        prepareLocalBookPreview(staging, bookFiles, if (openSingle) uris.single() else null)
+    }
+
+    private suspend fun prepareLocalBookPreview(staging: File, bookFiles: List<File>, source: Uri?) {
+        val openSingle = source != null
         val items = previewSharedLocalBooks(bookFiles)
         File(staging, "preview.json").writeText(GSON.toJson(items.map { it.preview }))
         withContext(Main) {
             savedState["localBookStaging"] = staging.path
             savedState["openSingleLocalBook"] = openSingle
-            if (openSingle) savedState["openedLocalBookUri"] = uris.single()
+            if (openSingle) savedState["openedLocalBookUri"] = source
             openSingleLocalBook = openSingle
             updateLocalSelection(items.map { it.file.uri })
             pendingLocalBooks = items
@@ -283,11 +305,6 @@ class FileAssociationViewModel(application: Application, private val savedState:
             return
         }
         if (importAfterDirectorySelection) importLocalBooks(directory)
-    }
-
-    fun importBook(uri: Uri) {
-        execute { LocalBook.importFile(uri) }.onSuccess { openBookLiveData.value = it }
-            .onError { errorLive.value = it.localizedMessage }
     }
 
     fun importLocalBooks(directory: Uri) {

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.system.Os
 import android.system.OsConstants
+import androidx.core.provider.DocumentsContractCompat
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.R
 import io.legado.app.constant.AppPattern
@@ -31,16 +32,29 @@ internal fun collectSharedImportFiles(uris: List<Uri>, staging: File): List<File
                 it.matches(AppPattern.bookFileRegex) || it.endsWith(".json", true) ||
                     it.matches(AppPattern.jsFileRegex)
             }
-            doc.name.matches(AppPattern.bookFileRegex) -> {
-                val copy = File(directory, File(doc.name).name)
-                doc.openInputStream().getOrThrow().use { input ->
-                    copy.outputStream().use(input::copyTo)
-                }
-                listOf(copy)
-            }
+            doc.name.matches(AppPattern.bookFileRegex) -> listOf(stageLocalBook(doc, directory))
             else -> emptyList()
         }
     }
+
+internal fun stageLocalBook(doc: FileDoc, directory: File): File {
+    val copy = File(directory, File(doc.name).name)
+    doc.openInputStream().getOrThrow().use { input ->
+        copy.outputStream().use(input::copyTo)
+    }
+    return copy
+}
+
+internal fun Uri.hasPersistedReadPermission(): Boolean {
+    val grants = appCtx.contentResolver.persistedUriPermissions
+    if (grants.any { it.isReadPermission && it.uri == this }) return true
+    if (!DocumentsContractCompat.isTreeUri(this) ||
+        !DocumentsContract.isDocumentUri(appCtx, this)) return false
+    val tree = DocumentsContract.buildTreeDocumentUri(
+        authority ?: return false, DocumentsContract.getTreeDocumentId(this)
+    )
+    return grants.any { it.isReadPermission && it.uri == tree }
+}
 
 internal fun previewSharedLocalBooks(files: List<File>): List<ImportBook> {
     check(files.isNotEmpty()) { appCtx.getString(R.string.unsupport_archivefile_entry) }
@@ -111,8 +125,9 @@ private fun Uri.isSameBookFile(candidate: Uri): Boolean {
 /** Never overwrite a destination or retain the sender's temporary URI as the book. */
 internal fun copySharedLocalBook(file: FileDoc, directory: Uri): Uri {
     val name = File(file.name).name
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
     fun candidate(suffix: Int) = if (suffix == 1) name
-        else "${name.substringBeforeLast('.')} ($suffix).${name.substringAfterLast('.')}"
+        else "${name.take(dot)} ($suffix)${name.drop(dot)}"
     if (directory.isContentScheme()) {
         val tree = checkNotNull(DocumentFile.fromTreeUri(appCtx, directory))
         var suffix = 1
