@@ -65,6 +65,7 @@ import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ImageProvider
+import io.legado.app.model.analyzeRule.ReviewRuleParser
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.ReadStyleDialog
@@ -1897,6 +1898,67 @@ class TitleFontWeightRenderingTest {
                 AppConfig.adaptSpecialStyle = savedAdapt
                 context.putPrefBoolean(PreferKey.textFullJustify, savedJustify)
                 ReadBookConfig.durConfig.setCurTextColor(savedColor)
+            }
+        }
+    }
+
+    @Test
+    fun reviewSummaryRebindsPagesOnlyOnColumnChangesAndPreservesTheSpokenPosition() {
+        launchReader()
+        val applySummary = ReadBookActivity::class.java.getDeclaredMethod(
+            "applyReviewSummary", String::class.java, Int::class.javaPrimitiveType,
+            ReviewRuleParser.SummaryResult::class.java
+        ).apply { isAccessible = true }
+        val beginLoad = ReadBookActivity::class.java.getDeclaredMethod(
+            "beginReviewSummaryLoad", String::class.java
+        ).apply { isAccessible = true }
+        val appliedKey = ReadBookActivity::class.java.getDeclaredField("reviewSummaryAppliedKey")
+            .apply { isAccessible = true }
+        scenario!!.onActivity { activity ->
+            val reader = activity.findViewById<ReadView>(R.id.read_view)
+            val page = reader.curPage.textPage
+            val title = page.lines.first { it.isReviewTitle && it.isParagraphEnd }
+            val last = page.textChapter.pages.flatMap { it.lines }.last { !it.isTitle && it.isParagraphEnd }
+            val lastId = last.paragraphNum - last.reviewTitleOffset
+            val spoken = page.lines.first { it.charSize > 1 }
+            val position = spoken.chapterPosition + 1
+            val savedPosition = ReadBook.durChapterPos
+            assertFalse(reader.isScroll)
+            assertTrue(last.textPage !== page)
+
+            fun apply(key: String, titleCount: Int, lastCount: Int, redraw: Boolean) {
+                // A full horizontal upContent rebinds the adjacent views synchronously.
+                val marker = TextPage()
+                reader.prevPage.setContent(marker)
+                val counts = mapOf(-1 to titleCount, lastId to lastCount).filterValues { it > 0 }
+                applySummary.invoke(activity, key, page.chapterIndex,
+                    ReviewRuleParser.SummaryResult(counts, mapOf(-1 to key)))
+                assertEquals("Page rebind for $key", redraw, reader.prevPage.textPage !== marker)
+                assertEquals(titleCount, (title.columns.last() as? ReviewColumn)?.count ?: 0)
+                assertEquals(lastCount, (last.columns.last() as? ReviewColumn)?.count ?: 0)
+                assertEquals(key, ChapterProvider.getReviewKeyById(-1, page.chapterIndex))
+                assertEquals(key, appliedKey.get(activity))
+                assertEquals(position, ReadBook.durChapterPos)
+                assertTrue(reader.curPage.textPage === page && spoken.isReadAloud)
+            }
+
+            try {
+                ReadBook.durChapterPos = position
+                page.upPageAloudSpan(spoken.pagePosition + 1)
+                apply("initial", 3, 1, redraw = true)
+                apply("new detail key", 3, 1, redraw = false)
+                apply("last page changed", 3, 2, redraw = true)
+                apply("removed", 0, 0, redraw = true)
+                apply("restored", 4, 0, redraw = true)
+                beginLoad.invoke(activity, "superseded")
+                assertTrue(title.columns.none { it is ReviewColumn })
+                beginLoad.invoke(activity, "empty")
+                apply("empty", 0, 0, redraw = true)
+                apply("empty again", 0, 0, redraw = false)
+            } finally {
+                page.removePageAloudSpan()
+                ReadBook.durChapterPos = savedPosition
+                ChapterProvider.clearReviewProviders()
             }
         }
     }
