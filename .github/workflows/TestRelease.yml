@@ -89,7 +89,7 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           LANZOU_ID: ${{ secrets.LANZOU_ID }}
           LANZOU_PSD: ${{ secrets.LANZOU_PSD }}
-          LANZOU_FOLDER_ID: ${{ secrets.LANZOU_FOLDER_ID }}
+          LANZOU_FOLDER_ID: 14420688
         run: |
           for name in \
             RELEASE_KEY_STORE RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD \
@@ -319,4 +319,4 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/.github/scripts/lzy_web.py" \
             "$GITHUB_WORKSPACE/apk" "$LANZOU_FOLDER_ID"
-          echo "[$(TZ=Asia/Shanghai date '+%Y.%m.%d %H:%M:%S')] 分享链接: $LANZOU_URL"
+          echo "[$(TZ=Asia/Shanghai date '+%Y.%m.%d %H:%M:%S')] 分享链接: https://miaogongzi.lanzout.com/b0po5ly3i"
