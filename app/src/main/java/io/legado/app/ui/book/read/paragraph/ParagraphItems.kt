@@ -17,22 +17,25 @@ class ParagraphItems {
         val sourceEnd: Int? = null,
         val correctImageProgress: Boolean = false,
         val ranges: MutableList<ParagraphPositionRange> = arrayListOf(),
+        val isTableRow: Boolean = false,
     )
 
     private val drafts = arrayListOf<Draft>()
     private val blockDrafts = arrayListOf<Draft>()
     private var blockId = ""
     private var isTitle = false
+    private var isTableRow = false
     private var sequence = 0
     private var sourceDraftCursor = 0
     private val text = StringBuilder()
     private val ranges = arrayListOf<ParagraphPositionRange>()
 
-    fun beginBlock(id: String, title: Boolean = false) {
+    fun beginBlock(id: String, title: Boolean = false, tableRow: Boolean = false) {
         flushText()
         blockDrafts.clear()
         blockId = id
         isTitle = title
+        isTableRow = tableRow
         sequence = 0
         sourceDraftCursor = 0
     }
@@ -112,6 +115,7 @@ class ParagraphItems {
                 chapterPosition = draft.chapterPosition ?: chapterEnd,
                 isTitle = draft.isTitle,
                 positionRanges = draft.ranges.toList(),
+                isTableRow = draft.isTableRow,
             )
         }
         val result = items.toMutableList()
@@ -133,6 +137,7 @@ class ParagraphItems {
                 Draft(
                     nextId("text"), text.toString(), null, null,
                     ranges.firstOrNull()?.chapterStart, isTitle, ranges = ArrayList(ranges),
+                    isTableRow = isTableRow,
                 ),
             )
         }
