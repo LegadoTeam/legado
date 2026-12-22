@@ -52,6 +52,8 @@ class WebTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        // 磁贴可在应用页面之前启动进程，用户的本次操作优先。
+        ServiceAutoStart.process.web.skip()
         if (WebService.isRun) {
             WebService.stop(this)
         } else {

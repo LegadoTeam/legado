@@ -99,6 +99,7 @@ class WebService : BaseService() {
 
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
+        ServiceAutoStart.process.web.skip()
         super.onCreate()
         stopping = false
         if (useWakeLock) {
@@ -125,7 +126,7 @@ class WebService : BaseService() {
                     hostAddress = getString(R.string.network_connection_unavailable)
                     notificationList.add(hostAddress)
                 }
-                startForegroundNotification()
+                refreshForegroundNotification()
                 postEvent(EventBus.WEB_SERVICE, hostAddress)
             }
         }
@@ -228,7 +229,7 @@ class WebService : BaseService() {
                 hostAddress = notificationList.first()
                 isRun = true
                 postEvent(EventBus.WEB_SERVICE, hostAddress)
-                startForegroundNotification()
+                refreshForegroundNotification()
             } catch (e: IOException) {
                 toastOnUi(e.localizedMessage ?: "")
                 e.printOnDebug()

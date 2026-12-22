@@ -105,6 +105,10 @@
     <string name="web_service_desc">用浏览器写源或看书</string>
     <string name="mcp_service">MCP 服务</string>
     <string name="mcp_service_desc">书源开发工具</string>
+    <string name="web_service_auto_start">启动应用时自动开启 Web 服务</string>
+    <string name="mcp_service_auto_start">启动应用时自动开启 MCP 服务</string>
+    <string name="service_auto_start_summary">仅在本机生效。每次冷启动进入前台时尝试一次，手动关闭后本次不再开启。</string>
+    <string name="service_auto_start_failed">无法自动开启%s</string>
     <string name="mcp_service_token_required">请先配置 Web 与 MCP 访问令牌</string>
     <string name="mcp_service_token_invalid">MCP 访问令牌未配置或不正确</string>
     <string name="mcp_service_start_failed">MCP 服务启动失败</string>

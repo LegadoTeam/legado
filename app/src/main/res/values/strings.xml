@@ -107,6 +107,10 @@
     <string name="web_service_desc">Web edit source and read book</string>
     <string name="mcp_service">MCP service</string>
     <string name="mcp_service_desc">Source development tools</string>
+    <string name="web_service_auto_start">Start Web service when opening the app</string>
+    <string name="mcp_service_auto_start">Start MCP service when opening the app</string>
+    <string name="service_auto_start_summary">On this device only. The service starts once per app process and stays off if you stop it manually.</string>
+    <string name="service_auto_start_failed">Could not start %s automatically</string>
     <string name="mcp_service_token_required">Configure the Web and MCP access token before starting MCP</string>
     <string name="mcp_service_token_invalid">MCP access token is missing or incorrect</string>
     <string name="mcp_service_start_failed">MCP service failed to start</string>

@@ -7,6 +7,12 @@
         <exclude
             domain="sharedpref"
             path="js_source_api_credentials.xml.bak" />
+        <exclude
+            domain="sharedpref"
+            path="service_auto_start.xml" />
+        <exclude
+            domain="sharedpref"
+            path="service_auto_start.xml.bak" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -15,5 +21,11 @@
         <exclude
             domain="sharedpref"
             path="js_source_api_credentials.xml.bak" />
+        <exclude
+            domain="sharedpref"
+            path="service_auto_start.xml" />
+        <exclude
+            domain="sharedpref"
+            path="service_auto_start.xml.bak" />
     </device-transfer>
 </data-extraction-rules>

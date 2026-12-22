@@ -111,6 +111,10 @@ object BackupConfig {
         PreferKey.jsSourceApiToken,
         PreferKey.launcherIcon,
         PreferKey.bitmapCacheSize,
+        PreferKey.webService,
+        PreferKey.mcpService,
+        PreferKey.webServiceAutoStart,
+        PreferKey.mcpServiceAutoStart,
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock

@@ -86,6 +86,7 @@ class App : Application() {
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         initRhino()
         Coroutine.async {
+            createNotificationChannels()
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
@@ -94,7 +95,6 @@ class App : Application() {
                 runCatching { Cronet.preDownload() }
                     .onFailure { AppLog.put("预下载Cronet失败", it) }
             }
-            createNotificationChannels()
             LiveEventBus.config()
                 .lifecycleObserverAlwaysActive(true)
                 .autoClear(false)
