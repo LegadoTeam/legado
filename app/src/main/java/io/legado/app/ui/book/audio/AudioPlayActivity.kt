@@ -13,7 +13,9 @@ import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
+import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
+import com.bumptech.glide.Glide
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookType
@@ -76,7 +78,6 @@ import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
 import io.legado.app.ui.book.audio.SliderPopup.Companion.SPEED
 import io.legado.app.model.SourceCallBack
 import io.legado.app.utils.gone
-import io.legado.app.utils.invisible
 
 /**
  * 音频播放
@@ -370,13 +371,13 @@ class AudioPlayActivity :
                 AudioPlay.adjustProgress(seekBar.progress)
             }
         })
-        /* 低于安卓6不显示调速按钮 */
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            binding.ivSpeedControl.invisible()
-        }
-        
-        binding.ivSpeedControl.setOnClickListener {
-            speedControlPopup.showAsDropDown(it, 0, (-100).dpToPx(), Gravity.TOP)
+            binding.tvSpeed.invisible()
+        } else {
+            updateSpeed(AudioPlayService.playSpeed)
+            binding.tvSpeed.setOnClickListener {
+                speedControlPopup.showAsDropDown(it, 0, (-100).dpToPx(), Gravity.TOP)
+            }
         }
 
         binding.ivTimer.setOnClickListener {
@@ -389,6 +390,12 @@ class AudioPlayActivity :
             )
         }
         binding.llPlayMenu.applyNavigationBarPadding()
+        binding.fitPlaybackControls()
+    }
+
+    private fun updateSpeed(speed: Float) {
+        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
     }
 
     private fun initListener() {
@@ -419,6 +426,15 @@ class AudioPlayActivity :
     }
 
     private fun upCover(path: String?) {
+        if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
+            // A reused player must also cancel the previous book's pending background request.
+            val requests = Glide.with(this)
+            requests.clear(binding.ivBg)
+            requests.clear(binding.ivCover)
+            binding.ivBg.setImageDrawable(null)
+            binding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            return
+        }
         val sourceOrigin = AudioPlay.book?.getCoverSourceOrigin()
         BookCover.load(this, path, sourceOrigin = sourceOrigin) {
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
@@ -596,14 +612,7 @@ class AudioPlayActivity :
         observeEventSticky<Int>(EventBus.AUDIO_BUFFER_PROGRESS) {
             binding.playerProgress.secondaryProgress = it
         }
-        observeEventSticky<Float>(EventBus.AUDIO_SPEED) {
-            if (it == 1f) {
-                binding.tvSpeed.invisible()
-            } else {
-                binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", it)
-                binding.tvSpeed.visible()
-            }
-        }
+        observeEventSticky<Float>(EventBus.AUDIO_SPEED, observer = ::updateSpeed)
         observeEventSticky<Int>(EventBus.AUDIO_DS) { upTimerText() }
         observeEventSticky<Int>(EventBus.AUDIO_CHAPTER_STOP) { upTimerText() }
     }
@@ -637,6 +646,23 @@ class AudioPlayActivity :
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
             binding.progressLoading.visible(loading)
+        }
+    }
+}
+
+internal fun ActivityAudioPlayBinding.fitPlaybackControls() {
+    val icons = listOf(ivTimer, ivSkipPrevious, ivSkipNext, ivPlayMode, ivChapter)
+    val iconWidth = ivTimer.layoutParams.width
+    val playSlot = fabPlayStop.parent as View
+    llPlayMenu.addOnLayoutChangeListener { menu, _, _, _, _, _, _, _, _ ->
+        // Keep the speed label and play button intact when the weighted gaps reach zero.
+        val available = menu.width - menu.paddingLeft - menu.paddingRight -
+                playSlot.width - tvSpeed.width
+        val targetWidth = (available / icons.size).coerceIn(1, iconWidth)
+        icons.forEach { icon ->
+            if (icon.layoutParams.width != targetWidth) {
+                icon.updateLayoutParams { width = targetWidth }
+            }
         }
     }
 }
