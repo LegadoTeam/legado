@@ -85,8 +85,10 @@ class App : Application() {
         registerActivityLifecycleCallbacks(LifecycleHelp)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         initRhino()
+        // The first resumed activity may immediately start a foreground Web or MCP service.
+        runCatching { createNotificationChannels() }
+            .onFailure { AppLog.put("创建通知渠道失败", it) }
         Coroutine.async {
-            createNotificationChannels()
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
             LogUtils.logDeviceInfo()
