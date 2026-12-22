@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.system.Os
 import android.util.Base64
 import androidx.annotation.Keep
@@ -37,6 +38,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Keep
 class CronetRuntimeInstrumentation : Instrumentation() {
     private var fixtureCa: String? = null
+    private val downloadHost = "storage.googleapis.com"
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -96,6 +99,7 @@ class CronetRuntimeInstrumentation : Instrumentation() {
         val nativeName = "libcronet.${BuildConfig.Cronet_Version}.so"
         val cachedBefore = componentDir.walkTopDown().any { it.isFile && it.name == nativeName }
         val cachedMtime = componentDir.walkTopDown().firstOrNull { it.isFile && it.name == nativeName }?.lastModified()
+        val dnsAttempts = if (!cachedBefore && Build.VERSION.SDK_INT >= 36) awaitDownloadDns() else 0
         // Race real cold downloads/install callers, then retry normal native initialization after real I/O failure.
         val callers = Executors.newFixedThreadPool(8)
         var firstInstallFailures = 0
@@ -246,6 +250,7 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             RssImageRuntimeRegression.verify(this)
             val rssVideo = RssVideoRuntimeRegression.verify(this)
             return "$version; rssVideo=$rssVideo; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
+                "dnsAttempts=$dnsAttempts; uid=${android.os.Process.myUid()}; " +
                 "webDav=authenticated,encoded-paths,cronet-first,on-off-on; " +
                 "firstInstallFailures=$firstInstallFailures; " +
                 "loadFailureRecovery=${!cachedBefore}; componentFiles=1; " +
@@ -260,6 +265,24 @@ class CronetRuntimeInstrumentation : Instrumentation() {
         }
     }
 
+    // A freshly installed UID can still be blocked while other emulator processes have network.
+    // Resolve as the app without opening the download or touching the component cache.
+    private fun awaitDownloadDns(): Int {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        var attempts = 0
+        while (true) {
+            attempts++
+            try {
+                InetAddress.getAllByName(downloadHost)
+                return attempts
+            } catch (error: UnknownHostException) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0) throw error
+                Thread.sleep(minOf(remaining, 2_500L)) // Allow negative DNS cache entries to expire.
+            }
+        }
+    }
+
     /** Preserve the failed assertion while exposing errors hidden by the release loader. */
     private fun diagnoseInstallFailure(): String {
         var connection: HttpURLConnection? = null
@@ -268,7 +291,7 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             val metadata = targetContext.assets.open("cronet.json").bufferedReader().use {
                 JSONObject(it.readText())
             }
-            val url = "https://storage.googleapis.com/chromium-cronet/android/" +
+            val url = "https://$downloadHost/chromium-cronet/android/" +
                 "${BuildConfig.Cronet_Version}/Release/cronet/libs/$abi/" +
                 "libcronet.${BuildConfig.Cronet_Version}.so"
             connection = URL(url).openConnection() as HttpURLConnection
