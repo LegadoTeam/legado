@@ -1,6 +1,6 @@
 package io.legado.app.ui.book.read.page.provider
 
-import io.legado.app.model.isContentLoadFailurePlaceholder
+import io.legado.app.model.ChapterLoadResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,22 +20,14 @@ class NativeReviewProviderSourceTest {
         val providerBlock = provider.substringAfter("fun getTextChapterAsync(")
             .substringBefore("fun upStyle()")
 
-        assertTrue("获取正文失败\ntimeout".isContentLoadFailurePlaceholder())
-        assertTrue("加载正文失败\n没有书源".isContentLoadFailurePlaceholder())
-        assertFalse("获取正文失败是章节正文".isContentLoadFailurePlaceholder())
-        assertTrue(
-            providerBlock.contains(
-                "hasBodyContent: Boolean = bookContent.textList.isNotEmpty()"
-            )
-        )
-        assertTrue(providerBlock.contains("hasBodyContent = hasBodyContent"))
-        assertEquals(
-            2,
-            Regex(
-                """hasBodyContent\s*=\s*contents\.textList\.isNotEmpty\(\)\s*&&\s*""" +
-                    """!content\.isContentLoadFailurePlaceholder\(\)"""
-            ).findAll(readBook).count()
-        )
+        val error = ChapterLoadResult.downloadFailure(java.io.IOException("connection closed"))
+        assertTrue(error.failed)
+        assertEquals("获取正文失败\nconnection closed", error.text)
+        assertFalse(ChapterLoadResult(error.text).failed)
+        assertFalse(ChapterLoadResult("").failed)
+        assertTrue(providerBlock.contains("hasBodyContent = !contentLoadFailed && bookContent.textList.isNotEmpty()"))
+        assertTrue(providerBlock.contains("contentLoadFailed = contentLoadFailed"))
+        assertEquals(2, readBook.lines().count { it.trim() == "contentLoadFailed = content.failed," })
     }
 
     @Test
