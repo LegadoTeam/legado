@@ -22,6 +22,7 @@ import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.BookHelp
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.EpubFile
+import io.legado.app.service.ParagraphSpeechQueue
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.toc.ChapterListAdapter
 import io.legado.app.ui.book.toc.ChapterListFragment
@@ -222,6 +223,54 @@ class EpubHierarchyNavigationTest {
                 assertTrue(content.contains("SECOND_ONLY") && content.contains("TAIL_AFTER_SHARED_ID"))
                 assertFalse(content.contains("ALPHA_ONLY") || content.contains("NEXT_RESOURCE_ONLY"))
                 assertEquals(identities, identities(book))
+            }
+        }
+    }
+
+    @Test
+    fun localTableKeepsTheGridAndReadingOrderThroughPagination() {
+        fixture("issue1460-grid.epub").use { fixture ->
+            val chapter = fixture.chapters.first()
+            val text = BookHelp.getContent(fixture.book, chapter).orEmpty()
+            assertTrue(text.contains("┃列1┃列2┃"))
+            assertTrue(text.contains("│A│B│"))
+            assertFalse(text.contains("border-collapse"))
+            EpubFile.clear(fixture.book.bookUrl) // Reopen from the plain-text chapter cache.
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(fixture.book)).use { reader ->
+                await { ReadBook.book?.bookUrl == fixture.book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                val layout = checkNotNull(ReadBook.curTextChapter)
+                val lines = layout.pages.flatMap { it.lines }.filter { it.tableCell != null }
+                assertEquals(2, lines.count { it.tableCell!!.header })
+                val left = lines.first { it.text.contains("左侧") }
+                val right = lines.first { it.text.contains("右列") }
+                assertSame(left.textPage, right.textPage)
+                assertEquals(left.lineTop, right.lineTop, 0.01f)
+                assertEquals(left.tableCell!!.right, right.tableCell!!.left, 0.01f)
+                assertFalse(left.isInCell(right.startX))
+                assertTrue(right.isTouch(right.startX + 1f, right.lineBase, 0f))
+                assertTrue(left.tableCell!!.frameHeight > left.height)
+                assertTrue(layout.pages.size > 1)
+                for (line in lines) {
+                    assertEquals(line.text, line.textPage.text.substring(line.pagePosition, line.pagePosition + line.text.length))
+                }
+                val raw = layout.pages.joinToString("") { it.text }
+                assertTrue(raw.contains("││C│"))
+                assertTrue(raw.contains("│Row 54│Value 54│"))
+                assertTrue(raw.contains("│Tall "))
+                assertTrue(layout.pages.flatMap { it.lines }.any { it.isTableRow && it.tableCell == null })
+                assertTrue(raw.contains("下文"))
+                val speech = layout.getNeedReadAloud(0, false, 0)
+                assertEquals(raw.length, speech.length)
+                assertTrue(speech.contains(" A B "))
+                assertTrue(speech.contains("│原书│文字│"))
+                assertTrue(speech.contains(" Tall ") && speech.contains(" End "))
+                assertEquals(3, speech.count { it == '│' || it == '┃' })
+                val paragraphs = ParagraphSpeechQueue.build(layout.paragraphItems, 2000)
+                assertTrue(paragraphs.any { it.text.contains(" A B ") })
+                assertTrue(paragraphs.any { it.text.contains(" Tall ") && it.text.contains(" End ") })
+                assertTrue(paragraphs.any { it.text.contains("│原书│文字│") })
+                screenshot("epub-local-table-grid")
             }
         }
     }

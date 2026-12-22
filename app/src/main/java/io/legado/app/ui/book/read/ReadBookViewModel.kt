@@ -38,6 +38,7 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.read.page.entities.TextChapter
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.ui.book.searchContent.ContentSearchAnchorException
 import io.legado.app.ui.book.searchContent.resolveContentSearchMatch
@@ -153,6 +154,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.upData(book)
         } else {
             ReadBook.resetData(book)
+            // Use this reader's measured height before the first layout. A delayed refresh
+            // would otherwise replace the paragraph list during the first chapter gesture.
+            if (!isInitFinish && AppConfig.paragraphReadMode) {
+                withContext(Main.immediate) { ChapterProvider.applyPendingViewSize() }
+            }
         }
         isInitFinish = true
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
