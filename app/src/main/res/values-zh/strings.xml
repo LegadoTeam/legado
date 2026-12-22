@@ -204,6 +204,7 @@
     <string name="sleep_timer_by_episode">按集数</string>
     <string name="sleep_timer_chapters">%d 章</string>
     <string name="audio_stop_chapters">听完 %d 集</string>
+    <string name="speed_control">播放速度 %.1f 倍</string>
     <string name="audio_chapter_progress">第 %1$d 集 · 共 %2$d 集</string>
     <string name="sleep_timer_minute_short">%d分</string>
     <string name="sleep_timer_chapter_short">%d章</string>
