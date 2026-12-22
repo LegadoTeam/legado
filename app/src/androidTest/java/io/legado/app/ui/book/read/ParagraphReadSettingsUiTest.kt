@@ -120,13 +120,14 @@ class ParagraphReadSettingsUiTest {
         await("return to regular reader settings") {
             settings(it)?.isResumed == true && paragraphDialog(it) == null && it.bottomDialog == 1
         }
-        onActivity {
-            val fragment = settings(it)!!
+        onActivity { activity ->
+            val fragment = settings(activity)!!
             assertNotNull(fragment.findPreference<Preference>(PreferKey.screenOrientation))
-            assertNull(fragment.findPreference<Preference>(PreferKey.paragraphReadMode))
-            assertNull(fragment.findPreference<Preference>(PreferKey.paragraphReadControls))
-            assertNull(fragment.findPreference<Preference>(PreferKey.paragraphReadProgress))
-            assertNotNull(fragment.findPreference<Preference>("paragraphReadConfig"))
+            keys.forEach { key -> assertNull(key, fragment.findPreference<Preference>(key)) }
+            val entry = fragment.preferenceScreen.getPreference(0)
+            assertEquals("paragraphReadConfig", entry.key)
+            assertEquals(activity.getString(R.string.paragraph_read_settings), entry.title.toString())
+            assertEquals(activity.getString(R.string.paragraph_read_mode_summary), entry.summary.toString())
         }
         pressBack()
         await("close regular settings") { it.bottomDialog == 0 }

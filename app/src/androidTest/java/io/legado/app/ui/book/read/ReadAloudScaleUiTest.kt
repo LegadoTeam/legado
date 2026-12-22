@@ -9,6 +9,8 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
@@ -162,11 +164,20 @@ class ReadAloudScaleUiTest {
                 val expectedBounds = Rect().also { transformedBounds.roundOut(it) }
                 assertEquals("The complete transformed control must remain visible", expectedBounds, bounds)
                 listOf(R.id.ll_back_to_speech, R.id.ll_read_from_here).forEachIndexed { index, id ->
-                    activity.findViewById<View>(id).setOnClickListener { clicks[index]++ }
+                    val action = activity.findViewById<View>(id)
+                    val label = if (index == 0) R.string.back_to_speaking_position else R.string.read_aloud_from_here
+                    assertEquals("The action retains its full accessible label even without the icon",
+                        activity.getString(label), action.contentDescription.toString())
+                    action.setOnClickListener { clicks[index]++ }
                 }
                 for (id in listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here)) {
                     val text = activity.findViewById<TextView>(id)
                     val layout = checkNotNull(text.layout)
+                    val label = if (id == R.id.tv_back_to_speech) R.string.read_aloud_back_short
+                        else R.string.read_aloud_here_short
+                    assertEquals(activity.getString(label), text.text.toString())
+                    assertEquals("Each label must use a single line", 1, layout.lineCount)
+                    assertEquals("The entire label must fit", text.text.length, layout.getLineEnd(0))
                     assertTrue("Text must fit vertically", layout.height <= text.height - text.compoundPaddingTop - text.compoundPaddingBottom)
                     for (line in 0 until layout.lineCount) {
                         assertEquals("Action text must remain complete", 0, layout.getEllipsisCount(line))
@@ -203,6 +214,65 @@ class ReadAloudScaleUiTest {
             }
         }
         File(context.getExternalFilesDir("ui-regression"), "aloud-scale-bounds.txt").writeText(evidence.toString())
+    }
+
+    @Test fun transparentBackgroundKeepsActionsLegibleWhenTogglingPositionControls() {
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 0)
+            .putBoolean(PreferKey.readAloudControlsPause, false).commit()
+        scenario!!.onActivity { activity ->
+            playbackFlag("isRun", true)
+            playbackFlag("pause", true)
+            BaseReadAloudService.detachReadAloudFollow()
+            activity.showReadAloudControls()
+        }
+        await("position controls visible") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
+        prefs.edit().putBoolean(PreferKey.readAloudControlsPosition, false).commit()
+        await("position controls hidden") { !it.findViewById<View>(R.id.read_aloud_float_bar_container).isVisible }
+        // The preference listener must restore the bar without reopening the reader or resuming.
+        prefs.edit().putBoolean(PreferKey.readAloudControlsPosition, true).commit()
+        await("position controls restored") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
+        screenshot("aloud-transparent-restored")
+        scenario!!.onActivity { activity ->
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            assertTrue(BaseReadAloudService.pause)
+            assertFalse(BaseReadAloudService.followReadAloudPosition)
+            assertFalse(activity.findViewById<View>(R.id.iv_pause_aloud).isShown)
+            assertEquals(1f, bar.alpha, 0f)
+            assertEquals(0f, bar.elevation, 0f)
+            assertEquals(0, Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
+            for (id in listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here)) {
+                val icon = activity.findViewById<ImageView>(id)
+                val backing = icon.background as GradientDrawable
+                assertTrue(icon.isShown)
+                assertTrue(Color.alpha(backing.color!!.defaultColor) >= 210)
+            }
+            for (id in listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here)) {
+                val label = activity.findViewById<TextView>(id)
+                assertTrue(label.isShown)
+                assertEquals(255, Color.alpha(label.currentTextColor))
+                val text = label.text as Spanned
+                val backing = text.getSpans(0, text.length, BackgroundColorSpan::class.java).single()
+                assertEquals(0, text.getSpanStart(backing))
+                assertEquals(text.length, text.getSpanEnd(backing))
+                assertTrue(Color.alpha(backing.backgroundColor) >= 210)
+                assertEquals(Color.green(label.shadowColor), Color.green(backing.backgroundColor))
+                assertTrue(label.shadowRadius > 0f)
+                assertEquals(255, Color.alpha(label.shadowColor))
+                assertTrue(kotlin.math.abs(Color.green(label.shadowColor) -
+                    Color.green(label.currentTextColor)) > 128)
+            }
+        }
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 100).commit()
+        await("opaque background no longer needs a contrasting shadow") { activity ->
+            listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here).all {
+                activity.findViewById<ImageView>(it).background == null
+            } && listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
+                val label = activity.findViewById<TextView>(it)
+                val spans = label.text as? Spanned
+                label.shadowRadius == 0f &&
+                    spans?.getSpans(0, spans.length, BackgroundColorSpan::class.java).isNullOrEmpty()
+            }
+        }
     }
 
     @Test fun legacySizeAndSelectedWidthSurviveSettingsAndReaderRecreation() {
@@ -413,8 +483,11 @@ class ReadAloudScaleUiTest {
         try {
             pause.draw(Canvas(bitmap))
             val pixels = Rect(pause.width, pause.height, 0, 0)
+            var maxAlpha = 0
             for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
-                if (Color.alpha(bitmap.getPixel(x, y)) > 16) {
+                val alpha = Color.alpha(bitmap.getPixel(x, y))
+                maxAlpha = maxOf(maxAlpha, alpha)
+                if (alpha > 16) {
                     pixels.left = minOf(pixels.left, x)
                     pixels.top = minOf(pixels.top, y)
                     pixels.right = maxOf(pixels.right, x + 1)
@@ -426,6 +499,8 @@ class ReadAloudScaleUiTest {
                 .use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             File(context.getExternalFilesDir("ui-regression"), "aloud-scale-bounds.txt").writeText(evidence.toString())
             assertTrue("The icon must remain visibly rendered", pixels.width() >= 2 && pixels.height() >= 2)
+            // Tiny icons may consist entirely of antialiased edges.
+            if (pixels.width() >= 8) assertEquals("The playback icon must stay opaque", 255, maxAlpha)
             assertTrue("Actual icon pixels must stay inside the padded circle", content.contains(pixels))
         } finally { bitmap.recycle() }
     }

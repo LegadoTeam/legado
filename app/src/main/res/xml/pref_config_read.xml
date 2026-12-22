@@ -9,6 +9,10 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_display"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.NameListPreference
         android:defaultValue="0"
         android:entries="@array/screen_direction_title"
@@ -55,21 +59,16 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_layout"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.NameListPreference
         android:defaultValue="0"
         android:entries="@array/double_page_title"
         android:entryValues="@array/double_page_value"
         android:key="doubleHorizontalPage"
         android:title="@string/double_page_horizontal"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.NameListPreference
-        android:defaultValue="page"
-        android:entries="@array/progress_bar_behavior_title"
-        android:entryValues="@array/progress_bar_behavior_value"
-        android:key="progressBarBehavior"
-        android:title="@string/progress_bar_behavior"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
@@ -119,6 +118,10 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_page_turn"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="true"
         android:key="mouseWheelPage"
@@ -148,6 +151,7 @@
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="volumeKeyPageOnPlay"
+        android:dependency="volumeKeyPage"
         android:title="@string/volume_key_page_on_play"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
@@ -159,6 +163,30 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <io.legado.app.lib.prefs.Preference
+        android:key="customPageKey"
+        android:title="@string/custom_page_key"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="disableReturnKey"
+        android:title="@string/disable_return_key"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="noAnimScrollPage"
+        android:title="@string/no_anim_scroll_page"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_gestures"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="pullToToggleBookmark"
@@ -169,6 +197,7 @@
 
     <io.legado.app.lib.prefs.Preference
         android:key="pullBookmarkDistance"
+        android:dependency="pullToToggleBookmark"
         android:summary="@string/pull_bookmark_distance_summary"
         android:title="@string/pull_bookmark_distance_title"
         app:iconSpaceReserved="false"
@@ -188,10 +217,9 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="true"
-        android:key="autoChangeSource"
-        android:title="@string/auto_change_source"
+    <io.legado.app.lib.prefs.Preference
+        android:key="clickRegionalConfig"
+        android:title="@string/click_regional_config"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
@@ -205,6 +233,7 @@
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="longPressSelectParagraph"
+        android:dependency="selectText"
         android:summary="@string/long_press_select_paragraph_summary"
         android:title="@string/long_press_select_paragraph"
         app:iconSpaceReserved="false"
@@ -215,20 +244,6 @@
         android:key="twoFingerReplacePreview"
         android:summary="@string/two_finger_replace_preview_summary"
         android:title="@string/two_finger_replace_preview"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="true"
-        android:key="showBrightnessView"
-        android:title="@string/show_brightness_view"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="noAnimScrollPage"
-        android:title="@string/no_anim_scroll_page"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
@@ -250,31 +265,9 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="optimizeRender"
-        android:title="@string/enable_optimize_render"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.Preference
-        android:key="clickRegionalConfig"
-        android:title="@string/click_regional_config"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="disableReturnKey"
-        android:title="@string/disable_return_key"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
-
-    <io.legado.app.lib.prefs.Preference
-        android:key="customPageKey"
-        android:title="@string/custom_page_key"
-        app:iconSpaceReserved="false"
-        app:isBottomBackground="true" />
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_menus"
+        app:iconSpaceReserved="false" />
 
     <io.legado.app.lib.prefs.Preference
         android:key="customTextMenu"
@@ -298,15 +291,51 @@
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="showReadTitleChapterNameOnly"
+        android:dependency="showReadTitleAddition"
         android:title="@string/show_read_title_chapter_name_only" />
 
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="readBarStyleFollowPage"
         android:title="@string/read_bar_style_follow_page" />
+
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"
         android:key="showBookMemo"
         android:summary="@string/show_book_memo_summary"
         android:title="@string/show_book_memo" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="true"
+        android:key="showBrightnessView"
+        android:title="@string/show_brightness_view"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="page"
+        android:entries="@array/progress_bar_behavior_title"
+        android:entryValues="@array/progress_bar_behavior_value"
+        android:key="progressBarBehavior"
+        android:title="@string/progress_bar_behavior"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/other"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="true"
+        android:key="autoChangeSource"
+        android:title="@string/auto_change_source"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="optimizeRender"
+        android:title="@string/enable_optimize_render"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
 </androidx.preference.PreferenceScreen>
