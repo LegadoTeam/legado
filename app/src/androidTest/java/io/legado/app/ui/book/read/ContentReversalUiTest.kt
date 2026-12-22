@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -560,6 +562,48 @@ class ContentReversalUiTest {
         }.commit()
     }
 
+    @Test fun adjacentPagePreloadKeepsMenuTapButCurrentPageRefreshCancelsIt() {
+        awaitDraw()
+        lateinit var activity: ReadBookActivity
+        scenario!!.onActivity { activity = it }
+        runBlocking(Dispatchers.Main.immediate) {
+            val reader = activity.findViewById<ReadView>(R.id.read_view)
+            assertFalse(reader.isScroll)
+            val menu = activity.findViewById<ReadMenu>(R.id.read_menu)
+            assertFalse(menu.isVisible)
+            var downTime = 0L
+            fun touch(action: Int) {
+                val now = SystemClock.uptimeMillis()
+                if (action == MotionEvent.ACTION_DOWN) downTime = now
+                val event = MotionEvent.obtain(downTime, now, action, reader.width / 2f, reader.height / 2f, 0)
+                try {
+                    reader.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+
+            touch(MotionEvent.ACTION_DOWN)
+            assertTrue(reader.isTouching)
+            activity.upContent(0, false)
+            assertFalse(reader.isTouching)
+            touch(MotionEvent.ACTION_UP)
+            assertFalse(menu.isVisible)
+
+            val page = reader.curPage.textPage
+            touch(MotionEvent.ACTION_DOWN)
+            activity.upContent(1, false)
+            assertTrue(reader.isTouching)
+            activity.upContentAwait(-1, false)
+            assertTrue(reader.isTouching)
+            assertTrue(page === reader.curPage.textPage)
+            touch(MotionEvent.ACTION_UP)
+        }
+        await("menu tap after adjacent page preload") { it.findViewById<ReadMenu>(R.id.read_menu).isVisible }
+        screenshot("reader-menu-after-adjacent-preload")
+        closeReaderMenu()
+    }
+
     @Test fun visibleReverseMenuPreservesImagesAndReviewAndRestoresExactRawCache() {
         assertRenderedImages()
         screenshot("content-reversal-original")
@@ -599,6 +643,11 @@ class ContentReversalUiTest {
         navigateTo(1)
         scenario!!.recreate()
         awaitReader(1)
+        // The retained page can pass awaitReader before the new activity binds its menu.
+        await("recreated reader menu bound to chapter 2") {
+            val title = it.findViewById<TextView>(R.id.tv_chapter_name)
+            title.isVisible && title.text.toString() == ReadBook.curTextChapter?.title
+        }
         openOverflow()
         assertReverseCheck(true)
         screenshot("content-reversal-second-chapter-returned")

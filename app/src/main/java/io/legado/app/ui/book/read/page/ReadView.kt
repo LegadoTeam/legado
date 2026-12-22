@@ -613,8 +613,14 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * 跨章翻页后相邻章节异步加载完成会刷新内容，此时可能正在拖动翻页，
      * 保留拖动让抬起手指的事件照常交给翻页动画，否则页面会停在半页
      */
-    fun cancelTouchGesturesOnContentUpdate() {
+    fun cancelTouchGesturesOnContentUpdate(relativePosition: Int) {
         if (isPageDragging) return
+        // 分页预加载只绑定屏幕外的页面，不能吞掉当前页已按下、尚未抬起的单击。
+        if ((relativePosition == -1 || relativePosition == 1) && !isScroll && !isAutoPage &&
+            pressDown && !isMove && !longPressed && !pressOnTextSelected && !isTextSelected &&
+            !pdfZoom.isInteracting && pullBookmarkState == PullBookmarkGestureState.NONE &&
+            replacePreviewGestureState == ReplacePreviewGestureState.IDLE
+        ) return
         cancelTouchGestures()
     }
 

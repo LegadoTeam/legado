@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_settings_display">螢幕與系統列</string>
+    <string name="reader_settings_layout">頁面配置與文字排版</string>
+    <string name="reader_settings_page_turn">翻頁與按鍵</string>
+    <string name="reader_settings_gestures">手勢與文字選取</string>
+    <string name="reader_settings_menus">選單與工具列</string>
+</resources>

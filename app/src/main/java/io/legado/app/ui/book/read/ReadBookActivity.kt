@@ -322,7 +322,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         ReadAloudControls(binding.readAloudFloatBarContainer) { updateReadAloudFloatBar() }
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
-    /** 最近一次朗读进度的章内字符位置; 供"回到朗读位置"在同章内即时跳转 */
+    /** 仅在服务尚无有效位置时，回退到同一朗读章节的进度。 */
     private var lastReadAloudChapterStart = -1
     private var lastReadAloudChapterIndex = -1
     private val handler by lazy { buildMainHandler() }
@@ -1920,7 +1920,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         lifecycleScope.launch {
             val shouldResetPageOffset = resetPageOffset &&
                 (readPositionVersion == null || isReadPositionVersionCurrent(readPositionVersion))
-            binding.readView.cancelTouchGesturesOnContentUpdate()
+            binding.readView.cancelTouchGesturesOnContentUpdate(if (paragraphModeActive) 0 else relativePosition)
             if (paragraphModeActive) renderParagraphContent()
             else binding.readView.upContent(relativePosition, shouldResetPageOffset)
             updateCrossPageAloudHighlight()
@@ -1952,7 +1952,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     ) = withContext(Main.immediate) {
         val shouldResetPageOffset = resetPageOffset &&
             (readPositionVersion == null || isReadPositionVersionCurrent(readPositionVersion))
-        binding.readView.cancelTouchGesturesOnContentUpdate()
+        binding.readView.cancelTouchGesturesOnContentUpdate(if (paragraphModeActive) 0 else relativePosition)
         if (paragraphModeActive) renderParagraphContent()
         else binding.readView.upContent(relativePosition, shouldResetPageOffset)
         updateCrossPageAloudHighlight()
@@ -2123,11 +2123,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
         val speakingChapterIndex = ReadAloud.readAloudChapterIndex
-        // 优先用观察到的进度; 回退到服务里存活的朗读位置(Activity 重建后进度事件可能尚未到达)
-        val chapterStart = lastReadAloudChapterStart.takeIf {
-            lastReadAloudChapterIndex == speakingChapterIndex && it >= 0
-        }
-            ?: ReadAloud.readAloudChapterStart
+        // 暂停时跟随手动翻页会更新服务游标，但不会发送新的 TTS_PROGRESS。
+        val chapterStart = ReadAloud.readAloudChapterStart.takeIf { it >= 0 }
+            ?: lastReadAloudChapterStart.takeIf {
+                speakingChapterIndex >= 0 && lastReadAloudChapterIndex == speakingChapterIndex && it >= 0
+            } ?: -1
         when {
             speakingChapterIndex >= 0 && speakingChapterIndex != ReadBook.durChapterIndex -> {
                 // 跨章：打开朗读所在章节并精确定位到朗读字符位置。
