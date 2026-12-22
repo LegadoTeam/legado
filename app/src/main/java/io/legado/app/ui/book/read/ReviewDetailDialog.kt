@@ -1,8 +1,10 @@
 package io.legado.app.ui.book.read
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ShapeDrawable
 import android.os.Bundle
 import android.text.SpannableStringBuilder
@@ -16,8 +18,11 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.annotation.ColorInt
+import androidx.core.view.children
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePaddingRelative
+import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -38,6 +43,7 @@ import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.glide.ImageLoader
@@ -48,11 +54,11 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.getMediaItem
 import io.legado.app.model.analyzeRule.ReviewRuleParser
 import io.legado.app.model.analyzeRule.ReviewRuleParser.DetailItem as ReviewDetailItem
 import io.legado.app.model.jsSource.JsSourceReview
+import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isDataUrl
-import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.visible
@@ -93,6 +99,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
 
     private val binding by viewBinding(DialogRecyclerViewBinding::bind)
     private val adapter by lazy { ReviewAdapter(requireContext()) }
+    private lateinit var palette: ReviewDialogPalette
     private var paragraphNum: Int = 0
     private var totalCount: Int = 0
     private var chapterIndex: Int = 0
@@ -185,8 +192,10 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             setBackgroundDrawableResource(R.color.transparent)
             decorView.setPadding(0, 0, 0, 0)
             val attr = attributes
-            attr.dimAmount = 0.16f
+            attr.dimAmount = palette.dimAmount
             attr.gravity = Gravity.BOTTOM
+            // 保留阅读窗口的实际亮度，包括跟随系统时的 BRIGHTNESS_OVERRIDE_NONE。
+            attr.screenBrightness = requireActivity().window.attributes.screenBrightness
             attributes = attr
         }
         applyDialogHeightRatio(lastHeightRatio)
@@ -210,9 +219,22 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
         bookUrl = arguments?.getString(ARG_BOOK_URL).orEmpty()
         sourceKey = arguments?.getString(ARG_SOURCE_KEY).orEmpty()
         ruleHash = arguments?.getInt(ARG_RULE_HASH) ?: 0
-        binding.root.setBackgroundResource(R.drawable.bg_dialog_round_top)
+        palette = ReviewDialogPalette.current(requireContext())
+        if (AppConfig.isEInkMode) {
+            // 保留 BaseDialogFragment 在 onStart 设置的墨水屏上边框。
+            binding.toolBar.setBackgroundColor(Color.TRANSPARENT)
+        } else {
+            binding.root.setBackgroundResource(R.drawable.bg_dialog_round_top)
+            binding.root.setShapeColor(palette.background)
+                ?.setStroke(1.dpToPx(), ColorUtils.withAlpha(palette.contentText, 0.14f))
+            binding.toolBar.setBackgroundResource(R.drawable.bg_review_toolbar)
+            binding.toolBar.setShapeColor(palette.toolbarBackground)
+        }
         binding.dragHandle.visible()
-        binding.toolBar.setBackgroundResource(R.drawable.bg_review_toolbar)
+        binding.dragHandle.children.forEach { it.setShapeColor(palette.toolbarText) }
+        binding.tvMsg.setTextColor(palette.secondaryText)
+        binding.ivEmpty.imageTintList = ColorStateList.valueOf(palette.secondaryText)
+        binding.rotateLoading.loadingColor = palette.accent
         binding.toolBar.updateLayoutParams<ViewGroup.LayoutParams> {
             height = 42.dpToPx()
         }
@@ -229,7 +251,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             val countView = TextView(requireContext()).apply {
                 tag = "review_count_tag"
                 text = getString(R.string.review_total_count, totalCount)
-                setTextColor(getCompatColor(R.color.secondaryText))
+                setTextColor(palette.toolbarText)
                 textSize = 14f
                 includeFontPadding = false
                 gravity = Gravity.CENTER_VERTICAL
@@ -246,7 +268,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
         }
         binding.toolBar.setNavigationIcon(R.drawable.ic_baseline_close)
         binding.toolBar.setNavigationContentDescription(R.string.close)
-        binding.toolBar.navigationIcon?.setTint(getCompatColor(R.color.secondaryText))
+        binding.toolBar.navigationIcon?.mutate()?.setTint(palette.toolbarText)
         binding.toolBar.setNavigationOnClickListener { dismiss() }
         setupHeightDrag()
         val layoutManager = LinearLayoutManager(requireContext())
@@ -270,6 +292,13 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             }
         })
         loadDetailPage(paragraphNum, 1, append = false)
+    }
+
+    // 保留各自的圆角，直接替换填充色以免叠加 XML 中原有的透明度。
+    private fun View.setShapeColor(@ColorInt color: Int): GradientDrawable? {
+        val shape = background?.mutate() as? GradientDrawable
+        if (shape != null) shape.setColor(color) else setBackgroundColor(color)
+        return shape
     }
 
     private fun setupHeightDrag() {
@@ -922,7 +951,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                     context.getString(R.string.review_more_replies, item.moreCount)
                 }
                 binding.tvContent.textSize = 14f
-                binding.tvContent.setTextColor(context.getCompatColor(R.color.accent))
+                binding.tvContent.setTextColor(palette.accent)
                 binding.tvContent.setPadding(0, 0, 0, 0)
                 tvContentLp.topMargin = 0
                 binding.tvContent.layoutParams = tvContentLp
@@ -958,14 +987,11 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                     .into(binding.ivAvatar)
             }
 
-            val primaryColor = context.getCompatColor(R.color.primaryText)
-            val secondaryColor = context.getCompatColor(R.color.secondaryText)
-            val contentColor = context.getCompatColor(R.color.reviewContentText)
             binding.llBadges.visibility = if (item.badges.isEmpty()) View.GONE else View.VISIBLE
             bindBadges(binding.llBadges, item.badges)
             binding.tvName.text = item.name.orEmpty()
             binding.tvName.visibility = if (item.name.isNullOrBlank()) View.GONE else View.VISIBLE
-            binding.tvName.setTextColor(primaryColor)
+            binding.tvName.setTextColor(palette.contentText)
             if (item.isReply) {
                 val content = item.content.orEmpty().trim()
                 val replyToName = item.replyToName.orEmpty().trim()
@@ -975,7 +1001,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                         val prefix = "回复 $replyToName："
                         append(prefix)
                         setSpan(
-                            ForegroundColorSpan(secondaryColor),
+                            ForegroundColorSpan(palette.secondaryText),
                             0,
                             prefix.length,
                             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -989,7 +1015,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             val hasText = binding.tvContent.text?.isNotBlank() == true
             binding.tvContent.visibility = if (hasText) View.VISIBLE else View.GONE
             binding.tvContent.textSize = if (item.isReply) 14f else 16f
-            binding.tvContent.setTextColor(contentColor)
+            binding.tvContent.setTextColor(palette.contentText)
             binding.tvContent.setPadding(0, 0, 0, 0)
             tvContentLp.topMargin = if (item.isReply) 0 else 4.dpToPx()
             binding.tvContent.layoutParams = tvContentLp
@@ -1000,13 +1026,16 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
 
             binding.tvTime.text = item.time.orEmpty()
             binding.tvTime.visibility = if (item.time.isNullOrBlank()) View.GONE else View.VISIBLE
+            binding.tvTime.setTextColor(palette.secondaryText)
             val likeCount = item.likeCount
             val showLikeArea = !item.isReply || (likeCount != null && likeCount > 0)
             if (showLikeArea) {
                 binding.ivLike.visible()
+                binding.ivLike.imageTintList = ColorStateList.valueOf(palette.secondaryText)
                 binding.llLikeArea.visible()
                 if (likeCount != null && likeCount > 0) {
                     binding.tvLikeCount.text = likeCount.toString()
+                    binding.tvLikeCount.setTextColor(palette.secondaryText)
                     binding.tvLikeCount.visible()
                 } else {
                     binding.tvLikeCount.gone()
@@ -1107,12 +1136,18 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                 R.drawable.ic_play_24dp
             }
             binding.tvAudio.visible()
+            binding.tvAudio.setShapeColor(palette.badgeBackground)
+            binding.tvAudio.setTextColor(palette.badgeText)
             binding.tvAudio.text = context.getString(audioTextRes)
             binding.tvAudio.setCompoundDrawablesRelativeWithIntrinsicBounds(
                 audioIconRes,
                 0,
                 0,
                 0
+            )
+            TextViewCompat.setCompoundDrawableTintList(
+                binding.tvAudio,
+                ColorStateList.valueOf(palette.badgeText)
             )
         }
 
@@ -1145,10 +1180,11 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         ).apply { setMargins(0, 0, 6.dpToPx(), 0) }
                         setPadding(6.dpToPx(), 2.dpToPx(), 6.dpToPx(), 2.dpToPx())
-                        setTextColor(context.getCompatColor(R.color.secondaryText))
+                        setTextColor(palette.badgeText)
                         textSize = 11f
                         text = badge
                         setBackgroundResource(R.drawable.bg_review_badge_chip)
+                        setShapeColor(palette.badgeBackground)
                     }
                     container.addView(tv)
                 }
