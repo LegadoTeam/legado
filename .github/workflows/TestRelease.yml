@@ -316,6 +316,7 @@ jobs:
           done
 
       - name: Upload To Lanzou
+        timeout-minutes: 65
         run: |
           python3 "$GITHUB_WORKSPACE/.github/scripts/lzy_web.py" \
             "$GITHUB_WORKSPACE/apk" "$LANZOU_FOLDER_ID"
