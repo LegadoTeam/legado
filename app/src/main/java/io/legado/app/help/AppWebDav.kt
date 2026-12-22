@@ -1,7 +1,6 @@
 package io.legado.app.help
 
 import android.net.Uri
-import com.google.gson.JsonObject
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -21,7 +20,6 @@ import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.utils.AlphanumComparator
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
-import io.legado.app.utils.GSONStrict
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.UrlUtil
 import io.legado.app.utils.fromJsonObject
@@ -357,15 +355,7 @@ object AppWebDav {
             null
         }
         if (!valid()) return null
-        val cloud = remote?.let {
-            val json = requireNotNull(GSONStrict.fromJson(String(it.bytes), JsonObject::class.java))
-            require(json.get("durChapterIndex")?.isJsonPrimitive == true &&
-                json.get("durChapterPos")?.isJsonPrimitive == true) { "无效的云端进度" }
-            GSONStrict.fromJson(json, BookProgress::class.java).also { progress ->
-                require(progress.name == local.name && progress.author == local.author &&
-                    progress.durChapterIndex >= 0 && progress.durChapterPos >= 0) { "云端进度与当前书籍不符" }
-            }
-        }
+        val cloud = remote?.let { parseEnhancedProgress(it.bytes, local.name, local.author) }
         val decision = progressDecision(local, cloud, pendingTime, System.currentTimeMillis(), remote?.modifiedAt)
         if (decision == ProgressResult.Uploaded) {
             val condition = if (remote == null) "If-None-Match" to "*" else remote.condition
@@ -400,13 +390,13 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) return
         val enhanced = AppConfig.syncBookProgressPlus
         val progressUrl = bookProgressUrl
-        fun current() = !enhanced || this.authorization === authorization &&
+        fun current() = this.authorization === authorization &&
             progressUrl == authorizedProgressUrl && progressUrl == bookProgressUrl &&
-            AppConfig.syncBookProgress && AppConfig.syncBookProgressPlus &&
+            AppConfig.syncBookProgress && AppConfig.syncBookProgressPlus == enhanced &&
             authorization.username == appCtx.getPrefString(PreferKey.webDavAccount) &&
             authorization.password == appCtx.getPrefString(PreferKey.webDavPassword)
         if (!current()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, authorization).listFiles()
+        val bookProgressFiles = WebDav(progressUrl, authorization).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach {
             map[it.displayName] = it
@@ -414,29 +404,43 @@ object AppWebDav {
         appDb.bookDao.all.forEach { book ->
             if (!current()) return
             val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName] ?: return@forEach
+            // WebDav.listFiles decodes display names. Only the request URL is escaped.
+            val webDavFile = if (enhanced) {
+                map["${book.name}_${book.author}".normalizeFileName() + ".json"]
+            } else map[progressFileName]
+            if (webDavFile == null) return@forEach
             if (webDavFile.lastModify <= book.syncTime) {
                 //本地同步时间大于上传时间不用同步
                 return@forEach
             }
-            getBookProgress(book)?.let { bookProgress ->
-                if (bookProgress.durChapterIndex > book.durChapterIndex
-                    || (bookProgress.durChapterIndex == book.durChapterIndex
-                            && bookProgress.durChapterPos > book.durChapterPos)
-                ) {
-                    if (!current()) return
-                    if (enhanced && (EnhancedProgressSync.hasPendingChange(book) ||
-                            bookProgress.name != book.name || bookProgress.author != book.author ||
-                            appDb.bookDao.getBook(book.bookUrl)?.durChapterTime != book.durChapterTime)) {
-                        return@forEach
-                    }
-                    book.durChapterIndex = bookProgress.durChapterIndex
-                    book.durChapterPos = bookProgress.durChapterPos
-                    book.durChapterTitle = bookProgress.durChapterTitle
-                    book.durChapterTime = bookProgress.durChapterTime
-                    book.syncTime = System.currentTimeMillis()
-                    book.update()
-                }
+            val progress = if (enhanced) {
+                if (EnhancedProgressSync.hasPendingChange(book)) return@forEach
+                runCatchingCancellable {
+                    val bytes = WebDav(progressUrl + progressFileName, authorization).download()
+                    parseEnhancedProgress(bytes, book.name, book.author)
+                }.onFailure {
+                    AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+                }.getOrNull() ?: return@forEach
+            } else getBookProgress(book) ?: return@forEach
+            // A later chapter alone cannot establish freshness after a backward turn.
+            val now = System.currentTimeMillis()
+            if (enhanced && (progress.durChapterTime <= book.durChapterTime ||
+                    progress.durChapterTime > now)) return@forEach
+            if (progress.durChapterIndex < book.durChapterIndex ||
+                (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos <= book.durChapterPos)
+            ) return@forEach
+            // The reader can change position or switch sync modes while the GET is in flight.
+            appDb.runInTransaction {
+                val latest = appDb.bookDao.getBook(book.bookUrl) ?: return@runInTransaction
+                if (!current() || latest.syncTime != book.syncTime ||
+                    BookProgress(latest) != BookProgress(book) || EnhancedProgressSync.hasPendingChange(latest)
+                ) return@runInTransaction
+                latest.durChapterIndex = progress.durChapterIndex
+                latest.durChapterPos = progress.durChapterPos
+                latest.durChapterTitle = progress.durChapterTitle
+                latest.durChapterTime = progress.durChapterTime
+                latest.syncTime = now
+                latest.update()
             }
         }
     }

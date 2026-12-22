@@ -2,10 +2,29 @@ package io.legado.app.help
 
 import io.legado.app.data.entities.BookProgress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnhancedProgressSyncTest {
     private val local = BookProgress("book", "author", 7, 20, 300, null)
+
+    @Test
+    fun cloudCoordinatesMustBeNonNegativeIntegersAndMustNotBeLayoutSentinels() {
+        fun parse(index: String = "7", position: String = "20", time: String = "") =
+            parseEnhancedProgress(
+                """{"name":"book","author":"author","durChapterIndex":$index,"durChapterPos":$position$time}"""
+                    .encodeToByteArray(), "book", "author"
+            )
+        assertEquals(local.copy(durChapterTime = 0), parse())
+        assertEquals(local, parse(time = ""","durChapterTime":300"""))
+        for (bad in listOf("true", "null", "\"7\"", "0.5", "1e3", "-1", "2147483647", "4294967296")) {
+            assertTrue(bad, runCatching { parse(index = bad) }.isFailure)
+            assertTrue(bad, runCatching { parse(position = bad) }.isFailure)
+        }
+        for (bad in listOf("true", "\"100\"", "1.5", "-1", "9223372036854775808")) {
+            assertTrue(bad, runCatching { parse(time = ""","durChapterTime":$bad""") }.isFailure)
+        }
+    }
 
     @Test
     fun backtrackingByChapterOrPositionCanReplaceAnOlderCloudPosition() {

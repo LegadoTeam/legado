@@ -110,7 +110,9 @@ object ReadManga : CoroutineScope by MainScope() {
             chapterSize
         }
 
-        if (durChapterIndex != book.durChapterIndex) {
+        if (durChapterIndex != book.durChapterIndex ||
+            (chapterChanged && durChapterPos != book.durChapterPos)
+        ) {
             durChapterIndex = book.durChapterIndex
             durChapterPos = book.durChapterPos
             clearMangaChapter()
@@ -527,7 +529,7 @@ object ReadManga : CoroutineScope by MainScope() {
         }
     }
 
-    private val enhancedSync = EnhancedProgressSync()
+    private val enhancedSync = EnhancedProgressSync.shared
 
     fun markProgressChanged() = enhancedSync.moved(book, durChapterIndex, durChapterPos)
 

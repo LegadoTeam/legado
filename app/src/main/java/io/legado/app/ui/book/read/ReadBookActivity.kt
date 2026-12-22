@@ -453,7 +453,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         val book = ReadBook.book ?: return
         val anchor = Book.ParagraphAnchor(chapter.chapter.url, item.id, item.chapterPosition)
         val changed = ReadBook.durChapterPos != item.chapterPosition || book.config.paragraphAnchor != anchor
-        ReadBook.durChapterPos = item.chapterPosition
+        ReadBook.setParagraphPosition(item.chapterPosition)
         if (scrolledBook === book && changed) {
             ReadBook.markProgressChanged(lastScrollTime)
             scrolledBook = null
@@ -756,12 +756,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readView.cancelTouchGestures()
         autoPageStop()
         backupJob?.cancel()
-        val beforeScroll = ReadBook.durChapterPos
         binding.readView.updateScrollReadPosition()
-        if (!paragraphModeActive && scrolledBook != null && scrolledBook === ReadBook.book &&
-            beforeScroll != ReadBook.durChapterPos) {
-            ReadBook.markProgressChanged(lastScrollTime)
-        }
         scrolledBook = null
         ReadBook.saveRead()
         ReadBook.cancelPreDownloadTask()
@@ -1892,8 +1887,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onReadScroll(offset: Int) {
-        scrolledBook = ReadBook.book
-        lastScrollTime = System.currentTimeMillis()
+        binding.readView.onReaderScroll()
         if (BaseReadAloudService.isRun && !isAutoPage) {
             ReadAloud.detachReadAloudFollow()
             aloudControls.onMovement(-offset * 100f / ChapterProvider.visibleHeight.coerceAtLeast(1))

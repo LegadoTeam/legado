@@ -70,6 +70,7 @@ class BackupOptionsTest {
     @Volatile private var failUpload = false
     @Volatile private var failAuthorization = false
     @Volatile private var progressResponse: (() -> NanoHTTPD.Response)? = null
+    @Volatile private var listedFile = "Backup%20options_Test.json"
     @Volatile private var putCondition: String? = null
     @Volatile private var conflict = false
     private var scenario: ActivityScenario<ConfigActivity>? = null
@@ -81,6 +82,16 @@ class BackupOptionsTest {
             if (failAuthorization) return newFixedLengthResponse(Response.Status.UNAUTHORIZED, "text/plain", "invalid credentials")
             if (session.method == Method.GET && session.uri.contains("/bookProgress/")) {
                 progressResponse?.let { return it() }
+            }
+            if (session.method == Method.PROPFIND && session.uri.endsWith("/bookProgress/") &&
+                progressResponse != null
+            ) {
+                session.parseBody(HashMap())
+                return newFixedLengthResponse(Response.Status.OK, "application/xml",
+                    """<d:multistatus xmlns:d="DAV:"><d:response>
+                    <d:href>/bookProgress/$listedFile</d:href>
+                    <d:propstat><d:prop><d:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</d:getlastmodified>
+                    </d:prop></d:propstat></d:response></d:multistatus>""")
             }
             val files = HashMap<String, String>()
             session.parseBody(files)
@@ -175,11 +186,14 @@ class BackupOptionsTest {
         assertFalse(sync.resolveChapterEnd(book, 6, 30))
         assertTrue(sync.resolveChapterEnd(book, 7, 40))
         assertFalse(sync.resolveChapterEnd(book, 7, 50))
+        assertFalse(sync.resolvePosition(book, 7, 41, 30))
+        assertTrue(sync.resolvePosition(book, 7, 40, 30))
         val sent = CountDownLatch(1)
-        sync.sync(book, 7, 40, null, { sent.countDown() }, null) { true }
+        sync.sync(book, 7, 30, null, { sent.countDown() }, null) { true }
         assertTrue(sent.await(10, TimeUnit.SECONDS))
         val saved = GSON.fromJson(String(checkNotNull(upload)), BookProgress::class.java)
-        assertEquals(40, saved.durChapterPos)
+        assertEquals(30, saved.durChapterPos)
+        assertFalse(sync.resolvePosition(book, 7, 30, 20))
         assertEquals(time, saved.durChapterTime)
         assertEquals(1, requests.count { it.startsWith("GET ") })
         assertEquals(1, requests.count { it.startsWith("PUT ") })
@@ -213,6 +227,86 @@ class BackupOptionsTest {
         preferences.edit().remove(PreferKey.webDavPassword).commit()
         assertNull(AppWebDav.syncEnhancedProgress(local, null) { true })
         assertEquals(1, requests.count { it.startsWith("PUT ") })
+    }
+
+    @Test fun enhancedSyncDoesNotReplaceBacktrackingWithALateStartupDownload() = runBlocking(Dispatchers.IO) {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+        val sync = EnhancedProgressSync.shared
+        val local = book.copy(durChapterTime = 300, syncTime = 0)
+        appDb.bookDao.update(local)
+        val cloud = BookProgress(book).copy(durChapterIndex = 14, durChapterTime = 400)
+        fun latest() = checkNotNull(appDb.bookDao.getBook(book.bookUrl))
+        progressResponse = { NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud)) }
+        sync.moved(book, 7, 0)
+        AppWebDav.downloadAllBookProgress()
+        assertFalse(requests.any { it.startsWith("GET ") })
+        sync.accepted(book)
+        progressResponse = {
+            // A new position may be saved within the same millisecond.
+            appDb.bookDao.update(local.copy(durChapterIndex = 6))
+            NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud))
+        }
+        AppWebDav.downloadAllBookProgress()
+        assertEquals(6, latest().durChapterIndex)
+        progressResponse = { NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud.copy(durChapterTime = 200))) }
+        AppWebDav.downloadAllBookProgress()
+        assertEquals(6, latest().durChapterIndex)
+        progressResponse = { NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud)) }
+        AppWebDav.downloadAllBookProgress()
+        assertEquals(cloud, BookProgress(latest()))
+        assertEquals(3, requests.count { it.startsWith("GET ") })
+    }
+
+    @Test fun enhancedSyncRejectsInvalidCoordinatesBeforeAnyWrite() = runBlocking(Dispatchers.IO) {
+        val time = System.currentTimeMillis()
+        val local = BookProgress(book).copy(durChapterTime = time)
+        progressResponse = {
+            NanoHTTPD.newFixedLengthResponse(
+                """{"name":"Backup options","author":"Test","durChapterIndex":1.5,"durChapterPos":0,"durChapterTime":1}"""
+            )
+        }
+        assertTrue(runCatching { AppWebDav.syncEnhancedProgress(local, time) { true } }.isFailure)
+        assertFalse(requests.any { it.startsWith("PUT ") })
+    }
+
+    @Test fun startupDownloadDiscardsOrdinarySyncResponseAfterModeChange() = runBlocking(Dispatchers.IO) {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, false).commit()
+        val local = book.copy(name = "Ordinary", syncTime = 0)
+        appDb.bookDao.update(local)
+        listedFile = "Ordinary_Test.json"
+        val newer = BookProgress(local).copy(durChapterIndex = 14)
+        progressResponse = {
+            preferences.edit().putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+            NanoHTTPD.newFixedLengthResponse(GSON.toJson(newer))
+        }
+        AppWebDav.downloadAllBookProgress()
+        assertEquals(1, requests.count { it.startsWith("GET ") })
+        assertEquals(BookProgress(local), BookProgress(checkNotNull(appDb.bookDao.getBook(local.bookUrl))))
+    }
+
+    @Test fun enhancedSyncRejectsObsoleteLayoutCallbacks() {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+        val sync = EnhancedProgressSync()
+        val deferred = checkNotNull(sync.deferredMove(book))
+        sync.accepted(book)
+        deferred(7, 4)
+        assertFalse(EnhancedProgressSync.hasPendingChange(book))
+        val previous = checkNotNull(sync.deferredMove(book))
+        sync.moved(book, 6, Int.MAX_VALUE)
+        previous(7, 4)
+        assertTrue(sync.resolveChapterEnd(book, 6, 8))
+        sync.accepted(book)
+        val switched = checkNotNull(sync.deferredMove(book))
+        preferences.edit().putString(PreferKey.webDavAccount, "changed").commit()
+        switched(7, 4)
+        assertFalse(EnhancedProgressSync.hasPendingChange(book))
+        preferences.edit().putString(PreferKey.webDavAccount, "test").commit()
+        assertFalse(EnhancedProgressSync.hasPendingChange(book))
+        checkNotNull(sync.deferredMove(book))(7, 4)
+        assertTrue(EnhancedProgressSync.hasPendingChange(book))
     }
 
     @Test fun enhancedSyncNeverRetriesAConflictingWriteWithoutTheValidator() = runBlocking(Dispatchers.IO) {
