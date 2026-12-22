@@ -10,6 +10,7 @@ data class ParagraphItem(
     val progressPosition: Int = chapterPosition,
     val isTitle: Boolean = false,
     val positionRanges: List<ParagraphPositionRange> = emptyList(),
+    val isTableRow: Boolean = false,
 ) {
     val isImage: Boolean get() = imageSrc != null
 
