@@ -100,6 +100,8 @@ data class TextPage(
     fun upLinesPosition() {
         if (!ReadBookConfig.textBottomJustify) return
         if (textLines.size <= 1) return
+        // Lines within a row share a baseline. Independent offsets would split its cells.
+        if (textLines.any { it.tableCell != null }) return
         if (leftLineSize == 0) {
             leftLineSize = lineSize
         }
@@ -340,7 +342,7 @@ data class TextPage(
         val overflow = 10.dpToPx().toFloat()
         for (i in lines.indices) {
             val line = lines[i]
-            val renderBottom = line.renderBottom()
+            val renderBottom = maxOf(line.renderBottom(), line.lineTop + (line.tableCell?.frameHeight ?: 0f))
             if (line.onlyTextColumn && !line.hasOverflowTextStyle && canvas.quickReject(
                     0f,
                     line.lineTop - overflow,

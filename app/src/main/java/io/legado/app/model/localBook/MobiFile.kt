@@ -16,6 +16,7 @@ import io.legado.app.utils.FileUtils
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.printOnDebug
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -222,7 +223,7 @@ class MobiFile(var book: Book) : AutoCloseable {
             it.attr("src", "recindex:$recindex")
         }
 
-        return format(soup.outerHtml())
+        return format(soup)
     }
 
     private fun getContentKF8(kf8Book: KF8Book, chapter: BookChapter): String? {
@@ -255,11 +256,16 @@ class MobiFile(var book: Book) : AutoCloseable {
         soup.select("title").remove()
         soup.select("[style*=display:none]").remove()
 
-        return format(soup.outerHtml())
+        return format(soup)
     }
 
-    private fun format(html: String): String {
-        return HtmlFormatter.formatKeepImg(html)
+    private fun format(soup: Document): String {
+        val tables = soup.select("table")
+        if (tables.isNotEmpty()) {
+            soup.select("style,script").remove()
+            LocalBookTable.preserve(tables)
+        }
+        return HtmlFormatter.formatKeepImg(soup.outerHtml())
             .replace(xmlDeclarationRegex, "")
             .replace(doctypeDeclarationRegex, "")
     }

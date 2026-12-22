@@ -217,6 +217,7 @@ class EpubFile(var book: Book) : AutoCloseable {
         if (book.getDelTag(tag)) {
             elements.select("rp, rt").remove()
         }
+        if (!legacyBoundary) LocalBookTable.preserve(elements.select("table"))
         val html = elements.outerHtml()
         return HtmlFormatter.formatKeepImg(html)
     }

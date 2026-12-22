@@ -226,6 +226,45 @@ class EpubHierarchyNavigationTest {
         }
     }
 
+    @Test
+    fun localTableKeepsTheGridAndReadingOrderThroughPagination() {
+        fixture("issue1460-grid.epub").use { fixture ->
+            val chapter = fixture.chapters.first()
+            val text = EpubFile.getContent(fixture.book, chapter).orEmpty()
+            assertTrue(text.contains("┃列1┃列2┃"))
+            assertTrue(text.contains("│A│B│"))
+            assertFalse(text.contains("border-collapse"))
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(fixture.book)).use { reader ->
+                await { ReadBook.book?.bookUrl == fixture.book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                val layout = checkNotNull(ReadBook.curTextChapter)
+                val lines = layout.pages.flatMap { it.lines }.filter { it.tableCell != null }
+                assertEquals(2, lines.count { it.tableCell!!.header })
+                val left = lines.first { it.text.contains("左侧") }
+                val right = lines.first { it.text.contains("右列") }
+                assertSame(left.textPage, right.textPage)
+                assertEquals(left.lineTop, right.lineTop, 0.01f)
+                assertEquals(left.tableCell!!.right, right.tableCell!!.left, 0.01f)
+                assertFalse(left.isInCell(right.startX))
+                assertTrue(right.isTouch(right.startX + 1f, right.lineBase, 0f))
+                assertTrue(left.tableCell!!.frameHeight > left.height)
+                assertTrue(layout.pages.size > 1)
+                for (line in lines) {
+                    assertEquals(line.text, line.textPage.text.substring(line.pagePosition, line.pagePosition + line.text.length))
+                }
+                val raw = layout.pages.joinToString("") { it.text }
+                assertTrue(raw.contains("││C│"))
+                assertTrue(raw.contains("│Row 54│Value 54│"))
+                assertTrue(raw.contains("下文"))
+                val speech = layout.getNeedReadAloud(0, false, 0)
+                assertEquals(raw.length, speech.length)
+                assertTrue(speech.contains(" A B "))
+                assertFalse(speech.contains('│') || speech.contains('┃'))
+                screenshot("epub-local-table-grid")
+            }
+        }
+    }
+
     private fun fixture(asset: String): Fixture {
         val file = File.createTempFile("epub-hierarchy-", ".epub", context.cacheDir)
         instrumentation.context.assets.open(asset).use { input ->

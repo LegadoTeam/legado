@@ -619,7 +619,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             val textPage = relativePage(relativePos)
             for (lineIndex in textPage.lines.indices) {
                 val textLine = textPage.getLine(lineIndex)
-                if (textLine.isTouchY(y, relativeOffset)) {
+                if (textLine.isTouchY(y, relativeOffset) && textLine.isInCell(x)) {
                     if (textPage.doublePage) {
                         val halfWidth = width / 2
                         if (textLine.isLeftLine && x > halfWidth) {

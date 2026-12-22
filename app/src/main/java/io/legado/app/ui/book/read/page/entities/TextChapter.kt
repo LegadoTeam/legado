@@ -247,7 +247,18 @@ data class TextChapter(
         val stringBuilder = StringBuilder()
         if (pages.isNotEmpty()) {
             for (index in pageIndex..min(pageEndIndex, pages.lastIndex)) {
-                stringBuilder.append(pages[index].text.replace(Regex("[袮꧁]"), " "))
+                val page = pages[index]
+                val offset = stringBuilder.length
+                stringBuilder.append(page.text.replace(Regex("[袮꧁]"), " "))
+                // Silence the grid delimiters without moving speech/highlight positions.
+                for (line in page.lines) {
+                    if (line.tableCell == null) continue
+                    for (i in line.text.indices) {
+                        if (line.text[i] == '│' || line.text[i] == '┃') {
+                            stringBuilder[offset + line.pagePosition + i] = ' '
+                        }
+                    }
+                }
                 if (pageSplit && !stringBuilder.endsWith("\n")) {
                     stringBuilder.append("\n")
                 }
