@@ -45,6 +45,7 @@ internal object ReviewRuleParser {
         val likeCount: Int?,
         val replyCount: Int?,
         val replies: List<DetailItem>,
+        val replyToId: String? = null,
     )
 
     internal fun parseSummary(
@@ -277,6 +278,7 @@ internal object ReviewRuleParser {
             likeCount = protocol?.likeCount,
             replyCount = if (isReply) null else protocol?.replyCount,
             replies = replies,
+            replyToId = if (isReply) protocol?.replyToId else null,
         )
     }
 
@@ -316,6 +318,7 @@ internal object ReviewRuleParser {
     internal data class ContentProtocol(
         val text: String?,
         val replyToName: String?,
+        val replyToId: String?,
         val imageUrl: String?,
         val audioUrl: String?,
         val time: String?,
@@ -329,19 +332,21 @@ internal object ReviewRuleParser {
         val content = GSON.fromJsonObject<Map<String, Any?>>(value).getOrNull() ?: return null
         val text = content.stringValue("text")
         val replyToName = content.stringValue("replyToName")
+        val replyToId = content.stringValue("replyToId")
         val image = content.stringValue("img")
         val audio = content.stringValue("audio")
         val time = content.stringValue("time")
         val likeCount = parseInt(content["likeCount"])
         val replyCount = parseInt(content["replyCount"])
-        if (text == null && replyToName == null && image == null && audio == null && time == null &&
-            likeCount == null && replyCount == null
+        if (text == null && replyToName == null && replyToId == null && image == null &&
+            audio == null && time == null && likeCount == null && replyCount == null
         ) {
             return null
         }
         return ContentProtocol(
             text = text,
             replyToName = replyToName,
+            replyToId = replyToId,
             imageUrl = image?.let { NetworkUtils.getAbsoluteURL(baseUrl, it) },
             audioUrl = audio?.let { NetworkUtils.getAbsoluteURL(baseUrl, it) },
             time = time,

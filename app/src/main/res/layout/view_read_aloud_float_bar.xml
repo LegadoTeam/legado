@@ -8,7 +8,6 @@
     android:layout_marginEnd="16dp"
     android:layout_marginBottom="24dp"
     android:background="@drawable/bg_read_aloud_float_bar"
-    android:elevation="6dp"
     android:orientation="horizontal"
     android:visibility="gone">
 
@@ -27,6 +26,7 @@
 
     <LinearLayout
         android:id="@+id/ll_back_to_speech"
+        android:contentDescription="@string/back_to_speaking_position"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
@@ -42,7 +42,7 @@
             android:id="@+id/iv_back_to_speech"
             android:layout_width="20dp"
             android:layout_height="20dp"
-            android:contentDescription="@string/back_to_speaking_position"
+            android:importantForAccessibility="no"
             android:src="@drawable/ic_read_aloud" />
 
         <TextView
@@ -52,8 +52,9 @@
             android:layout_marginStart="4dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:maxLines="2"
-            android:text="@string/back_to_speaking_position"
+            android:importantForAccessibility="no"
+            android:maxLines="1"
+            android:text="@string/read_aloud_back_short"
             android:textSize="14sp" />
     </LinearLayout>
 
@@ -66,6 +67,7 @@
 
     <LinearLayout
         android:id="@+id/ll_read_from_here"
+        android:contentDescription="@string/read_aloud_from_here"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
@@ -81,7 +83,7 @@
             android:id="@+id/iv_read_from_here"
             android:layout_width="20dp"
             android:layout_height="20dp"
-            android:contentDescription="@string/read_aloud_from_here"
+            android:importantForAccessibility="no"
             android:src="@drawable/ic_play_24dp" />
 
         <TextView
@@ -91,8 +93,9 @@
             android:layout_marginStart="4dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:maxLines="2"
-            android:text="@string/read_aloud_from_here"
+            android:importantForAccessibility="no"
+            android:maxLines="1"
+            android:text="@string/read_aloud_here_short"
             android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>

@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -14,6 +15,7 @@ import android.os.SystemClock
 import android.os.Bundle
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.view.View
 import androidx.core.content.FileProvider
 import androidx.fragment.app.DialogFragment
@@ -760,6 +762,70 @@ class SharedFileImportTest {
                 closeReaders()
             }
         }
+    }
+
+    @Test(timeout = 120_000) fun confirmedUnknownFileOpensAfterItsSenderRevokesReadAccess() {
+        val sender = instrumentation.context.packageName
+        val uri = TemporaryBookProvider.bookUri(sender, id)
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        fun setGrant(grant: Boolean) {
+            context.sendBroadcast(Intent("io.legado.app.test.SET_BOOK_GRANT")
+                .setClassName(sender, TemporaryBookProvider.Grants::class.java.name)
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                .putExtra("id", id).putExtra("grant", grant))
+            await {
+                val access = context.checkUriPermission(uri, Process.myPid(), Process.myUid(), read)
+                (access == PackageManager.PERMISSION_GRANTED) == grant
+            }
+        }
+
+        val folder = File(directory, "books")
+        val existing = File(folder, "Story-$id.log").apply { writeText("Keep this file") }
+        val copy = File(folder, "Story-$id (2).log")
+        prefs.edit().remove(PreferKey.defaultBookTreeUri).remove(PreferKey.bookImportFileName).commit()
+        try {
+            setGrant(true)
+            val text = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val intent = Intent(context, FileAssociationActivity::class.java).setAction(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "text/plain").addFlags(read)
+            ActivityScenario.launch<FileAssociationActivity>(intent).use { scenario ->
+                onView(withText(context.getString(R.string.file_not_supported, existing.name)))
+                    .inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+                onView(withText(R.string.shared_local_books_storage)).inRoot(isDialog()).check(matches(isDisplayed()))
+                setGrant(false)
+                val denied = runCatching { context.contentResolver.openInputStream(uri)?.use { it.read() } }
+                assertNull("The source must no longer be readable", denied.getOrNull())
+                assertFalse(appDb.bookDao.has(uri.toString()))
+                assertFalse(copy.exists())
+
+                // The picker can outlive the sender. Retry from the saved preview without asking again.
+                pressBack()
+                awaitLocalPreview(scenario)
+                scenario.recreate()
+                AppConfig.defaultBookTreeUri = folder.path
+                confirmLocalPreview(scenario)
+                await { appDb.bookDao.has(copy.path) }
+                val book = appDb.bookDao.getBook(copy.path)!!.also(books::add)
+                assertEquals("Story-$id", book.name)
+                assertEquals(copy.name, book.originName)
+                assertEquals("Keep this file", existing.readText())
+                assertEquals(text, copy.readText())
+                assertFalse(appDb.bookDao.has(uri.toString()))
+                awaitReader(book)
+                assertTrue(ReadBook.curTextChapter!!.pages.any { it.text.contains("TEMPORARY_BOOK") })
+                screenshot("open-with-revoked-unknown-file")
+            }
+        } finally { setGrant(false) }
+    }
+
+    @Test fun copyOfAnExtensionlessBookDoesNotInventAnExtensionOnConflict() {
+        val original = File(directory, "story-$id").apply { writeText("new") }
+        val existing = File(directory, "books/${original.name}").apply { writeText("existing") }
+        val uri = copySharedLocalBook(FileDoc.fromFile(original), Uri.fromFile(existing.parentFile!!))
+        assertEquals("${original.name} (2)", uri.lastPathSegment)
+        assertEquals("new", File(uri.path!!).readText())
+        assertEquals("existing", existing.readText())
     }
 
     @Test fun openWithRequiresTheSameReadableFileAndAnUnchangedSnapshot() {

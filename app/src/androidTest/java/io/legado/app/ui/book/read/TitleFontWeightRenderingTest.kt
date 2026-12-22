@@ -2243,6 +2243,67 @@ class TitleFontWeightRenderingTest {
     }
 
     @Test
+    fun reviewDialogResolvesParentIdsAcrossReplyPages() {
+        val source = BookSource(
+            bookSourceUrl = "https://review-pages.invalid",
+            bookSourceName = "段评回复分页",
+            mainJs = """
+                function getReviewSummary() { return []; }
+                function getReviewDetail() {
+                    return { items: [{ id: "root", name: "作者", content: { text: "主评", replyCount: 4 } }] };
+                }
+                function getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page) {
+                    if (page == 1) return { items: [
+                        { name: "小舟", content: { text: "同意", replyToId: "b" } },
+                        { id: "a", name: "甲", content: "第一条" }
+                    ] };
+                    return { items: [
+                        { name: "小舟", content: { text: "同意", replyToId: "a" } },
+                        { id: "b", name: "乙", content: "第二条" }
+                    ] };
+                }
+            """.trimIndent(),
+        )
+        launchReader()
+        awaitReader { it.hasWindowFocus() }
+        try {
+            lateinit var list: RecyclerView
+            scenario!!.onActivity { reader ->
+                ReadBook.bookSource = source
+                reader.onReviewClick(paragraphNum = 1, count = 5, chapterIndex = 0)
+                val dialog = reader.supportFragmentManager.fragments.filterIsInstance<ReviewDetailDialog>().single()
+                list = dialog.requireView().findViewById(R.id.recycler_view)
+            }
+            fun checkRow(position: Int, content: String, click: Boolean = false) {
+                awaitReader {
+                    val row = list.findViewHolderForAdapterPosition(position)?.itemView
+                    if (row == null) {
+                        if ((list.adapter?.itemCount ?: 0) > position) list.scrollToPosition(position)
+                        return@awaitReader false
+                    }
+                    row.isShown && ItemReviewCommentBinding.bind(row).tvContent.text.toString() == content
+                }
+                if (click) scenario!!.onActivity {
+                    assertTrue(checkNotNull(list.findViewHolderForAdapterPosition(position)).itemView.performClick())
+                }
+            }
+            checkRow(1, context.getString(R.string.review_more_replies, 4), click = true)
+            checkRow(1, "同意")
+            checkRow(3, context.getString(R.string.review_more_replies, 2), click = true)
+            checkRow(1, "第一条")
+            checkRow(2, "回复 甲：同意")
+            checkRow(3, "第二条")
+            checkRow(4, "回复 乙：同意")
+            scenario!!.onActivity { assertEquals(5, list.adapter?.itemCount) }
+            screenshot("review-dialog-reply-pages")
+        } finally {
+            instrumentation.runOnMainSync {
+                if (ReadBook.bookSource === source) ReadBook.bookSource = null
+            }
+        }
+    }
+
+    @Test
     fun reviewDialogUsesDayThemeAndReaderBrightness() {
         checkReviewDialog("review-dialog-day", night = false, followPage = false, brightness = 0.36f)
     }

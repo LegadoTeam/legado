@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
@@ -10,9 +11,12 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.SeekBar
+import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroupAdapter
 import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +36,7 @@ import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,13 +47,22 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class MouseWheelScrollTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val preferences = context.defaultSharedPreferences
-    private val savedPreferences = listOf(PreferKey.mouseWheelPage, PreferKey.mouseWheelScrollSpeed)
+    private val dependencies = listOf(
+        PreferKey.mouseWheelPage to PreferKey.mouseWheelScrollSpeed,
+        PreferKey.volumeKeyPage to PreferKey.volumeKeyPageOnPlay,
+        PreferKey.pullToToggleBookmark to PreferKey.pullBookmarkDistance,
+        PreferKey.textSelectAble to PreferKey.longPressSelectParagraph,
+        PreferKey.showReadTitleAddition to PreferKey.showReadTitleChapterNameOnly
+    )
+    private val savedPreferences = dependencies.flatMap { (parent, child) -> listOf(parent, child) }
         .associateWith { preferences.all[it] }
     private lateinit var file: File
     private lateinit var book: Book
@@ -221,6 +235,78 @@ class MouseWheelScrollTest {
         awaitReader { it.readerView.curPage.textPage.index == before - 1 }
     }
 
+    @SuppressLint("RestrictedApi")
+    @Test
+    fun readerSettingsGroupControlsAndKeepDependentValuesWhenDisabled() {
+        assertTrue(preferences.edit()
+            .putInt(PreferKey.mouseWheelScrollSpeed, 170)
+            .putBoolean(PreferKey.volumeKeyPageOnPlay, true)
+            .putInt(PreferKey.pullBookmarkDistance, 82)
+            .putBoolean(PreferKey.longPressSelectParagraph, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true)
+            .commit())
+        val saved = preferences.all
+        launchReader(PageAnim.scrollPageAnim)
+        scenario!!.onActivity {
+            MoreConfigDialog().showNow(it.supportFragmentManager, "mouse-wheel-settings")
+        }
+        awaitReader { preferenceFragment(it)?.isResumed == true }
+        scenario!!.onActivity { activity ->
+            val fragment = preferenceFragment(activity)!!
+            val screen = fragment.preferenceScreen
+            val rows = (0 until screen.preferenceCount).map { screen.getPreference(it) }
+            val keys = rows.mapNotNull { it.key }
+            assertEquals(if (CanvasRecorderFactory.isSupport) 42 else 41, keys.size)
+            assertEquals(keys.distinct(), keys)
+            val sections = mapOf(
+                PreferKey.screenOrientation to R.string.reader_settings_display,
+                PreferKey.doublePageHorizontal to R.string.reader_settings_layout,
+                PreferKey.mouseWheelPage to R.string.reader_settings_page_turn,
+                PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,
+                "customReaderMenu" to R.string.reader_settings_menus,
+                PreferKey.autoChangeSource to R.string.other
+            )
+            val headings = rows.filterIsInstance<PreferenceCategory>()
+            assertEquals(
+                sections.values.map { activity.getString(it) },
+                headings.map { it.title.toString() }
+            )
+            for ((key, title) in sections) {
+                val index = rows.indexOfFirst { it.key == key }
+                assertTrue(key, index > 0)
+                val heading = rows.take(index).last { it is PreferenceCategory }
+                assertEquals(key, activity.getString(title), heading.title.toString())
+            }
+            for ((key, dependentKey) in dependencies) {
+                val parent = screen.findPreference<SwitchPreferenceCompat>(key)!!
+                val child = screen.findPreference<Preference>(dependentKey)!!
+                assertEquals(dependentKey, key, child.dependency)
+                val checked = parent.isChecked
+                try {
+                    parent.isChecked = true
+                    assertTrue(dependentKey, child.isEnabled)
+                    parent.isChecked = false
+                    assertFalse(dependentKey, child.isEnabled)
+                    assertEquals(dependentKey, saved[dependentKey], preferences.all[dependentKey])
+                    parent.isChecked = true
+                    assertTrue(dependentKey, child.isEnabled)
+                    assertEquals(dependentKey, saved[dependentKey], preferences.all[dependentKey])
+                } finally {
+                    parent.isChecked = checked
+                }
+            }
+            val pageTurn = headings.single {
+                it.title.toString() == activity.getString(R.string.reader_settings_page_turn)
+            }
+            val adapter = fragment.listView.adapter as PreferenceGroupAdapter
+            val headingIndex = adapter.getPreferenceAdapterPosition(pageTurn)
+            assertTrue(headingIndex >= 0)
+            (fragment.listView.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(headingIndex, 0)
+        }
+        awaitReader { speedSeekBar(it)?.isShown == true }
+        screenshot("reader-settings-page-turn")
+    }
+
     @Test
     fun nativeSpeedControlPersistsAcrossRecreationAndFollowsTheWheelSwitch() {
         launchReader(PageAnim.scrollPageAnim)
@@ -358,6 +444,29 @@ class MouseWheelScrollTest {
     }
 
     private fun screenshot(name: String) {
+        // Changing dependent preferences animates their rows. isShown can be true
+        // while RecyclerView is still binding or the new row has zero alpha.
+        awaitReader { activity ->
+            val list = preferenceFragment(activity)?.listView ?: return@awaitReader false
+            val bar = speedSeekBar(activity) ?: return@awaitReader false
+            val row = list.findContainingItemView(bar) ?: return@awaitReader false
+            val visible = Rect()
+            list.hasWindowFocus() && !list.isLayoutRequested && !list.hasPendingAdapterUpdates() &&
+                !list.isAnimating && row.alpha == 1f && bar.getGlobalVisibleRect(visible) &&
+                visible.height() == bar.height
+        }
+        val rendered = CountDownLatch(1)
+        scenario!!.onActivity { activity ->
+            val bar = checkNotNull(speedSeekBar(activity))
+            val root = bar.rootView
+            if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
+                root.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
+                bar.invalidate()
+            } else {
+                root.postOnAnimation { root.postOnAnimation { rendered.countDown() } }
+            }
+        }
+        assertTrue("Reader settings frame was not drawn", rendered.await(5, TimeUnit.SECONDS))
         instrumentation.waitForIdleSync()
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
