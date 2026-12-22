@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -45,6 +48,7 @@ class ReadAloudControls(
     private var movement = 0f
     private var wasFollowing = true
     private var running = false
+    private var labelTint: Int? = null
     private var dragging = false
     private var downX = 0f
     private var downY = 0f
@@ -116,14 +120,22 @@ class ReadAloudControls(
         binding.ivReadFromHere.setColorFilter(foreground)
         // At low opacity the reader text can show directly through the action labels.
         val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
+        val tint = if (opacity < .65f) ColorUtils.withAlpha(contrast, .85f * (1f - opacity / .65f)) else null
         for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
             label.setTextColor(foreground)
-            if (opacity < .65f) {
+            if (labelTint == tint) continue
+            if (tint != null) {
+                // Protect only the glyph area, leaving the user's bar opacity intact.
+                label.text = SpannableString(label.text.toString()).apply {
+                    setSpan(BackgroundColorSpan(tint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
                 label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
-            } else if (label.shadowRadius > 0f) {
+            } else {
+                label.text = label.text.toString()
                 label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
             }
         }
+        labelTint = tint
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         updateSize(showPause)
         position()

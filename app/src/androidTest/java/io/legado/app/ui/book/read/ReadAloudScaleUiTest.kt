@@ -9,6 +9,8 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
@@ -242,6 +244,12 @@ class ReadAloudScaleUiTest {
                 val label = activity.findViewById<TextView>(id)
                 assertTrue(label.isShown)
                 assertEquals(255, Color.alpha(label.currentTextColor))
+                val text = label.text as Spanned
+                val backing = text.getSpans(0, text.length, BackgroundColorSpan::class.java).single()
+                assertEquals(0, text.getSpanStart(backing))
+                assertEquals(text.length, text.getSpanEnd(backing))
+                assertTrue(Color.alpha(backing.backgroundColor) >= 210)
+                assertEquals(Color.green(label.shadowColor), Color.green(backing.backgroundColor))
                 assertTrue(label.shadowRadius > 0f)
                 assertEquals(255, Color.alpha(label.shadowColor))
                 assertTrue(kotlin.math.abs(Color.green(label.shadowColor) -
@@ -251,7 +259,10 @@ class ReadAloudScaleUiTest {
         prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 100).commit()
         await("opaque background no longer needs a contrasting shadow") { activity ->
             listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
-                activity.findViewById<TextView>(it).shadowRadius == 0f
+                val label = activity.findViewById<TextView>(it)
+                val spans = label.text as? Spanned
+                label.shadowRadius == 0f &&
+                    spans?.getSpans(0, spans.length, BackgroundColorSpan::class.java).isNullOrEmpty()
             }
         }
     }
