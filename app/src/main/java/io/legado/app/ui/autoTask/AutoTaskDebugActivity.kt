@@ -51,7 +51,7 @@ class AutoTaskDebugActivity : BaseActivity<ActivityAutoTaskDebugBinding>(), Debu
             return
         }
         debugJob = lifecycleScope.launch(Dispatchers.IO) {
-            val result = AutoTaskRunner.runTask(this@AutoTaskDebugActivity, current, persist = false)
+            val result = AutoTaskRunner.runTask(this@AutoTaskDebugActivity, current)
             withContext(Dispatchers.Main) {
                 appendLine(result.log)
                 binding.progress.isVisible = false

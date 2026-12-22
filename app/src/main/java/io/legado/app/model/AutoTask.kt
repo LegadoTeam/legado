@@ -156,7 +156,14 @@ object AutoTask {
             val value = if (existing == null) {
                 rule.copy(customOrder = appDb.autoTaskRuleDao.maxOrder() + 1)
             } else {
-                rule.copy(customOrder = existing.customOrder)
+                // The edit screen can outlive a scheduled run.
+                rule.copy(
+                    customOrder = existing.customOrder,
+                    lastRunAt = existing.lastRunAt,
+                    lastResult = existing.lastResult,
+                    lastError = existing.lastError,
+                    lastLog = existing.lastLog
+                )
             }
             appDb.autoTaskRuleDao.upsert(value)
             value
@@ -228,13 +235,18 @@ object AutoTask {
     }
 
     fun updateRunState(
-        id: String,
+        task: AutoTaskRule,
         lastRunAt: Long,
         lastResult: String?,
         lastError: String?,
         lastLog: String?
     ) = synchronized(this) {
-        appDb.autoTaskRuleDao.updateRunState(id, lastRunAt, lastResult, lastError, lastLog)
+        appDb.runInTransaction {
+            val current = appDb.autoTaskRuleDao.getById(task.id)
+            if (current?.executionSnapshot() == task.executionSnapshot()) {
+                appDb.autoTaskRuleDao.updateRunState(task.id, lastRunAt, lastResult, lastError, lastLog)
+            }
+        }
     }
 
 }

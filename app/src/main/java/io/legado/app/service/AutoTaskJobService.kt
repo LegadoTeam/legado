@@ -3,6 +3,7 @@ package io.legado.app.service
 import android.app.job.JobParameters
 import android.app.job.JobService
 import io.legado.app.constant.AppLog
+import io.legado.app.model.AutoTaskCheckpoint
 import io.legado.app.model.AutoTaskRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -14,13 +15,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 class AutoTaskJobService : JobService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Serialize slot ownership and completion with the framework's start/stop callbacks.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val jobs = ConcurrentHashMap<Int, Job>()
-    private val stoppedJobs = ConcurrentHashMap.newKeySet<Int>()
+    private var nextScheduled = false
 
     override fun onStartJob(params: JobParameters): Boolean {
         val jobId = params.jobId
@@ -29,38 +32,45 @@ class AutoTaskJobService : JobService() {
         ) {
             return false
         }
+        jobs.remove(jobId)?.cancel()
         if (!AutoTaskScheduler.shouldRetry(this)) {
             AutoTaskScheduler.markStopped(jobId)
             AutoTaskScheduler.refresh(this)
             return false
         }
 
-        stoppedJobs.remove(jobId)
         AutoTaskScheduler.markRunning(jobId)
-        val nextScheduled = AutoTaskScheduler.refresh(this, afterBatch = true)
-        jobs.remove(jobId)?.cancel()
+        nextScheduled = AutoTaskScheduler.refresh(this, afterBatch = true)
+        val checkpoint = AutoTaskCheckpoint(this)
         lateinit var currentJob: Job
         currentJob = scope.launch(start = CoroutineStart.LAZY) {
             var retry = false
+            var hasMore = false
             try {
-                executionLock.withLock {
-                    AutoTaskRunner.runDueTasks(this@AutoTaskJobService)
+                hasMore = withContext(Dispatchers.IO) {
+                    executionLock.withLock {
+                        AutoTaskRunner.runDueTasks(this@AutoTaskJobService, checkpoint)
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
                 retry = true
-                AutoTaskScheduler.cancelPendingAlternate(this@AutoTaskJobService, jobId)
                 AppLog.put("Automatic task job failed", error)
             } finally {
-                jobs.remove(jobId, currentJob)
-                val wasStopped = stoppedJobs.remove(jobId)
-                AutoTaskScheduler.markStopped(jobId)
-                if (!wasStopped) {
-                    jobFinished(params, retry)
-                    if (!retry && !nextScheduled) {
-                        AutoTaskScheduler.refresh(this@AutoTaskJobService, afterBatch = true)
+                if (jobs.remove(jobId, currentJob)) {
+                    if (!checkpoint.enabled()) {
+                        retry = false
+                    } else if (retry) {
+                        AutoTaskScheduler.cancelPendingAlternate(this@AutoTaskJobService, jobId)
+                    } else if (jobs.isEmpty() && (hasMore || !nextScheduled)) {
+                        // Keep this slot occupied. An already-running alternate drains the tail.
+                        val context = this@AutoTaskJobService
+                        retry = !AutoTaskScheduler.refresh(context) &&
+                                AutoTaskScheduler.shouldRetry(context)
                     }
+                    AutoTaskScheduler.markStopped(jobId)
+                    jobFinished(params, retry)
                 }
             }
         }
@@ -71,8 +81,8 @@ class AutoTaskJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         val jobId = params.jobId
-        stoppedJobs.add(jobId)
-        jobs.remove(jobId)?.cancel()
+        val job = jobs.remove(jobId) ?: return false
+        job.cancel()
         AutoTaskScheduler.cancelPendingAlternate(this, jobId)
         AutoTaskScheduler.markStopped(jobId)
         return AutoTaskScheduler.shouldRetry(this)
@@ -80,7 +90,6 @@ class AutoTaskJobService : JobService() {
 
     override fun onDestroy() {
         jobs.keys.toList().forEach { jobId ->
-            stoppedJobs.add(jobId)
             jobs.remove(jobId)?.cancel()
             AutoTaskScheduler.markStopped(jobId)
         }

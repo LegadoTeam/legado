@@ -4,6 +4,7 @@ import android.content.Context
 import com.script.rhino.RhinoInterruptError
 import com.script.rhino.runScriptWithContext
 import io.legado.app.constant.AppLog
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.CancellationException
@@ -22,23 +23,34 @@ object AutoTaskRunner {
         val log: String
     )
 
-    suspend fun runDueTasks(context: Context, now: Long = System.currentTimeMillis()) {
-        val dueRules = AutoTaskSchedulePolicy.dueRules(AutoTask.enabled(), now)
-        for (task in dueRules) {
-            currentCoroutineContext().ensureActive()
-            runTask(context, task, persist = true)
-        }
+    internal suspend fun runDueTasks(context: Context, checkpoint: AutoTaskCheckpoint): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (!checkpoint.enabled()) return false
+        return AutoTaskBatch().run(
+            rules = AutoTask.enabled(),
+            previous = checkpoint.load(),
+            save = checkpoint::save,
+            enabled = checkpoint::enabled,
+            read = appDb.autoTaskRuleDao::getById,
+            execute = { runTask(context, it) },
+            record = { task, result ->
+                // Persist once, outside the timeout. Actions may already have had side effects.
+                val outcome = result ?: failure(task, IllegalStateException("自动任务执行超过 90 秒"))
+                AutoTask.updateRunState(
+                    task, System.currentTimeMillis(), outcome.result, outcome.error, outcome.log
+                )
+            }
+        )
     }
 
     suspend fun runTask(
         context: Context,
-        task: AutoTaskRule,
-        persist: Boolean
+        task: AutoTaskRule
     ): Result {
         currentCoroutineContext().ensureActive()
         val script = AutoTask.normalizeScript(task.script)
         if (script.isBlank()) {
-            return failure(task, IllegalArgumentException("Task script is empty"), persist)
+            return failure(task, IllegalArgumentException("Task script is empty"))
         }
         val startedAt = System.currentTimeMillis()
         val source = AutoTask.buildSource(task)
@@ -55,6 +67,7 @@ object AutoTaskRunner {
             }
             currentCoroutineContext().ensureActive()
             val resultText = rawResult?.toString()?.take(500)
+            currentCoroutineContext().ensureActive()
             val finishedAt = System.currentTimeMillis()
             val log = AutoTaskLogFormatter.success(
                 finishedAt,
@@ -62,25 +75,20 @@ object AutoTaskRunner {
                 actionLogs,
                 protocolSummary ?: resultText
             )
-            if (persist) {
-                AutoTask.updateRunState(task.id, finishedAt, resultText, null, log)
-            }
             AppLog.put("AutoTask[${task.id}] ${task.name} completed")
             Debug.log(source.bookSourceUrl, "Task completed", state = 1000)
             Result(true, resultText, log = log)
         } catch (error: Throwable) {
             error.autoTaskCancellation()?.let { throw it }
-            failure(task, error, persist)
+            currentCoroutineContext().ensureActive()
+            failure(task, error)
         }
     }
 
-    private fun failure(task: AutoTaskRule, error: Throwable, persist: Boolean): Result {
+    private fun failure(task: AutoTaskRule, error: Throwable): Result {
         val finishedAt = System.currentTimeMillis()
         val message = AutoTaskLogFormatter.trimError(error.localizedMessage ?: error.toString())
         val log = AutoTaskLogFormatter.failure(finishedAt, message, error.stackTraceStr)
-        if (persist) {
-            AutoTask.updateRunState(task.id, finishedAt, null, message, log)
-        }
         AppLog.put("AutoTask[${task.id}] ${task.name} failed: $message", error)
         Debug.log("${AutoTask.SOURCE_KEY}:${task.id}", message, state = -1)
         return Result(false, error = message, log = log)

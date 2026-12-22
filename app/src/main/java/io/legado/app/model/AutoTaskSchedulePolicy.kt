@@ -13,11 +13,17 @@ object AutoTaskSchedulePolicy {
         now: Long,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): List<AutoTaskRule> {
-        return rules.filter { rule ->
-            if (!rule.enable) return@filter false
-            val schedule = CronSchedule.parse(rule.cron.orEmpty()) ?: return@filter false
-            schedule.nextTimeAfter(baseTime(rule, now), zoneId)?.let { it <= now } == true
-        }
+        return rules.filter { isDue(it, now, zoneId) }
+    }
+
+    internal fun isDue(
+        rule: AutoTaskRule,
+        now: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        if (!rule.enable) return false
+        val schedule = CronSchedule.parse(rule.cron.orEmpty()) ?: return false
+        return schedule.nextTimeAfter(baseTime(rule, now), zoneId)?.let { it <= now } == true
     }
 
     fun nextDueAt(
