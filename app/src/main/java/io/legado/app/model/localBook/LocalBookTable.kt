@@ -1,5 +1,6 @@
 package io.legado.app.model.localBook
 
+import androidx.collection.LruCache
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
 
@@ -11,21 +12,64 @@ internal object LocalBookTable {
     private const val CELL = '│'
     private const val HEADER = '┃'
     private const val MAX_COLUMNS = 8
+    private const val MAX_LENGTH = 4096
+    private val layoutRoles = setOf("presentation", "none")
 
     data class Row(val cells: List<String>, val header: Boolean)
 
-    fun preserve(tables: Elements) {
+    // Only a source table may opt a paragraph into the grid. Box-drawing characters are
+    // valid prose too. Keep this small index per open parser, never in the exported text.
+    class Sources {
+        private val chapters = LruCache<String, List<String>>(4)
+
+        fun remember(url: String, rows: List<String>) {
+            chapters.put(url, rows)
+        }
+
+        fun rows(url: String, load: () -> Unit): List<String> {
+            chapters[url]?.let { return it }
+            load() // A cold EPUB chapter can come from a plain-text disk cache.
+            return chapters[url].orEmpty()
+        }
+
+        fun clear() = chapters.evictAll()
+    }
+
+    fun verifiedRows(
+        paragraphs: List<String>, indent: String, source: () -> List<String>
+    ): Set<String> {
+        val counts = mutableMapOf<String, Int>()
+        for (text in paragraphs) {
+            val first = text.getOrNull(indent.length)
+            if ((first != CELL && first != HEADER) || first != text.last() || !text.startsWith(indent)) continue
+            counts[text] = (counts[text] ?: 0) + 1
+        }
+        if (counts.isEmpty()) return emptySet()
+        // If prose and a real row have identical text, leave both on the text path.
+        val expected = source().groupingBy { indent + it }.eachCount()
+        return counts.filter { (text, count) -> expected[text] == count }.keys
+    }
+
+    fun preserve(tables: Elements, keepEntities: Boolean = false): List<String> {
+        val encoded = arrayListOf<String>()
         for (table in tables) {
             // Layout tables and rich cells must keep the normal image/paragraph handling.
-            if (table.attr("role") == "presentation" || table.attr("role") == "none" ||
+            if (table.attr("role").trim().lowercase() in layoutRoles ||
                 table.parents().any { it.normalName() == "table" } ||
                 table.getElementsByTag("table").size != 1 ||
-                table.selectFirst("img, image, svg, br, pre, ul, ol, audio, video") != null
+                table.selectFirst(
+                    "img, image, svg, br, hr, pre, ul, ol, audio, video, dl, article, h1, h2, h3, h4, h5, h6"
+                ) != null
             ) continue
             val rows = table.select("tr")
             val text = encodeRows(rows) ?: continue
-            rows.forEachIndexed { index, row -> row.replaceWith(Element("div").text(text[index])) }
+            rows.forEachIndexed { index, row ->
+                val block = Element("div").text(text[index])
+                row.replaceWith(block)
+                encoded.add(if (keepEntities) block.html() else text[index])
+            }
         }
+        return encoded
     }
 
     private fun encodeRows(rows: Elements): List<String>? {
@@ -38,21 +82,23 @@ internal object LocalBookTable {
                 if (cell.normalName() != "td" && cell.normalName() != "th") return null
                 if (cell.hasAttr("colspan") && cell.attr("colspan") != "1") return null
                 if (cell.hasAttr("rowspan") && cell.attr("rowspan") != "1") return null
-                if (cell.select("p, div").size > 1) return null
                 val value = cell.text()
-                if (CELL in value || HEADER in value) return null
+                val blocks = cell.select("p, div")
+                if (blocks.isNotEmpty() && blocks.singleOrNull()?.text() != value) return null
+                if (CELL in value || HEADER in value || "\\n" in value || "\\r" in value) return null
                 value
             }
             val header = cells.all { it.normalName() == "th" } || row.parent()?.normalName() == "thead"
             val separator = (if (header) HEADER else CELL).toString()
             values.joinToString(separator, prefix = separator, postfix = separator)
+                .takeIf { it.length <= MAX_LENGTH } ?: return null
         }
     }
 
     fun parse(text: String, indent: Int = 0): Row? {
         val separator = text.getOrNull(indent) ?: return null
         if (separator != CELL && separator != HEADER) return null
-        if (text.length - indent !in 3..4096 || text.last() != separator) return null
+        if (text.length - indent !in 3..MAX_LENGTH || text.last() != separator) return null
         val cells = text.substring(indent + 1, text.lastIndex).split(separator, limit = MAX_COLUMNS + 1)
         if (cells.size !in 2..MAX_COLUMNS) return null
         return Row(cells, separator == HEADER)

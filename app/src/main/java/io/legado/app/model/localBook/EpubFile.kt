@@ -60,6 +60,12 @@ class EpubFile(var book: Book) : AutoCloseable {
         }
 
         @Synchronized
+        internal fun tableRows(book: Book, chapter: BookChapter): List<String> {
+            val file = getEFile(book)
+            return file.tableSources.rows(chapter.url) { file.getContent(chapter) }
+        }
+
+        @Synchronized
         fun repairCachedContent(book: Book, chapter: BookChapter, content: String): String =
             getEFile(book).repairCachedContent(chapter, content)
 
@@ -98,6 +104,7 @@ class EpubFile(var book: Book) : AutoCloseable {
     private var zipFile: AndroidZipFile? = null
     private var readingBoundaries: Map<String, BookChapter>? = null
     private val checkedContentCaches = HashSet<String>()
+    private val tableSources = LocalBookTable.Sources()
     private var epubBook: EpubBook? = null
         get() {
             if (field == null || fileDescriptor == null) {
@@ -217,7 +224,9 @@ class EpubFile(var book: Book) : AutoCloseable {
         if (book.getDelTag(tag)) {
             elements.select("rp, rt").remove()
         }
-        if (!legacyBoundary) LocalBookTable.preserve(elements.select("table"))
+        if (!legacyBoundary) {
+            tableSources.remember(chapter.url, LocalBookTable.preserve(elements.select("table")))
+        }
         val html = elements.outerHtml()
         return HtmlFormatter.formatKeepImg(html)
     }
@@ -478,6 +487,7 @@ class EpubFile(var book: Book) : AutoCloseable {
     override fun close() {
         readingBoundaries = null
         checkedContentCaches.clear()
+        tableSources.clear()
         epubBookContents = null
         epubBook = null
         val openedZip = zipFile

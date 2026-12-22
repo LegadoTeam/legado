@@ -28,7 +28,9 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
 import io.legado.app.model.jsSource.JsSourceReview
+import io.legado.app.model.localBook.EpubFile
 import io.legado.app.model.localBook.LocalBookTable
+import io.legado.app.model.localBook.MobiFile
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -441,10 +443,26 @@ class TextChapterLayout(
         val sb = StringBuffer()
         var isSetTypedImage = false
         var wordCount = 0
-        val localTables = book.isEpub || book.isMobi
+        val tableRows = if (book.isEpub || book.isMobi) {
+            LocalBookTable.verifiedRows(contents, paragraphIndent) {
+                try {
+                    if (book.isEpub) EpubFile.tableRows(book, bookChapter)
+                    else MobiFile.tableRows(book, bookChapter)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A readable disk cache must remain usable if the source is offline.
+                    emptyList()
+                }
+            }
+        } else emptySet()
         contents.forEachIndexed { contentIndex, content ->
-            paragraphItems.beginBlock("body:$contentIndex")
             currentCoroutineContext().ensureActive()
+            var text = content.replace(srcReplaceChar, srcReplacementChar)
+            val row = if (content in tableRows && !AppPattern.imgPattern.matcher(text).find()) {
+                LocalBookTable.parse(text, paragraphIndent.length)
+            } else null
+            paragraphItems.beginBlock("body:$contentIndex", tableRow = row != null)
             if (adaptSpecialStyle) {
                 val text = content.trim()
                 if (text == "[newpage]") {
@@ -458,10 +476,15 @@ class TextChapterLayout(
                     }
                 }
             }
-            var text = content.replace(srcReplaceChar, srcReplacementChar)
-            val indent = if (localTables && text.startsWith(paragraphIndent)) paragraphIndent.length else 0
-            val row = if (localTables) LocalBookTable.parse(text, indent) else null
-            if (row != null && setTypeTableRow(text, row, indent, isSingleImageStyle && isSetTypedImage)) {
+            if (row != null) {
+                val newPage = isSingleImageStyle && isSetTypedImage
+                if (!setTypeTableRow(text, row, paragraphIndent.length, newPage)) {
+                    if (newPage) prepareNextPageIfNeed()
+                    setTypeText(
+                        book, text, contentPaint, contentPaintTextHeight, contentPaintFontMetrics,
+                        "TEXT", clickList = null, tableRow = true
+                    )
+                }
                 isSetTypedImage = false
                 wordCount += row.cells.sumOf { it.replace(noWordCountRegex, "").length }
             } else if (isTextImageStyle) {
@@ -1153,7 +1176,8 @@ class TextChapterLayout(
         emptyContent: Boolean = false,
         isVolumeTitle: Boolean = false,
         srcList: LinkedList<String>? = null,
-        clickList: LinkedList<String?>?
+        clickList: LinkedList<String?>?,
+        tableRow: Boolean = false
     ) {
         val lineSpacing = if (isTitle && !isTitleNumber) {
             titleLineSpacingExtra
@@ -1281,6 +1305,7 @@ class TextChapterLayout(
             val textLine = TextLine(
                 isTitle = isTitle,
                 isTitleNumber = isTitleNumber,
+                isTableRow = tableRow,
                 reviewTitleOffset = reviewTitleOffset,
                 reviewTrailingInset = if (usesRightTitleReviewInset) {
                     rightTitleReviewInset
@@ -1407,7 +1432,7 @@ class TextChapterLayout(
         val width = visibleWidth.toFloat() / row.cells.size
         val padding = contentPaint.textSize / 4f
         val pitch = contentPaintTextHeight * lineSpacingExtra.coerceAtLeast(1.2f)
-        if (width < contentPaint.textSize * 3 || AppPattern.imgPattern.matcher(text).find()) return false
+        if (width < contentPaint.textSize * 3) return false
         val start = chapterPosition()
         if (!highlightSpacing.isEmpty && (highlightSpacing.edgePadding(start, start + text.length) > 0 ||
                 text.indices.any { highlightSpacing[start + it] != null })) return false
@@ -1416,7 +1441,9 @@ class TextChapterLayout(
         val cells = row.cells.mapIndexed { index, value ->
             val lines = arrayListOf<TextLine>()
             var x = padding
-            fun newLine() = TextLine(isHtml = true, reviewTitleOffset = reviewTitleOffset).also {
+            fun newLine() = TextLine(
+                isHtml = true, isTableRow = true, reviewTitleOffset = reviewTitleOffset
+            ).also {
                 lines.add(it)
                 x = padding
             }
@@ -1433,7 +1460,10 @@ class TextChapterLayout(
                 for (i in words.indices) {
                     val advance = widths[i]
                     if (advance > width - 2 * padding) return false
-                    if (x + advance > width - padding) line = newLine()
+                    if (x + advance > width - padding) {
+                        if ((lines.size + 1) * pitch > visibleHeight / 2f) return false
+                        line = newLine()
+                    }
                     line.addColumn(TextColumn(x, x + advance, words[i]))
                     x += advance
                 }

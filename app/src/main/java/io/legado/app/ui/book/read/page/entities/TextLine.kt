@@ -92,6 +92,7 @@ data class TextLine(
     var highlightLeadingSpace: Float = 0f,
     var highlightTrailingSpace: Float = 0f,
     var hasHighlightSpacing: Boolean = false,
+    val isTableRow: Boolean = false,
 ) {
 
     internal class TableCell(
@@ -261,7 +262,9 @@ data class TextLine(
                 PaintPool.recycle(paint)
             }
         }
-        if (AppConfig.optimizeRender && !hasOverflowTextStyle) {
+        // The page recorder already caches the whole grid. A full-width recording per
+        // cell would multiply bitmap memory by the column count on software renderers.
+        if (tableCell == null && AppConfig.optimizeRender && !hasOverflowTextStyle) {
             canvasRecorder.recordIfNeededThenDraw(canvas, view.width, renderedHeight()) {
                 drawTextLine(view, this)
             }

@@ -164,8 +164,11 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
         if (!isTextStyle && visiblePage.hasImageOrEmpty()) {
             return -visibleHeight
         }
-        val lastLineTop = visiblePage.lines.last().lineTop.toInt()
-        val offset = lastLineTop - ChapterProvider.paddingTop
+        // Within a row lines follow reading order. The right cell can be shorter than the left.
+        val lastLineTop = if (visiblePage.hasTableRows) {
+            visiblePage.lines.maxOf { it.lineTop }
+        } else visiblePage.lines.lastOrNull()?.lineTop ?: return -visibleHeight
+        val offset = lastLineTop.toInt() - ChapterProvider.paddingTop
         return -offset
     }
 
@@ -180,8 +183,10 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
         if (!isTextStyle && visiblePage.hasImageOrEmpty()) {
             return visibleHeight
         }
-        val firstLineBottom = visiblePage.lines.first().lineBottom.toInt()
-        val offset = visibleHeight - (firstLineBottom - ChapterProvider.paddingTop)
+        val firstLineBottom = if (visiblePage.hasTableRows) {
+            visiblePage.lines.minOf { it.lineBottom }
+        } else visiblePage.lines.firstOrNull()?.lineBottom ?: return visibleHeight
+        val offset = visibleHeight - (firstLineBottom.toInt() - ChapterProvider.paddingTop)
         return offset
     }
 }

@@ -60,6 +60,8 @@ data class TextPage(
     var paddingTop = ChapterProvider.paddingTop
     var isCompleted = false
     var hasReadAloudSpan = false
+    internal var hasTableRows = false
+        private set
 
     @JvmField
     var textChapter = emptyTextChapter
@@ -85,6 +87,7 @@ data class TextPage(
 
     fun addLine(line: TextLine) {
         line.textPage = this
+        if (line.isTableRow) hasTableRows = true
         textLines.add(line)
     }
 
@@ -100,11 +103,11 @@ data class TextPage(
     fun upLinesPosition() {
         if (!ReadBookConfig.textBottomJustify) return
         if (textLines.size <= 1) return
-        // Lines within a row share a baseline. Independent offsets would split its cells.
-        if (textLines.any { it.tableCell != null }) return
         if (leftLineSize == 0) {
             leftLineSize = lineSize
         }
+        // Lines within a row share a baseline. Independent offsets would split its cells.
+        if (hasTableRows && textLines.any { it.tableCell != null }) return
         ChapterProvider.run {
             val lastLine = textLines[leftLineSize - 1]
             if (lastLine.isImage) return@run

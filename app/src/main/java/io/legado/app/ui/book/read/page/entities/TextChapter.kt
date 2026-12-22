@@ -251,8 +251,8 @@ data class TextChapter(
                 val offset = stringBuilder.length
                 stringBuilder.append(page.text.replace(Regex("[袮꧁]"), " "))
                 // Silence the grid delimiters without moving speech/highlight positions.
-                for (line in page.lines) {
-                    if (line.tableCell == null) continue
+                if (page.hasTableRows) for (line in page.lines) {
+                    if (!line.isTableRow) continue
                     for (i in line.text.indices) {
                         if (line.text[i] == '│' || line.text[i] == '┃') {
                             stringBuilder[offset + line.pagePosition + i] = ' '

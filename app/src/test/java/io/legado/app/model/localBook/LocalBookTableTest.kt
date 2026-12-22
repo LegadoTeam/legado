@@ -32,6 +32,8 @@ class LocalBookTableTest {
         for (cell in listOf(
             """<td rowspan="2">A</td>""", """<td colspan="2">A</td>""",
             """<td><img src="a.jpg"/></td>""", "<td><p>A</p><p>B</p></td>",
+            "<td>A<hr>B</td>", "<td><p>A</p>B</td>", "<td>A\\nB</td>",
+            "<td>${"大".repeat(4096)}</td>",
             "<td><table><tr><td>x</td><td>y</td></tr></table></td>", "<td>A│B</td>"
         )) {
             val body = Jsoup.parse("<table><tr>$cell<td>B</td></tr></table>").body()
@@ -39,6 +41,47 @@ class LocalBookTableTest {
             LocalBookTable.preserve(body.select("table"))
             assertEquals(original, body.outerHtml())
         }
+    }
+
+    @Test
+    fun onlySourceRowsCanTurnIntoGridsAndIdenticalProseWinsTies() {
+        val body = Jsoup.parse(
+            """<p>│A│B│</p><table><tr><td>A</td><td>B</td></tr>
+               <tr><th>C</th><th>D</th></tr></table>
+               <table role="PRESENTATION"><tr><td>E</td><td>F</td></tr></table>"""
+        ).body()
+        val source = LocalBookTable.preserve(body.select("table"))
+        assertEquals(listOf("│A│B│", "┃C┃D┃"), source)
+        val paragraphs = listOf("　│A│B│", "　│A│B│", "　┃C┃D┃", "　│X│Y│")
+        assertEquals(setOf("　┃C┃D┃"), LocalBookTable.verifiedRows(paragraphs, "　") { source })
+        assertEquals(emptySet<String>(), LocalBookTable.verifiedRows(paragraphs, "　") { emptyList() })
+        assertEquals(emptySet<String>(), LocalBookTable.verifiedRows(listOf("正文"), "") {
+            error("Plain chapters must not open the book again")
+        })
+    }
+
+    @Test
+    fun mobiSourceMatchesTheEscapedTextUsedByBothKindleFormats() {
+        val body = Jsoup.parse("<table><tr><td>A &amp; B</td><td>C</td></tr></table>").body()
+        val source = LocalBookTable.preserve(body.select("table"), keepEntities = true)
+        assertEquals(listOf("│A &amp; B│C│"), source)
+        assertEquals(source.single(), HtmlFormatter.formatKeepImg(body.outerHtml()).trim())
+    }
+
+    @Test
+    fun sourceMetadataIsReloadedOnlyOnCacheMiss() {
+        val cache = LocalBookTable.Sources()
+        var loads = 0
+        fun rows() = cache.rows("chapter") {
+            loads++
+            cache.remember("chapter", listOf("│A│B│"))
+        }
+        assertEquals(listOf("│A│B│"), rows())
+        assertEquals(listOf("│A│B│"), rows())
+        assertEquals(1, loads)
+        cache.clear()
+        assertEquals(listOf("│A│B│"), rows())
+        assertEquals(2, loads)
     }
 
     @Test

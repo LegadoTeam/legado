@@ -47,6 +47,12 @@ class MobiFile(var book: Book) : AutoCloseable {
         }
 
         @Synchronized
+        internal fun tableRows(book: Book, chapter: BookChapter): List<String> {
+            val file = getMFile(book)
+            return file.tableSources.rows(chapter.url) { file.getContent(chapter) }
+        }
+
+        @Synchronized
         override fun getImage(book: Book, href: String): InputStream? {
             return getMFile(book).getImage(href)
         }
@@ -68,6 +74,7 @@ class MobiFile(var book: Book) : AutoCloseable {
     }
 
     private val openedBookUrl = book.bookUrl
+    private val tableSources = LocalBookTable.Sources()
 
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var openedMobiBook: MobiBook? = null
@@ -223,7 +230,7 @@ class MobiFile(var book: Book) : AutoCloseable {
             it.attr("src", "recindex:$recindex")
         }
 
-        return format(soup)
+        return format(soup, chapter.url)
     }
 
     private fun getContentKF8(kf8Book: KF8Book, chapter: BookChapter): String? {
@@ -256,15 +263,14 @@ class MobiFile(var book: Book) : AutoCloseable {
         soup.select("title").remove()
         soup.select("[style*=display:none]").remove()
 
-        return format(soup)
+        return format(soup, chapter.url)
     }
 
-    private fun format(soup: Document): String {
+    private fun format(soup: Document, url: String): String {
         val tables = soup.select("table")
-        if (tables.isNotEmpty()) {
-            soup.select("style,script").remove()
-            LocalBookTable.preserve(tables)
-        }
+        if (tables.isNotEmpty()) soup.select("style,script").remove()
+        // Unlike EPUB, the MOBI path keeps escaped entities in its plain text.
+        tableSources.remember(url, LocalBookTable.preserve(tables, keepEntities = true))
         return HtmlFormatter.formatKeepImg(soup.outerHtml())
             .replace(xmlDeclarationRegex, "")
             .replace(doctypeDeclarationRegex, "")
@@ -331,6 +337,7 @@ class MobiFile(var book: Book) : AutoCloseable {
     }
 
     override fun close() {
+        tableSources.clear()
         val openedBook = openedMobiBook
         val descriptor = fileDescriptor
         openedMobiBook = null
