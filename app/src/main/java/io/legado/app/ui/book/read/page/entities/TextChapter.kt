@@ -37,6 +37,7 @@ data class TextChapter(
     val effectiveReplaceRules: List<ReplaceRule>?,
     val hasBodyContent: Boolean = true,
     val isTransient: Boolean = false,
+    val contentLoadFailed: Boolean = false,
 ) : LayoutProgressListener {
 
     // Layout appends from IO while reading, navigation and progress query from the main thread.
@@ -269,6 +270,8 @@ data class TextChapter(
         startPos: Int,
         pageEndIndex: Int = pages.lastIndex
     ): String {
+        // HTTP speech prefetch also reads this method before the current chapter finishes.
+        if (contentLoadFailed) return ""
         val stringBuilder = StringBuilder()
         if (pages.isNotEmpty()) {
             for (index in pageIndex..min(pageEndIndex, pages.lastIndex)) {

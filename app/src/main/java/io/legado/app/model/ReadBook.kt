@@ -1172,7 +1172,8 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         callBack?.pageChanged()
         curTextChapter?.let {
-            if (updateReadAloud && BaseReadAloudService.isRun && it.isCompleted) {
+            // A prefetched error page can become current while its layout is still running.
+            if (updateReadAloud && BaseReadAloudService.isRun && (it.isCompleted || it.contentLoadFailed)) {
                 if (!syncReadAloudFollow) {
                     if (!restartReadAloudFromVisiblePage) {
                         ReadAloud.detachReadAloudFollow()
@@ -1205,7 +1206,7 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         book ?: return
         val textChapter = curTextChapter ?: return
-        if (textChapter.isCompleted) {
+        if (textChapter.isCompleted || textChapter.contentLoadFailed) {
             if (AppConfig.paragraphReadMode) {
                 if (BaseReadAloudService.isRun && !ReadAloud.followReadAloudPosition) return
                 ReadAloud.playParagraph(
@@ -1399,7 +1400,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     contentLoadFinish(
                         book,
                         chapter,
-                        it,
+                        ChapterLoadResult(it),
                         upContent,
                         resetPageOffset,
                         readPositionVersion = readPositionVersion,
@@ -1431,7 +1432,8 @@ object ReadBook : CoroutineScope by MainScope() {
         val contentToken = BookHelp.contentSaveToken(book, chapter)
         if (addLoading(index)) {
             try {
-                val content = BookHelp.getContent(book, chapter) ?: downloadAwait(chapter)
+                val content = BookHelp.getContent(book, chapter)?.let { ChapterLoadResult(it) }
+                    ?: downloadAwait(chapter)
                 contentLoadFinishAwait(
                     book,
                     chapter,
@@ -1502,7 +1504,7 @@ object ReadBook : CoroutineScope by MainScope() {
             contentLoadFinish(
                 book,
                 chapter,
-                "加载正文失败\n$msg",
+                ChapterLoadResult("加载正文失败\n$msg", failed = true),
                 resetPageOffset = resetPageOffset,
                 readPositionVersion = readPositionVersion,
                 success = success
@@ -1510,14 +1512,14 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private suspend fun downloadAwait(chapter: BookChapter): String {
+    private suspend fun downloadAwait(chapter: BookChapter): ChapterLoadResult {
         val book = book!!
         val bookSource = bookSource
         if (bookSource != null) {
-            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter)
+            return CacheBook.getOrCreate(bookSource, book).downloadResultAwait(chapter)
         } else {
             val msg = if (book.isLocal) "无内容" else "没有书源"
-            return "加载正文失败\n$msg"
+            return ChapterLoadResult("加载正文失败\n$msg", failed = true)
         }
     }
 
@@ -1537,10 +1539,10 @@ object ReadBook : CoroutineScope by MainScope() {
      * 内容加载完成
      */
     @Synchronized
-    fun contentLoadFinish(
+    internal fun contentLoadFinish(
         book: Book,
         chapter: BookChapter,
-        content: String,
+        content: ChapterLoadResult,
         upContent: Boolean = true,
         resetPageOffset: Boolean,
         canceled: Boolean = false,
@@ -1560,12 +1562,11 @@ object ReadBook : CoroutineScope by MainScope() {
         chapterLoadingJobs[chapter.index]?.cancel()
         val job = Coroutine.async(this, start = CoroutineStart.LAZY) {
             ensureContentCurrent(book, contentToken)
-            val (displayTitle, contents) = processChapterContent(book, chapter, content)
+            val (displayTitle, contents) = processChapterContent(book, chapter, content.text)
             ensureActive()
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this, book, chapter, displayTitle, contents, simulatedChapterSize,
-                hasBodyContent = contents.textList.isNotEmpty() &&
-                        !content.isContentLoadFailurePlaceholder(),
+                contentLoadFailed = content.failed,
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> curChapterLoadingLock.withLock {
@@ -1674,10 +1675,10 @@ object ReadBook : CoroutineScope by MainScope() {
         job.start()
     }
 
-    suspend fun contentLoadFinishAwait(
+    internal suspend fun contentLoadFinishAwait(
         book: Book,
         chapter: BookChapter,
-        content: String,
+        content: ChapterLoadResult,
         upContent: Boolean = true,
         resetPageOffset: Boolean,
         readPositionVersion: Long? = null,
@@ -1693,11 +1694,10 @@ object ReadBook : CoroutineScope by MainScope() {
         val shouldResetPageOffset = resetPageOffset &&
             shouldApplyReadPositionReset(readPositionVersion)
         kotlin.runCatching {
-            val (displayTitle, contents) = processChapterContent(book, chapter, content)
+            val (displayTitle, contents) = processChapterContent(book, chapter, content.text)
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this@ReadBook, book, chapter, displayTitle, contents, simulatedChapterSize,
-                hasBodyContent = contents.textList.isNotEmpty() &&
-                        !content.isContentLoadFailurePlaceholder(),
+                contentLoadFailed = content.failed,
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> {
@@ -2262,9 +2262,6 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
 }
-
-internal fun String.isContentLoadFailurePlaceholder(): Boolean =
-    startsWith("获取正文失败\n") || startsWith("加载正文失败\n")
 
 internal fun BookHighlight.isForBook(book: Book?): Boolean {
     return book != null && bookUrl == book.bookUrl
