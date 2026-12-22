@@ -1,11 +1,11 @@
 package io.legado.app.api
 
+import io.legado.app.ProjectSources.repo as readProjectFile
 import io.legado.app.api.controller.BookSourceController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class JsSourceWebApiContractTest {
 
@@ -350,7 +350,8 @@ class JsSourceWebApiContractTest {
         assertTrue(api.contains("text/plain; charset=utf-8"))
         assertTrue(api.contains("去除脚本文本首尾空白"))
         assertTrue(api.contains("X-Legado-Token"))
-        assertTrue(api.contains("其他设置"))
+        assertTrue(api.contains("其它设置"))
+        assertTrue(api.contains("当前访问令牌"))
         assertTrue(api.contains("Web 与 MCP 访问令牌"))
         assertTrue(api.contains("Sec-WebSocket-Protocol"))
         assertTrue(api.contains("读取任何 WebSocket 帧前"))
@@ -363,7 +364,7 @@ class JsSourceWebApiContractTest {
         assertTrue(api.contains("/getHttpLogs?limit=50"))
         assertTrue(api.contains("/getHttpLog?id=1"))
         assertTrue(api.contains("8 KiB"))
-        assertTrue(api.contains("X-Legado-Token = 设置中配置的令牌"))
+        assertTrue(api.contains("X-Legado-Token = 当前访问令牌"))
         assertTrue(updateLog.contains("Web API 新增带令牌保护的纯 JavaScript 单文件书源保存接口"))
         assertTrue(backupConfig.contains("PreferKey.jsSourceApiToken"))
         assertTrue(manifest.contains("@xml/backup_rules"))
@@ -479,16 +480,6 @@ class JsSourceWebApiContractTest {
         assertTrue(saveIndex > jsIndex)
         assertTrue(debugApiIndex > saveIndex)
         assertTrue(debug.contains("store.changeCurrentSource(data.data)"))
-    }
-
-    private fun readProjectFile(path: String): String {
-        val userDirectory = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
-        val repositoryRoot = generateSequence(userDirectory) { it.parentFile }
-            .firstOrNull { File(it, "app/src/main").isDirectory }
-        requireNotNull(repositoryRoot) { "Repository root not found from $userDirectory" }
-        val file = File(repositoryRoot, path)
-        require(file.isFile) { "Project file not found: $file" }
-        return file.readText()
     }
 
     private fun assertDebugSocketFailureReleasesOwner(source: String) {

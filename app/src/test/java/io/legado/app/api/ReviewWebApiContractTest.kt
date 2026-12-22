@@ -1,6 +1,7 @@
 package io.legado.app.api
 
 import com.google.gson.JsonParser
+import io.legado.app.ProjectSources
 import io.legado.app.api.controller.rewriteLegacyReviewImages
 import io.legado.app.api.controller.rewriteLegacyReviewResult
 import io.legado.app.utils.GSON
@@ -8,7 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class ReviewWebApiContractTest {
 
@@ -191,11 +191,5 @@ class ReviewWebApiContractTest {
         assertEquals("<span>3</span>", resultJson["refferContent"].asString)
     }
 
-    private fun readProjectFile(path: String): String {
-        val userDirectory = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
-        val repositoryRoot = generateSequence(userDirectory) { it.parentFile }
-            .firstOrNull { File(it, "app/src/main").isDirectory }
-        requireNotNull(repositoryRoot) { "Repository root not found from $userDirectory" }
-        return File(repositoryRoot, path).readText().replace("\r\n", "\n")
-    }
+    private fun readProjectFile(path: String) = ProjectSources.repo(path).replace("\r\n", "\n")
 }

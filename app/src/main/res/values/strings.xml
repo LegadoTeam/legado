@@ -110,6 +110,10 @@
     <string name="web_service_desc">Web edit source and read book</string>
     <string name="mcp_service">MCP service</string>
     <string name="mcp_service_desc">Source development tools</string>
+    <string name="web_service_auto_start">Auto-start Web service</string>
+    <string name="mcp_service_auto_start">Auto-start MCP service</string>
+    <string name="service_auto_start_summary">Start when you open the app on this device. If you stop the service, it stays off until the app restarts.</string>
+    <string name="service_auto_start_failed">Could not start %s automatically</string>
     <string name="mcp_service_token_required">Configure the Web and MCP access token before starting MCP</string>
     <string name="mcp_service_token_invalid">MCP access token is missing or incorrect</string>
     <string name="mcp_service_start_failed">MCP service failed to start</string>
@@ -1080,6 +1084,7 @@
     <string name="cover_book_progress">Overlay Cloud Progress</string>
     <string name="current_progress_exceeds_cloud">The current progress exceeds the cloud progress. Do you want to synchronize?</string>
     <string name="cloud_progress_exceeds_current">The cloud progress exceeds the current progress. Do you want to synchronize?</string>
+    <string name="cloud_progress_differs">The cloud reading position differs. Use it on this device?</string>
     <string name="sync_book_progress_t">Synchronous reading progress</string>
     <string name="sync_book_progress_s">Synchronize reading progress when entering / exiting the reading interface</string>
     <string name="sync_book_progress_plus_t">Sync Enhancement</string>

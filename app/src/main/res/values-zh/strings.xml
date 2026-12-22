@@ -108,6 +108,10 @@
     <string name="web_service_desc">用浏览器写源或看书</string>
     <string name="mcp_service">MCP 服务</string>
     <string name="mcp_service_desc">书源开发工具</string>
+    <string name="web_service_auto_start">自动开启 Web 服务</string>
+    <string name="mcp_service_auto_start">自动开启 MCP 服务</string>
+    <string name="service_auto_start_summary">仅在本机生效。每次冷启动进入前台时尝试一次，手动关闭后本次不再开启。</string>
+    <string name="service_auto_start_failed">无法自动开启%s</string>
     <string name="mcp_service_token_required">请先配置 Web 与 MCP 访问令牌</string>
     <string name="mcp_service_token_invalid">MCP 访问令牌未配置或不正确</string>
     <string name="mcp_service_start_failed">MCP 服务启动失败</string>
@@ -1504,6 +1508,7 @@
     <string name="show_bookshelf_fast_scroller">显示快速滚动条</string>
     <string name="export_all_use_book_source">导出所有书的书源</string>
     <string name="cloud_progress_exceeds_current">云端进度超过当前进度，是否同步？</string>
+    <string name="cloud_progress_differs">云端阅读位置与本地不同，是否拉取云端进度？</string>
     <string name="keep_enable">保留启用状态</string>
     <string name="preview_image_by_click">点击预览图片</string>
     <string name="screen_portrait_reversed">反向竖屏</string>

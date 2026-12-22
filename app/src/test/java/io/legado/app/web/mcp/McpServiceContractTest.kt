@@ -2,6 +2,7 @@ package io.legado.app.web.mcp
 
 import com.script.rhino.runScriptWithContext
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.parseHelpSections
 import io.legado.app.model.jsSource.JsSourceEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -95,6 +96,13 @@ class McpServiceContractTest {
             ),
             names,
         )
+        val reference = projectFile("app/src/main/assets/web/help/md/mcpHelp.md")
+        val documentedNames = Regex("""(?m)^- `([^`]+)` """)
+            .findAll(reference)
+            .map { it.groupValues[1] }
+            .toList()
+        assertEquals("Document each registered tool once", names.sorted(), documentedNames.sorted())
+
         val getCookiesTool = tools.substringAfter("name = \"get_cookies\"")
             .substringBefore("name = \"set_cookie\"")
         assertTrue(getCookiesTool.contains("CookieManager.getCookieNoSession"))
@@ -288,6 +296,18 @@ class McpServiceContractTest {
     }
 
     @Test
+    fun `MCP connection steps are visible together in the app help table of contents`() {
+        val help = projectFile("app/src/main/assets/web/help/md/appHelp.md")
+        val section = parseHelpSections(help).single { it.depth == 0 && it.title == "MCP 服务" }
+        listOf(
+            "Streamable HTTP", "`${McpAccess.PATH}`", McpAccess.TOKEN_HEADER,
+            "当前访问令牌", "手动访问令牌", "legado://help/mcpHelp",
+        ).forEach { item ->
+            assertTrue("Missing from MCP section: $item", item in section.markdown)
+        }
+    }
+
+    @Test
     fun `bundled help resource uris are unique valid and readable`() {
         val files = projectPath("app/src/main/assets/web/help/md")
             .listFiles { file -> file.isFile && file.extension == "md" }
@@ -301,6 +321,14 @@ class McpServiceContractTest {
         val uris = resources.values
         assertEquals(uris.size, uris.distinct().size)
         assertTrue(uris.any { it.toString() == "legado://help/rssRuleHelp" })
+        val reference = resources.keys.single { it.name == "mcpHelp.md" }
+        assertEquals(URI("legado://help/mcpHelp"), resources.getValue(reference))
+        val markdown = reference.readText()
+        assertTrue(parseHelpSections(markdown).size >= 2)
+        Regex("""`(legado://help/[^`]+)`""").findAll(markdown).forEach { link ->
+            val uri = URI(link.groupValues[1])
+            assertTrue("Unknown help resource: $uri", uri in uris)
+        }
         assertTrue(
             resources.all { (file, uri) ->
                 uri.scheme == "legado" &&

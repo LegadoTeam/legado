@@ -47,6 +47,9 @@ object AppWebDav {
     private val exportsWebDavUrl get() = "${rootWebDavUrl}books/"
     private val bgWebDavUrl get() = "${rootWebDavUrl}background/"
 
+    private var authorizedProgressUrl: String? = null
+
+    @Volatile
     var authorization: Authorization? = null
         private set
 
@@ -83,6 +86,7 @@ object AppWebDav {
             val password = appCtx.getPrefString(PreferKey.webDavPassword)
             if (!account.isNullOrEmpty() && !password.isNullOrEmpty()) {
                 val mAuthorization = Authorization(account, password)
+                val progressUrl = bookProgressUrl
                 checkAuthorization(mAuthorization)
                 WebDav(rootWebDavUrl, mAuthorization).makeAsDir()
                 WebDav(bookProgressUrl, mAuthorization).makeAsDir()
@@ -90,6 +94,7 @@ object AppWebDav {
                 WebDav(bgWebDavUrl, mAuthorization).makeAsDir()
                 val rootBooksUrl = "${rootWebDavUrl}books/"
                 defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, mAuthorization)
+                authorizedProgressUrl = progressUrl
                 authorization = mAuthorization
             }
         }
@@ -331,6 +336,35 @@ object AppWebDav {
         return UrlUtil.replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"
     }
 
+    internal suspend fun syncEnhancedProgress(
+        local: BookProgress, pendingTime: Long?, current: () -> Boolean
+    ): ProgressResult? {
+        val auth = authorization ?: return null
+        if (!NetworkUtils.isAvailable() || !current()) return null
+        val url = getProgressUrl(local.name, local.author)
+        fun valid() = auth === authorization && current() && authorizedProgressUrl == bookProgressUrl &&
+            url == getProgressUrl(local.name, local.author) &&
+            auth.username == appCtx.getPrefString(PreferKey.webDavAccount) &&
+            auth.password == appCtx.getPrefString(PreferKey.webDavPassword)
+        if (!valid()) return null
+        val file = WebDav(url, auth)
+        val remote = try {
+            file.downloadForUpdate()
+        } catch (e: WebDavException) {
+            if (e.responseCode != 404) throw e
+            null
+        }
+        if (!valid()) return null
+        val cloud = remote?.let { parseEnhancedProgress(it.bytes, local.name, local.author) }
+        val decision = progressDecision(local, cloud, pendingTime, System.currentTimeMillis(), remote?.modifiedAt)
+        if (decision == ProgressResult.Uploaded) {
+            val condition = if (remote == null) "If-None-Match" to "*" else remote.condition
+            if (!valid()) return null
+            file.upload(GSON.toJson(local).toByteArray(), "application/json", condition)
+        }
+        return decision.takeIf { valid() }
+    }
+
     /**
      * 获取书籍进度
      */
@@ -354,30 +388,59 @@ object AppWebDav {
     suspend fun downloadAllBookProgress() {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, authorization).listFiles()
+        val enhanced = AppConfig.syncBookProgressPlus
+        val progressUrl = bookProgressUrl
+        fun current() = this.authorization === authorization &&
+            progressUrl == authorizedProgressUrl && progressUrl == bookProgressUrl &&
+            AppConfig.syncBookProgress && AppConfig.syncBookProgressPlus == enhanced &&
+            authorization.username == appCtx.getPrefString(PreferKey.webDavAccount) &&
+            authorization.password == appCtx.getPrefString(PreferKey.webDavPassword)
+        if (!current()) return
+        val bookProgressFiles = WebDav(progressUrl, authorization).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach {
             map[it.displayName] = it
         }
         appDb.bookDao.all.forEach { book ->
+            if (!current()) return
             val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName] ?: return@forEach
+            // WebDav.listFiles decodes display names. Only the request URL is escaped.
+            val webDavFile = if (enhanced) {
+                map["${book.name}_${book.author}".normalizeFileName() + ".json"]
+            } else map[progressFileName]
+            if (webDavFile == null) return@forEach
             if (webDavFile.lastModify <= book.syncTime) {
                 //本地同步时间大于上传时间不用同步
                 return@forEach
             }
-            getBookProgress(book)?.let { bookProgress ->
-                if (bookProgress.durChapterIndex > book.durChapterIndex
-                    || (bookProgress.durChapterIndex == book.durChapterIndex
-                            && bookProgress.durChapterPos > book.durChapterPos)
-                ) {
-                    book.durChapterIndex = bookProgress.durChapterIndex
-                    book.durChapterPos = bookProgress.durChapterPos
-                    book.durChapterTitle = bookProgress.durChapterTitle
-                    book.durChapterTime = bookProgress.durChapterTime
-                    book.syncTime = System.currentTimeMillis()
-                    book.update()
-                }
+            val progress = if (enhanced) {
+                if (EnhancedProgressSync.hasPendingChange(book)) return@forEach
+                runCatchingCancellable {
+                    val bytes = WebDav(progressUrl + progressFileName, authorization).download()
+                    parseEnhancedProgress(bytes, book.name, book.author)
+                }.onFailure {
+                    AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+                }.getOrNull() ?: return@forEach
+            } else getBookProgress(book) ?: return@forEach
+            // A later chapter alone cannot establish freshness after a backward turn.
+            val now = System.currentTimeMillis()
+            if (enhanced && (progress.durChapterTime <= book.durChapterTime ||
+                    progress.durChapterTime > now)) return@forEach
+            if (progress.durChapterIndex < book.durChapterIndex ||
+                (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos <= book.durChapterPos)
+            ) return@forEach
+            // The reader can change position or switch sync modes while the GET is in flight.
+            appDb.runInTransaction {
+                val latest = appDb.bookDao.getBook(book.bookUrl) ?: return@runInTransaction
+                if (!current() || latest.syncTime != book.syncTime ||
+                    BookProgress(latest) != BookProgress(book) || EnhancedProgressSync.hasPendingChange(latest)
+                ) return@runInTransaction
+                latest.durChapterIndex = progress.durChapterIndex
+                latest.durChapterPos = progress.durChapterPos
+                latest.durChapterTitle = progress.durChapterTitle
+                latest.durChapterTime = progress.durChapterTime
+                latest.syncTime = now
+                latest.update()
             }
         }
     }
