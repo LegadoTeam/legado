@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.widget.TextView
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceGroupAdapter
@@ -169,9 +170,15 @@ class MyPageCustomizationTest {
                     assertTrue(position >= 0)
                     (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, list.height / 4)
                 }
-                onView(withText(R.string.web_service_auto_start)).check(matches(isCompletelyDisplayed()))
-                    .perform(click())
-                onView(withText(R.string.mcp_service_auto_start)).check(matches(isCompletelyDisplayed()))
+                for (title in listOf(R.string.web_service_auto_start, R.string.mcp_service_auto_start)) {
+                    onView(withText(title)).check(matches(isCompletelyDisplayed())).check { view, error ->
+                        if (error != null) throw error
+                        val layout = (view as TextView).layout
+                        assertTrue(layout.lineCount > 0)
+                        assertEquals(0, layout.getEllipsisCount(0))
+                    }
+                }
+                onView(withText(R.string.web_service_auto_start)).perform(click())
                 settings.onActivity {
                     val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
                         as OtherConfigFragment
