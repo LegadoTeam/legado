@@ -173,6 +173,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             return oldItem.isReply == newItem.isReply &&
                     oldItem.parentKey == newItem.parentKey &&
                     oldItem.name == newItem.name &&
+                    oldItem.replyToId == newItem.replyToId &&
                     oldItem.replyToName == newItem.replyToName &&
                     oldItem.content == newItem.content &&
                     oldItem.time == newItem.time &&
@@ -712,6 +713,10 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
             append('|')
             append(item.name.orEmpty())
             append('|')
+            if (isReply) {
+                append(item.replyToId.orEmpty())
+                append('|')
+            }
             append(item.replyToName.orEmpty())
             append('|')
             append(item.content.orEmpty())
@@ -808,6 +813,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
         val time: String?,
         val likeCount: Int?,
         val isReply: Boolean,
+        val replyToId: String? = null,
         val itemType: Int = TYPE_NORMAL,
         val parentKey: String? = null,
         val moreCount: Int = 0,
@@ -830,7 +836,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
                     (item.replyCount ?: 0) > loadedReplyCount
 
             if (isExpanded) {
-                item.replies.forEach { reply ->
+                item.repliesForDisplay().forEach { reply ->
                     list.add(reply.toUiItem(isReply = true, parentKey = parentKey))
                 }
             }
@@ -876,6 +882,7 @@ class ReviewDetailDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
         avatar = avatar,
         name = name,
         replyToName = replyToName,
+        replyToId = replyToId,
         badges = badges,
         content = content,
         imageUrl = imageUrl,
