@@ -722,19 +722,28 @@ object ChapterProvider {
         if (width <= 0 || height <= 0) {
             return
         }
-        if (width != viewWidth || height != viewHeight) {
-            if (width == viewWidth) {
-                upViewSizeRunnable = handler.postDelayed(300) {
-                    upViewSizeRunnable = null
-                    notifyViewSizeChange(width, height)
-                }
-            } else {
+        // A newer measurement supersedes any pending height, even when the width changes.
+        cancelPendingViewSize()
+        if (width != viewWidth) {
+            notifyViewSizeChange(width, height)
+        } else if (height != viewHeight) {
+            upViewSizeRunnable = handler.postDelayed(300) {
+                upViewSizeRunnable = null
                 notifyViewSizeChange(width, height)
             }
-        } else if (upViewSizeRunnable != null) {
-            handler.removeCallbacks(upViewSizeRunnable!!)
-            upViewSizeRunnable = null
         }
+    }
+
+    internal fun applyPendingViewSize() {
+        val update = upViewSizeRunnable ?: return
+        cancelPendingViewSize()
+        update.run()
+    }
+
+    internal fun cancelPendingViewSize() {
+        val update = upViewSizeRunnable ?: return
+        handler.removeCallbacks(update)
+        upViewSizeRunnable = null
     }
 
     private fun notifyViewSizeChange(width: Int, height: Int) {
