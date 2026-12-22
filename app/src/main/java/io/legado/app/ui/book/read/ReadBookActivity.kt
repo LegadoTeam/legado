@@ -3395,7 +3395,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                     )
                 ) {
                     ReadBook.curTextChapter?.let { textChapter ->
+                        val previous = ReadBook.durChapterPos
                         ReadBook.durChapterPos = chapterStart
+                        if (previous != chapterStart && lastReadAloudChapterIndex == ReadBook.durChapterIndex) {
+                            ReadBook.markProgressChanged()
+                        }
                         val pageIndex = ReadBook.durPageIndex
                         val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
                         val page = textChapter.getPage(pageIndex)

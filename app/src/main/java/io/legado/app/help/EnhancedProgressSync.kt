@@ -21,9 +21,19 @@ internal class EnhancedProgressSync {
 
     fun moved(book: Book?, chapter: Int, position: Int, time: Long = System.currentTimeMillis()) {
         revision.incrementAndGet()
-        if (book == null || chapter < 0 || position < 0 || position == Int.MAX_VALUE) return
+        if (book == null || chapter < 0 || position < 0) return
         val key = progressKey(book) ?: return
         LocalConfig.edit().putString(key, "$chapter:$position:$time").apply()
+    }
+
+    // A backward turn can precede layout. Retain the navigation time, never upload the sentinel.
+    fun resolveChapterEnd(book: Book, chapter: Int, position: Int): Boolean {
+        val key = progressKey(book) ?: return false
+        val time = pendingTime(key, chapter, Int.MAX_VALUE) ?: return false
+        if (position < 0 || position == Int.MAX_VALUE) return false
+        revision.incrementAndGet()
+        LocalConfig.edit().putString(key, "$chapter:$position:$time").apply()
+        return true
     }
 
     fun accepted(book: Book?) {

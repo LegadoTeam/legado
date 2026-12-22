@@ -71,6 +71,7 @@ class BackupOptionsTest {
     @Volatile private var failAuthorization = false
     @Volatile private var progressResponse: (() -> NanoHTTPD.Response)? = null
     @Volatile private var putCondition: String? = null
+    @Volatile private var conflict = false
     private var scenario: ActivityScenario<ConfigActivity>? = null
     private val defaultArchive = File(context.externalFiles, "backup.zip")
     private var savedDefaultArchive: ByteArray? = null
@@ -85,6 +86,8 @@ class BackupOptionsTest {
             session.parseBody(files)
             if (session.method == Method.PUT) {
                 putCondition = session.headers["if-match"] ?: session.headers["if-none-match"]
+                if (conflict) return newFixedLengthResponse(Response.Status.PRECONDITION_FAILED,
+                    "text/plain", "changed during sync")
                 upload = files["content"]?.let { File(it).readBytes() }
                 return newFixedLengthResponse(if (failUpload) Response.Status.INTERNAL_ERROR else Response.Status.CREATED,
                     "text/plain", "upload")
@@ -158,6 +161,30 @@ class BackupOptionsTest {
         assertFalse(EnhancedProgressSync.hasPendingChange(book))
     }
 
+    @Test fun enhancedSyncWaitsForThePreviousChapterLayoutAndRetainsTheTurnTime() {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+        val sync = EnhancedProgressSync()
+        val cloud = BookProgress(book).copy(durChapterIndex = 14, durChapterTime = 1)
+        progressResponse = {
+            NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud)).apply { addHeader("ETag", "\"v1\"") }
+        }
+        val time = System.currentTimeMillis() - 10000
+        sync.moved(book, 7, Int.MAX_VALUE, time)
+        sync.sync(book, 7, Int.MAX_VALUE, null, null, null) { true }
+        assertFalse(sync.resolveChapterEnd(book, 6, 30))
+        assertTrue(sync.resolveChapterEnd(book, 7, 40))
+        assertFalse(sync.resolveChapterEnd(book, 7, 50))
+        val sent = CountDownLatch(1)
+        sync.sync(book, 7, 40, null, { sent.countDown() }, null) { true }
+        assertTrue(sent.await(10, TimeUnit.SECONDS))
+        val saved = GSON.fromJson(String(checkNotNull(upload)), BookProgress::class.java)
+        assertEquals(40, saved.durChapterPos)
+        assertEquals(time, saved.durChapterTime)
+        assertEquals(1, requests.count { it.startsWith("GET ") })
+        assertEquals(1, requests.count { it.startsWith("PUT ") })
+    }
+
     @Test fun enhancedSyncDistinguishesMissingFromFailedOrStaleGets() = runBlocking(Dispatchers.IO) {
         val local = BookProgress(book)
         for (status in listOf(NanoHTTPD.Response.Status.BAD_REQUEST, NanoHTTPD.Response.Status.INTERNAL_ERROR,
@@ -186,6 +213,25 @@ class BackupOptionsTest {
         preferences.edit().remove(PreferKey.webDavPassword).commit()
         assertNull(AppWebDav.syncEnhancedProgress(local, null) { true })
         assertEquals(1, requests.count { it.startsWith("PUT ") })
+    }
+
+    @Test fun enhancedSyncNeverRetriesAConflictingWriteWithoutTheValidator() = runBlocking(Dispatchers.IO) {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, true).commit()
+        val cloud = BookProgress(book).copy(durChapterIndex = 14, durChapterTime = 1)
+        progressResponse = {
+            NanoHTTPD.newFixedLengthResponse(GSON.toJson(cloud)).apply { addHeader("ETag", "\"old\"") }
+        }
+        conflict = true
+        val time = System.currentTimeMillis()
+        val local = BookProgress(book).copy(durChapterTime = time)
+        EnhancedProgressSync().moved(book, local.durChapterIndex, local.durChapterPos, time)
+        val failure = runCatching { AppWebDav.syncEnhancedProgress(local, time) { true } }.exceptionOrNull()
+        assertEquals(412, (failure as? io.legado.app.lib.webdav.WebDavException)?.responseCode)
+        assertEquals("\"old\"", putCondition)
+        assertEquals(1, requests.count { it.startsWith("PUT ") })
+        assertNull(upload)
+        assertTrue(EnhancedProgressSync.hasPendingChange(book))
     }
 
     @Test fun manualChoiceConfirmsBeforeCreatingLocalAndWebDavArchives() {

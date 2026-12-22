@@ -826,6 +826,25 @@ object ReadBook : CoroutineScope by MainScope() {
         nextTextChapter?.clearSearchResult()
     }
 
+    /** Background speech saves the spoken paragraph without moving the visible reader. */
+    fun syncAloudProgress() {
+        if (!AppConfig.syncBookProgressPlus) return uploadProgress()
+        val current = book ?: return
+        if (!AppConfig.paragraphReadMode || paragraphReaderVisibleSession != 0L) {
+            syncProgress()
+            return
+        }
+        executor.execute {
+            if (book !== current || paragraphReaderVisibleSession != 0L) return@execute
+            val chapter = current.durChapterIndex
+            val position = current.durChapterPos
+            enhancedSync.sync(current, chapter, position, null, null, null) {
+                book === current && paragraphReaderVisibleSession == 0L &&
+                    current.durChapterIndex == chapter && current.durChapterPos == position
+            }
+        }
+    }
+
     fun uploadProgress(toast: Boolean = false, successAction: (() -> Unit)? = null) {
         book?.let {
             launch(IO) {
@@ -1838,6 +1857,13 @@ object ReadBook : CoroutineScope by MainScope() {
         ensureContentCurrent(book, token)
         ensureActive()
         if (textChapter.isCompleted && isActiveTextChapter(textChapter)) {
+            if (curTextChapter === textChapter && durChapterIndex == textChapter.chapter.index &&
+                durChapterPos == Int.MAX_VALUE && !textChapter.isTransient && textChapter.pageSize > 0 &&
+                enhancedSync.resolveChapterEnd(book, durChapterIndex, textChapter.lastReadLength)
+            ) {
+                durChapterPos = textChapter.lastReadLength
+                saveRead()
+            }
             postEvent(EventBus.TEXT_CHAPTER_READY, textChapter)
         }
     }
@@ -1905,6 +1931,9 @@ object ReadBook : CoroutineScope by MainScope() {
             runCatching {
                 val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
                     ?.takeIf { it.url == anchor.chapterUrl } ?: return@runCatching
+                if (book.durChapterIndex != chapterIndex || book.durChapterPos != chapterPosition) {
+                    enhancedSync.moved(book, chapterIndex, chapterPosition, time)
+                }
                 book.lastCheckCount = 0
                 book.durChapterTime = time
                 book.durChapterIndex = chapterIndex
