@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View
 import android.view.MenuItem
 import android.widget.TextView
@@ -20,11 +21,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
+import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,8 +41,10 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.widget.dialog.CodeDialog
+import io.legado.app.ui.widget.text.AutoCompleteTextView
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
+import org.hamcrest.Matchers.equalTo
 import org.hamcrest.Matchers.not
 import org.hamcrest.Description
 import org.hamcrest.TypeSafeMatcher
@@ -52,6 +57,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class SourceImportFilterUiTest {
@@ -284,6 +290,66 @@ class SourceImportFilterUiTest {
                 host.click(R.id.tv_cancel)
                 host.awaitFinished()
             }
+        }
+    }
+
+    @Test fun customGroupInputFitsLargeTextAndImportsTheFullSingleLine() {
+        val suggestion = "Group-${id.take(8)}"
+        appDb.rssSourceDao.insert(source(true, url("group/seed"), group = suggestion) as RssSource)
+        val target = url("group/long")
+        val longName = "长分组名称".repeat(24)
+        withImport(true, listOf(source(true, target))) { host ->
+            host.menu(R.id.menu_remember_source_group)
+            host.inspectGroupDialog(null, false)
+            val editor = onView(withId(R.id.edit_view)).inRoot(isDialog())
+            val evidence = File(context.getExternalFilesDir("ui-regression"), "source-group-input.txt")
+            lateinit var input: AutoCompleteTextView
+            editor.check { view, error ->
+                if (error != null) throw error
+                input = view as AutoCompleteTextView
+            }
+            screenshot("source-group-input")
+            val dimensions = main {
+                // Recreate the former wrap_content input with the dialog's theme and width.
+                val previous = AutoCompleteTextView(input.context)
+                previous.measure(View.MeasureSpec.makeMeasureSpec(input.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val density = input.resources.displayMetrics.density
+                val report = "density=$density width=${input.width}px " +
+                    "previousWrapContent=${previous.measuredHeight}px current=${input.height}px"
+                assertTrue(report, previous.measuredHeight > 0)
+                assertTrue(report, input.height >= (48 * density).roundToInt())
+                assertEquals((12 * density).roundToInt(), input.paddingStart)
+                assertEquals(input.paddingStart, input.paddingEnd)
+                assertEquals((6 * density).roundToInt(), input.paddingTop)
+                assertEquals(input.paddingTop, input.paddingBottom)
+                report
+            }
+            evidence.writeText("$dimensions\n")
+            editor.check(matches(isCompletelyDisplayed())).perform(click())
+            await("Group suggestions did not open") { main { input.isPopupShowing } }
+            screenshot("source-group-dropdown")
+            onData(equalTo<Any>(suggestion)).inRoot(isPlatformPopup()).perform(click())
+            editor.check(matches(withText(suggestion)))
+
+            main { input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f) }
+            editor.perform(replaceText(longName), closeSoftKeyboard())
+                .check(matches(isCompletelyDisplayed()))
+            screenshot("source-group-large-text")
+            evidence.appendText(main {
+                val layout = checkNotNull(input.layout)
+                val available = input.height - input.compoundPaddingTop - input.compoundPaddingBottom
+                val report = "36sp height=${input.height}px text=${layout.height}px available=${available}px"
+                assertEquals(1, layout.lineCount)
+                assertTrue(report, layout.getLineWidth(0) > input.width)
+                assertTrue(report, layout.height <= available)
+                report
+            })
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+            host.group(longName, false)
+            assertEquals(longName, AppConfig.importLastGroup)
+            host.click(R.id.tv_ok)
+            await("Long group name was not imported intact") { storedGroup(true, target) == longName }
         }
     }
 
