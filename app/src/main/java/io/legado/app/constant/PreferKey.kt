@@ -3,6 +3,10 @@ package io.legado.app.constant
 @Suppress("ConstPropertyName")
 object PreferKey {
 
+    const val paragraphReadMode = "paragraphReadMode"
+    const val paragraphReadControls = "paragraphReadControls"
+    const val paragraphReadProgress = "paragraphReadProgress"
+
     const val myMoreItems = "myMoreItems"
     const val language = "language"
     const val fontScale = "fontScale"
@@ -188,6 +192,7 @@ object PreferKey {
     const val tocCountWords = "tocCountWords"
     const val enableReadRecord = "enableReadRecord"
     const val enableRssReadRecord = "enableRssReadRecord"
+    const val bookMetadataSync = "bookMetadataSync"
     const val localBookImportSort = "localBookImportSort"
     const val customWelcome = "customWelcome"
     const val welcomeShowTime = "welcomeShowTime"
@@ -213,11 +218,16 @@ object PreferKey {
     const val noAnimScrollPage = "noAnimScrollPage"
     const val webDavDeviceName = "webDavDeviceName"
     const val webDavBookAutoRestore = "webDavBookAutoRestore"
+    const val webDavBackupKeepCount = "webDavBackupKeepCount"
+    const val webDavBookAutoUpload = "webDavBookAutoUpload"
     const val webServiceWakeLock = "webServiceWakeLock"
     const val audioPlayWakeLock = "audioPlayWakeLock"
     const val readAloudWakeLock = "readAloudWakeLock"
     const val showLastUpdateTime = "showLastUpdateTime"
     const val showSearchReadRecord = "showSearchReadRecord"
+    const val contentSearchScope = "contentSearchScope"
+    const val contentSearchReplace = "contentSearchReplace"
+    const val contentSearchRegex = "contentSearchRegex"
     const val showWaitUpCount = "showWaitUpCount"
     const val clearWebViewData = "clearWebViewData"
     const val onlyLatestBackup = "onlyLatestBackup"
@@ -285,6 +295,7 @@ object PreferKey {
     const val showReadTitleAddition = "showReadTitleAddition"
     const val showReadTitleChapterNameOnly = "showReadTitleChapterNameOnly"
     const val readBarStyleFollowPage = "readBarStyleFollowPage"
+    const val readPaddingLargeControls = "readPaddingLargeControls"
     const val showBookMemo = "showBookMemo"
     const val wallpaperColorBackup = "wallpaperColorBackup"
     const val contentSelectSpeakMod = "contentReadAloudMod"
