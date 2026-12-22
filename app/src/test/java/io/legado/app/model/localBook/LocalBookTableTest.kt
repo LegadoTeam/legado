@@ -21,7 +21,9 @@ class LocalBookTableTest {
             """.trimIndent()
         ).body()
         LocalBookTable.preserve(body.select("table"))
-        val lines = HtmlFormatter.formatKeepImg(body.outerHtml()).lines().map { it.trim() }
+        // The closing paragraph can leave a final newline and full-width indentation.
+        // Keep internal empty lines visible to the row-order assertion.
+        val lines = HtmlFormatter.formatKeepImg(body.outerHtml()).trimEnd().lines().map { it.trim() }
         assertEquals(listOf("上文", "说明", "┃列1┃列2┃", "│A│B│", "││C│", "下文"), lines)
         assertEquals(LocalBookTable.Row(listOf("列1", "列2"), true), LocalBookTable.parse(lines[2]))
         assertEquals(LocalBookTable.Row(listOf("", "C"), false), LocalBookTable.parse(lines[4]))
