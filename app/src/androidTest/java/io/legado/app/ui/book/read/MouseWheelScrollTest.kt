@@ -10,9 +10,12 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.SeekBar
+import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroupAdapter
 import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -154,6 +157,62 @@ class MouseWheelScrollTest {
         assertEquals("Ignored axes must not accidentally turn backwards", before, currentPage())
         scenario!!.onActivity { dispatchScroll(it, 1f) }
         awaitReader { it.readerView.curPage.textPage.index == before - 1 }
+    }
+
+    @Test
+    fun readerSettingsGroupControlsAndKeepDependentValuesWhenDisabled() {
+        launchReader(PageAnim.scrollPageAnim)
+        scenario!!.onActivity {
+            MoreConfigDialog().showNow(it.supportFragmentManager, "mouse-wheel-settings")
+        }
+        awaitReader { preferenceFragment(it)?.isResumed == true }
+        scenario!!.onActivity { activity ->
+            val fragment = preferenceFragment(activity)!!
+            val screen = fragment.preferenceScreen
+            val rows = (0 until screen.preferenceCount).map { screen.getPreference(it) }
+            val keys = rows.mapNotNull { it.key }
+            assertEquals(keys.distinct(), keys)
+            val sections = mapOf(
+                PreferKey.screenOrientation to R.string.reader_settings_display,
+                PreferKey.doublePageHorizontal to R.string.reader_settings_layout,
+                PreferKey.mouseWheelPage to R.string.reader_settings_page_turn,
+                PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,
+                "customReaderMenu" to R.string.reader_settings_menus,
+                PreferKey.autoChangeSource to R.string.other
+            )
+            for ((key, title) in sections) {
+                val index = rows.indexOfFirst { it.key == key }
+                assertTrue(key, index > 0)
+                val heading = rows.take(index).last { it is PreferenceCategory }
+                assertEquals(key, activity.getString(title), heading.title.toString())
+            }
+            val dependencies = listOf(
+                PreferKey.mouseWheelPage to PreferKey.mouseWheelScrollSpeed,
+                PreferKey.volumeKeyPage to PreferKey.volumeKeyPageOnPlay,
+                PreferKey.pullToToggleBookmark to PreferKey.pullBookmarkDistance,
+                PreferKey.textSelectAble to PreferKey.longPressSelectParagraph,
+                PreferKey.showReadTitleAddition to PreferKey.showReadTitleChapterNameOnly
+            )
+            for ((key, dependentKey) in dependencies) {
+                val parent = screen.findPreference<SwitchPreferenceCompat>(key)!!
+                val child = screen.findPreference<Preference>(dependentKey)!!
+                val checked = parent.isChecked
+                val saved = preferences.all[dependentKey]
+                try {
+                    parent.isChecked = false
+                    assertFalse(dependentKey, child.isEnabled)
+                    parent.isChecked = true
+                    assertTrue(dependentKey, child.isEnabled)
+                    assertEquals(dependentKey, saved, preferences.all[dependentKey])
+                } finally {
+                    parent.isChecked = checked
+                }
+            }
+            val headingIndex = rows.indexOfFirst { it.key == PreferKey.mouseWheelPage } - 1
+            (fragment.listView.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(headingIndex, 0)
+        }
+        awaitReader { speedSeekBar(it)?.isShown == true }
+        screenshot("reader-settings-page-turn")
     }
 
     @Test
