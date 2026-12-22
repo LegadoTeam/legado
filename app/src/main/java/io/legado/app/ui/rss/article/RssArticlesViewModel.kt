@@ -60,9 +60,16 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
 
     fun articles(origin: String): Flow<List<RssArticle>> {
         if (searchKey == null) return appDb.rssArticleDao.flowByOriginSort(origin, sortName)
-        return searchArticles.combine(appDb.rssReadRecordDao.flowReadLinks(origin)) { items, links ->
-            val read = links.toHashSet()
-            items.map { if (it.link in read) it.copy(read = true) else it }
+        // 与普通分类的 LEFT JOIN 一致，历史记录以链接为主键，跨源共享已读状态。
+        return searchArticles.combine(appDb.invalidationTracker.createFlow("rssReadRecords")) { items, _ ->
+            val read = hashSetOf<String>()
+            items.map { it.link }.chunked(900).forEach { links ->
+                read.addAll(appDb.rssReadRecordDao.getReadLinks(links))
+            }
+            items.map { item ->
+                val isRead = item.link in read
+                if (item.read == isRead) item else item.copy(read = isRead)
+            }
         }
     }
 

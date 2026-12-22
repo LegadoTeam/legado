@@ -18,7 +18,6 @@ import io.legado.app.R
 import io.legado.app.base.VMBaseFragment
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
-import io.legado.app.data.dao.RSS_SEARCH_CACHE_SORT
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.databinding.FragmentRssArticlesBinding
 import io.legado.app.databinding.ViewLoadMoreBinding
@@ -293,10 +292,9 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
             return
         }
         // 正文页和历史重读按分类查找描述和规则变量，只缓存点开的文章。
-        val article = rssArticle.copy(sort = RSS_SEARCH_CACHE_SORT)
         Coroutine.async(viewLifecycleOwner.lifecycleScope) {
-            appDb.rssArticleDao.insert(article)
-        }.onSuccess {
+            appDb.rssArticleDao.cacheSearchArticle(rssArticle)
+        }.onSuccess { article ->
             ReadRss.readRss(this@RssArticlesFragment, article, source)
         }.onError {
             AppLog.put("缓存订阅搜索文章失败", it, true)

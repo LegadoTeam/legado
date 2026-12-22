@@ -15,8 +15,10 @@ import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.ui.rss.read.ReadRssActivity
+import io.legado.app.ui.rss.read.ReadRssViewModel
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.After
@@ -26,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -46,6 +49,9 @@ class RssSearchUiTest {
             val key = session.uri.substringAfterLast('/')
             val page = session.parameters["page"]?.firstOrNull() ?: "1"
             requests += "$key/$page"
+            if (session.uri.startsWith("/post/")) {
+                return newFixedLengthResponse(Response.Status.OK, "text/html", "<article>fresh-$key</article>")
+            }
             if (key == "slow" || key == "pending" && page == "2") {
                 started.countDown()
                 release.await(20, TimeUnit.SECONDS)
@@ -64,7 +70,7 @@ class RssSearchUiTest {
     private lateinit var source: RssSource
     private lateinit var scenario: ActivityScenario<RssSortActivity>
 
-    private fun launch(nextPage: String? = null) {
+    private fun launch(nextPage: String? = null, contentRule: String? = null) {
         preferences.edit().putBoolean(PreferKey.cronet, false)
             .putBoolean(PreferKey.enableRssReadRecord, true).commit()
         server.start()
@@ -72,7 +78,8 @@ class RssSearchUiTest {
         source = RssSource(
             sourceUrl = url, sourceName = "RSS fixture", sortUrl = "搜索::$url/feed",
             searchUrl = "$url/{{key}}?page={{page}}", ruleNextPage = nextPage,
-            ruleArticles = "tag.a", ruleTitle = "text", ruleLink = "href", ruleDescription = "text",
+            ruleArticles = "tag.a", ruleTitle = "text", ruleLink = "href",
+            ruleDescription = if (contentRule == null) "text" else null, ruleContent = contentRule,
         )
         appDb.rssSourceDao.insert(source)
         scenario = ActivityScenario.launch(Intent(context, RssSortActivity::class.java).apply {
@@ -166,11 +173,85 @@ class RssSearchUiTest {
         awaitPage("B", "B", 30)
         scenario.recreate()
         awaitPage("B", "B", 30)
-        val opened = CountDownLatch(1)
+        val intent = openFirstArticle()
+        val record = requireNotNull(appDb.rssReadRecordDao.getRecord(post(1), source.sourceUrl))
+        assertFalse(record.sort == "搜索")
+        assertEquals(record.sort, intent.getStringExtra("sort"))
+        assertEquals("B-1", appDb.rssArticleDao.get(source.sourceUrl, post(1), record.sort)?.description)
+        assertNull(appDb.rssArticleDao.get(source.sourceUrl, post(2), record.sort))
+        assertEquals("feed-1", appDb.rssArticleDao.get(source.sourceUrl, post(1), "搜索")?.title)
+        assertEquals("feed-1", appDb.rssArticleDao.getByLink(source.sourceUrl, post(1))?.title)
+    }
+
+    @Test
+    fun searchAndCategoryShareReadStateForTheSameLinkAcrossSources() {
+        launch()
+        val otherOrigin = "${source.sourceUrl}/other"
+        val records = appDb.rssReadRecordDao
+        try {
+            records.insertRecord(RssReadRecord(record = post(1), origin = otherOrigin))
+            awaitPage(null, "feed", 30, firstRead = true)
+            submit("B")
+            awaitPage("B", "B", 30, firstRead = true)
+            records.deleteRecordsByOrigin(otherOrigin)
+            awaitPage("B", "B", 30, firstRead = false)
+            openFirstArticle()
+            awaitPage("B", "B", 30, firstRead = true)
+        } finally {
+            records.deleteRecordsByOrigin(otherOrigin)
+        }
+    }
+
+    @Test
+    fun reopeningKeepsRuleContentAndRefreshingWritesOnlyToTheOpenedSort() {
+        launch(contentRule = "article@text")
+        submit("B")
+        awaitPage("B", "B", 30)
+        val dao = appDb.rssArticleDao
+        val sort = requireNotNull(openFirstArticle().getStringExtra("sort"))
+        val initial = requireNotNull(dao.get(source.sourceUrl, post(1), sort))
+        assertNull(initial.description)
+        // 模拟首次读取的正文规则回写正文和新变量，内存列表中仍只有原始条目。
+        val variable = """{"fromBody":"search"}"""
+        dao.insert(initial.copy(description = "cached", variable = variable))
+        val intent = openFirstArticle()
+        val cached = requireNotNull(dao.get(source.sourceUrl, post(1), sort))
+        assertEquals("cached", cached.description)
+        assertEquals(variable, cached.variable)
+        ActivityScenario.launch<ReadRssActivity>(intent).use { reader ->
+            awaitContent(reader, "cached")
+            reader.onActivity {
+                it.findViewById<TitleBar>(R.id.title_bar).menu.performIdentifierAction(R.id.menu_rss_refresh, 0)
+            }
+            awaitContent(reader, "fresh-1")
+            val refreshed = requireNotNull(dao.get(source.sourceUrl, post(1), sort))
+            assertEquals("fresh-1", refreshed.description)
+            assertEquals(variable, refreshed.variable)
+            assertNull(requireNotNull(dao.get(source.sourceUrl, post(1), "搜索")).description)
+        }
+    }
+
+    private fun awaitContent(reader: ActivityScenario<ReadRssActivity>, expected: String) {
+        val deadline = SystemClock.uptimeMillis() + 15000
+        var actual: String? = null
+        var menuReady = false
+        do {
+            reader.onActivity {
+                actual = ViewModelProvider(it)[ReadRssViewModel::class.java].contentLiveData.value
+                menuReady = it.findViewById<TitleBar>(R.id.title_bar).menu.findItem(R.id.menu_rss_refresh) != null
+            }
+            if (actual == expected && menuReady) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Expected $expected, got $actual. requests=$requests")
+    }
+
+    private fun openFirstArticle(): Intent {
+        val opened = ArrayBlockingQueue<Intent>(1)
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 if (intent.component?.className != ReadRssActivity::class.java.name) return null
-                opened.countDown()
+                opened.offer(Intent(intent))
                 return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
             }
         }
@@ -180,13 +261,7 @@ class RssSearchUiTest {
                 val fragment = requireNotNull(it.visiblePage)
                 fragment.readRss(requireNotNull(fragment.articles?.getItem(0)))
             }
-            assertTrue(opened.await(15, TimeUnit.SECONDS))
-            val record = requireNotNull(appDb.rssReadRecordDao.getRecord(post(1), source.sourceUrl))
-            assertFalse(record.sort == "搜索")
-            assertEquals("B-1", appDb.rssArticleDao.get(source.sourceUrl, post(1), record.sort)?.description)
-            assertNull(appDb.rssArticleDao.get(source.sourceUrl, post(2), record.sort))
-            assertEquals("feed-1", appDb.rssArticleDao.get(source.sourceUrl, post(1), "搜索")?.title)
-            assertEquals("feed-1", appDb.rssArticleDao.getByLink(source.sourceUrl, post(1))?.title)
+            return requireNotNull(opened.poll(15, TimeUnit.SECONDS))
         } finally {
             instrumentation.removeMonitor(monitor)
         }
@@ -219,7 +294,7 @@ class RssSearchUiTest {
         }
     }
 
-    private fun awaitPage(key: String?, prefix: String, size: Int, page: Int = 1) {
+    private fun awaitPage(key: String?, prefix: String, size: Int, page: Int = 1, firstRead: Boolean? = null) {
         val expected = (1..size).map { "$prefix-$it" }
         val deadline = SystemClock.uptimeMillis() + 15000
         var state = ""
@@ -228,11 +303,14 @@ class RssSearchUiTest {
             scenario.onActivity {
                 val fragment = it.visiblePage ?: return@onActivity
                 val model = ViewModelProvider(fragment)[RssArticlesViewModel::class.java]
-                val titles = fragment.articles?.getItems()?.map { item -> item.title }
+                val items = fragment.articles?.getItems()
+                val titles = items?.map { item -> item.title }
+                val read = items?.firstOrNull()?.read
                 val result = model.loadResultLiveData.value
-                state = "query=${model.searchKey} page=${model.page} titles=$titles result=$result"
+                state = "query=${model.searchKey} page=${model.page} read=$read titles=$titles result=$result"
                 matched = model.searchKey == key && model.page == page && !model.isLoading &&
                     result is RssArticlesLoadResult.Success && model.isLatestResult(result) &&
+                    (firstRead == null || read == firstRead) &&
                     titles == expected && it.findViewById<TitleBar>(R.id.title_bar)
                         .menu.findItem(R.id.menu_search)?.isVisible == true
             }

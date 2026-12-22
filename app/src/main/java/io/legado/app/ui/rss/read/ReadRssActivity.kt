@@ -159,7 +159,7 @@ class ReadRssActivity :
             ) {
                 start(this@ReadRssActivity, it.origin, it.title, it.link, it.sort)
             } else {
-                start(this@ReadRssActivity, true, it.origin, it.title, it.link)
+                start(this@ReadRssActivity, true, it.origin, it.title, it.link, sort = it.sort)
             }
         } ?: run {
             viewModel.initData(intent)
@@ -920,12 +920,21 @@ class ReadRssActivity :
     }
 
     companion object {
-        fun start(context: Context, singleTop: Boolean, origin: String, title: String? = null, url: String? = null, startHtml: String? = null) {
+        fun start(
+            context: Context,
+            singleTop: Boolean,
+            origin: String,
+            title: String? = null,
+            url: String? = null,
+            startHtml: String? = null,
+            sort: String? = null,
+        ) {
             context.startActivity<ReadRssActivity> {
                 putExtra("origin", origin)
                 putExtra("title", title)
                 putExtra("openUrl", url)
                 putExtra("startHtml", startHtml)
+                putExtra("sort", sort)
                 if (singleTop) {
                     addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }

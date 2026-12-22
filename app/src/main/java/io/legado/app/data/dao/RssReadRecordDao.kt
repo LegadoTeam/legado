@@ -2,7 +2,6 @@ package io.legado.app.data.dao
 
 import androidx.room.*
 import io.legado.app.data.entities.RssReadRecord
-import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RssReadRecordDao {
@@ -16,8 +15,8 @@ interface RssReadRecordDao {
     @Query("select * from rssReadRecords where origin = :origin order by readTime desc")
     fun getRecordsByOrigin(origin: String): List<RssReadRecord>
 
-    @Query("select record from rssReadRecords where origin = :origin and read = 1")
-    fun flowReadLinks(origin: String): Flow<List<String>>
+    @Query("select record from rssReadRecords where record in (:links) and read = 1")
+    suspend fun getReadLinks(links: List<String>): List<String>
 
     @Query("select * from rssReadRecords where record = :record and origin = :origin")
     fun getRecord( record: String, origin: String): RssReadRecord?
