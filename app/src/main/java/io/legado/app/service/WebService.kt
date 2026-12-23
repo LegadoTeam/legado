@@ -3,6 +3,7 @@ package io.legado.app.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -17,7 +18,6 @@ import io.legado.app.constant.NotificationId
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.receiver.NetworkChangedListener
-import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.applyPromotedProgress
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
@@ -30,20 +30,24 @@ import io.legado.app.utils.startService
 import io.legado.app.utils.stopService
 import io.legado.app.utils.toastOnUi
 import io.legado.app.web.HttpServer
+import io.legado.app.web.WebAccess
 import io.legado.app.web.WebSocketServer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import splitties.init.appCtx
+import splitties.systemservices.connectivityManager
 import splitties.systemservices.powerManager
 import splitties.systemservices.wifiManager
 import splitties.systemservices.notificationManager
 import java.io.IOException
+import java.net.Inet4Address
 
 class WebService : BaseService() {
 
     companion object {
         private const val TERMINAL_NOTIFICATION_DURATION = 4_500L
+        private const val LOOPBACK = "127.0.0.1"
 
         var isRun = false
         var hostAddress = ""
@@ -90,12 +94,13 @@ class WebService : BaseService() {
     }
     private var httpServer: HttpServer? = null
     private var webSocketServer: WebSocketServer? = null
+    private var access: WebAccess? = null
     private var notificationList = mutableListOf(appCtx.getString(R.string.service_starting))
     @Volatile
     private var stopping = false
     private var terminalStopJob: Job? = null
     private val networkChangedListener by lazy {
-        NetworkChangedListener(this)
+        NetworkChangedListener(this, includeDetailedChanges = true)
     }
 
     @SuppressLint("WakelockTimeout")
@@ -109,28 +114,13 @@ class WebService : BaseService() {
         }
         isRun = true
         upTile(true)
-        networkChangedListener.register()
         networkChangedListener.onNetworkChanged = {
-            if (!stopping) {
-                val addressList = NetworkUtils.getLocalIPAddress()
-                notificationList.clear()
-                if (addressList.any()) {
-                    notificationList.addAll(addressList.map { address ->
-                        getString(
-                            R.string.http_ip,
-                            address.hostAddress,
-                            getPort()
-                        )
-                    })
-                    hostAddress = notificationList.first()
-                } else {
-                    hostAddress = getString(R.string.network_connection_unavailable)
-                    notificationList.add(hostAddress)
-                }
-                refreshForegroundNotification()
-                postEvent(EventBus.WEB_SERVICE, hostAddress)
+            lifecycleScope.launch {
+                val current = access ?: return@launch
+                if (!stopping && current.address != listenAddress()) upWebServer()
             }
         }
+        networkChangedListener.register()
     }
 
     @SuppressLint("WakelockTimeout")
@@ -194,6 +184,8 @@ class WebService : BaseService() {
     }
 
     private fun stopServers() {
+        access?.close()
+        access = null
         if (httpServer?.isAlive == true) {
             httpServer?.stop()
         }
@@ -204,41 +196,39 @@ class WebService : BaseService() {
         webSocketServer = null
     }
 
+    private fun listenAddress(): String {
+        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, false)) return LOOPBACK
+        val network = connectivityManager.activeNetwork ?: return LOOPBACK
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return LOOPBACK
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            !(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        ) return LOOPBACK
+        return connectivityManager.getLinkProperties(network)?.linkAddresses
+            ?.map { it.address }
+            ?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+            ?.hostAddress ?: LOOPBACK
+    }
+
     private fun upWebServer() {
         if (stopping) return
-        if (httpServer?.isAlive == true) {
-            httpServer?.stop()
-        }
-        if (webSocketServer?.isAlive == true) {
-            webSocketServer?.stop()
-        }
-        val addressList = NetworkUtils.getLocalIPAddress()
-        if (addressList.any()) {
-            val port = getPort()
-            httpServer = HttpServer(port)
-            webSocketServer = WebSocketServer(port + 1)
-            try {
-                httpServer?.start()
-                webSocketServer?.start(1000 * 30) // 通信超时设置
-                notificationList.clear()
-                notificationList.addAll(addressList.map { address ->
-                    getString(
-                        R.string.http_ip,
-                        address.hostAddress,
-                        getPort()
-                    )
-                })
-                hostAddress = notificationList.first()
-                isRun = true
-                postEvent(EventBus.WEB_SERVICE, hostAddress)
-                refreshForegroundNotification()
-            } catch (e: IOException) {
-                toastOnUi(e.localizedMessage ?: "")
-                e.printOnDebug()
-                stopSelf()
-            }
-        } else {
-            toastOnUi("web service cant start, no ip address")
+        stopServers()
+        val guard = WebAccess(listenAddress(), getPort(), AppConfig.webSessionMinutes * 60)
+        access = guard
+        httpServer = HttpServer(guard)
+        webSocketServer = WebSocketServer(guard)
+        try {
+            httpServer?.start()
+            webSocketServer?.start(1000 * 30)
+            hostAddress = getString(R.string.http_ip, guard.address, guard.port)
+            notificationList = mutableListOf(hostAddress)
+            isRun = true
+            postEvent(EventBus.WEB_SERVICE, hostAddress)
+            refreshForegroundNotification()
+        } catch (error: IOException) {
+            stopServers()
+            toastOnUi(error.localizedMessage ?: "")
+            error.printOnDebug()
             stopSelf()
         }
     }
