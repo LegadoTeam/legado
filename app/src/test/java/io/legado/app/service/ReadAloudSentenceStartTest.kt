@@ -55,18 +55,25 @@ class ReadAloudSentenceStartTest {
         val select = projectFile("src/main/java/io/legado/app/ui/book/read/page/ReadView.kt")
         val onClick = activity.substringAfter("override fun onClickReadAloud()")
             .substringBefore("override fun showHelp()")
+        val visible = activity.substringAfter("private fun readAloudFromVisiblePosition(")
+            .substringBefore("override fun onClickReadAloud()")
         val readFromHere = activity.substringAfter("llReadFromHere.setOnClickListener")
             .substringBefore("}")
         val rewind = service.substringAfter("if (shouldRewindReadAloudToSentenceStart(")
             .substringBefore("readAloudChapterStart = readAloudNumber")
-        val visibleReadCalls = Regex("ReadBook\\.readAloud").findAll(onClick).count()
-
+        val normalStart = "readAloudFromVisiblePosition(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)"
+        assertTrue(onClick.substringBefore("BaseReadAloudService.pause ->").contains(normalStart))
+        assertTrue(onClick.substringAfter("BaseReadAloudService.pause ->").contains(normalStart))
+        assertTrue(visible.contains("binding.readView.getReadAloudPos()"))
+        assertTrue(visible.contains("ReadBook.durChapterPos = line.chapterPosition"))
+        assertTrue(visible.contains("startPos = line.pagePosition"))
+        assertFalse(visible.contains("ReadBook.setPageIndex("))
+        val visibleReadCalls = Regex("ReadBook\\.readAloud").findAll(visible).count()
         assertTrue(visibleReadCalls > 0)
         assertEquals(
             visibleReadCalls,
-            Regex("rewindToSentenceStart = AppConfig.readAloudStartAtSentence").findAll(onClick).count()
+            Regex("rewindToSentenceStart = rewindToSentenceStart").findAll(visible).count()
         )
-        assertTrue(onClick.contains("startPos = line.pagePosition"))
         assertTrue(readBook.contains("rewindToSentenceStart: Boolean = false"))
         assertTrue(readBook.contains("rewindToSentenceStart = rewindToSentenceStart"))
         assertTrue(readAloud.contains("rewindToSentenceStart: Boolean = false"))
@@ -82,8 +89,8 @@ class ReadAloudSentenceStartTest {
         assertTrue(service.contains("pageIndex = textChapter.getPageIndexByCharIndex(readAloudNumber)"))
         assertTrue(select.contains("ReadBook.readAloud(startPos = startPos, rewindToSentenceStart = false)"))
         assertFalse(select.contains("rewindToSentenceStart = true"))
-        assertTrue(readFromHere.contains("ReadBook.readAloud()"))
-        assertFalse(readFromHere.contains("rewindToSentenceStart = true"))
+        assertTrue(readFromHere.contains("if (paragraphModeActive) startParagraphFromTop()"))
+        assertTrue(readFromHere.contains("readAloudFromVisiblePosition(rewindToSentenceStart = false)"))
     }
 
     private fun projectFile(path: String): String {

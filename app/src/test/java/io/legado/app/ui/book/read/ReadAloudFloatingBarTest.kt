@@ -38,7 +38,7 @@ class ReadAloudFloatingBarTest {
         assertEquals(2, layout.lineSequence().count { it.contains("android:maxLines=\"1\"") })
         assertTrue(host.contains("@layout/view_read_aloud_float_bar"))
         assertTrue(activity.contains("backToSpeakingPosition()"))
-        assertTrue(activity.contains("ReadBook.readAloud()"))
+        assertTrue(activity.contains("binding.readAloudFloatBarContainer.llReadFromHere.setOnClickListener"))
         val controls = projectFile("src/main/java/io/legado/app/ui/book/read/ReadAloudControls.kt").readText()
         assertTrue(controls.contains("ReadAloudBarVisibility.shouldShow"))
     }

@@ -650,7 +650,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             backToSpeakingPosition()
         }
         binding.readAloudFloatBarContainer.llReadFromHere.setOnClickListener {
-            if (paragraphModeActive) startParagraphFromTop() else ReadBook.readAloud()
+            if (paragraphModeActive) startParagraphFromTop()
+            else readAloudFromVisiblePosition(rewindToSentenceStart = false)
         }
         window.setBackgroundDrawable(null)
         upScreenTimeOut()
@@ -2885,6 +2886,45 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
+    private fun readAloudFromVisiblePosition(rewindToSentenceStart: Boolean) {
+        val current = ReadBook.curTextChapter ?: return
+        val position = if (ReadBook.isScroll) binding.readView.getReadAloudPos() else null
+        if (position == null || current.contentLoadFailed) {
+            ReadBook.readAloud(rewindToSentenceStart = rewindToSentenceStart)
+            return
+        }
+        if (binding.readView.curPage.textPage.textChapter !== current) return
+        val (index, line) = position
+        if (index == ReadBook.durChapterIndex) {
+            // 首个可见行可能已在下一页。直接定位，避免触发手动翻页的朗读策略。
+            ReadBook.durChapterPos = line.chapterPosition
+            ReadBook.readAloud(
+                startPos = line.pagePosition,
+                rewindToSentenceStart = rewindToSentenceStart
+            )
+            return
+        }
+
+        val bookUrl = ReadBook.book?.bookUrl ?: return
+        val next = ReadBook.nextTextChapter?.chapter ?: return
+        if (next.bookUrl != bookUrl || next.index != index) return
+        val chapterUrl = next.url
+        val wasRunning = BaseReadAloudService.isRun
+        ReadBook.openChapter(index, line.chapterPosition, upContent = false) {
+            val loaded = ReadBook.curTextChapter ?: return@openChapter
+            if (ReadBook.callBack !== this || paragraphModeActive ||
+                BaseReadAloudService.isRun != wasRunning || ReadBook.book?.bookUrl != bookUrl ||
+                ReadBook.durChapterIndex != index || loaded.chapter.index != index ||
+                loaded.chapter.bookUrl != bookUrl || loaded.chapter.url != chapterUrl ||
+                ReadBook.durChapterPos != line.chapterPosition
+            ) return@openChapter
+            // 跨章重新排版后，页首位置可能发生变化。
+            ReadBook.readAloud(
+                startPos = line.chapterPosition - loaded.getReadLength(ReadBook.durPageIndex),
+                rewindToSentenceStart = rewindToSentenceStart
+            )
+        }
+    }
 
     /**
      * 朗读按钮
@@ -2898,57 +2938,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         when {
             !BaseReadAloudService.isRun -> {
                 ReadAloud.upReadAloudClass()
-                val scrollPageAnim = ReadBook.pageAnim() == 3
-                if (scrollPageAnim) {
-                    val pos = binding.readView.getReadAloudPos()
-                    if (pos != null) {
-                        val (index, line) = pos
-                        if (ReadBook.durChapterIndex != index) {
-                            ReadBook.openChapter(index, line.chapterPosition, false) {
-                                ReadBook.readAloud(
-                                    startPos = line.pagePosition,
-                                    rewindToSentenceStart = AppConfig.readAloudStartAtSentence
-                                )
-                            }
-                        } else {
-                            ReadBook.durChapterPos = line.chapterPosition
-                            ReadBook.readAloud(
-                                startPos = line.pagePosition,
-                                rewindToSentenceStart = AppConfig.readAloudStartAtSentence
-                            )
-                        }
-                    } else {
-                        ReadBook.readAloud(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
-                    }
-                } else {
-                    ReadBook.readAloud(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
-                }
+                readAloudFromVisiblePosition(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
             }
 
             BaseReadAloudService.pause -> {
-                val scrollPageAnim = ReadBook.pageAnim() == 3
-                if (scrollPageAnim && pageChanged) {
+                if (ReadBook.isScroll && pageChanged) {
                     pageChanged = false
-                    val pos = binding.readView.getReadAloudPos()
-                    if (pos != null) {
-                        val (index, line) = pos
-                        if (ReadBook.durChapterIndex != index) {
-                            ReadBook.openChapter(index, line.chapterPosition, false) {
-                                ReadBook.readAloud(
-                                    startPos = line.pagePosition,
-                                    rewindToSentenceStart = AppConfig.readAloudStartAtSentence
-                                )
-                            }
-                        } else {
-                            ReadBook.durChapterPos = line.chapterPosition
-                            ReadBook.readAloud(
-                                startPos = line.pagePosition,
-                                rewindToSentenceStart = AppConfig.readAloudStartAtSentence
-                            )
-                        }
-                    } else {
-                        ReadBook.readAloud(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
-                    }
+                    readAloudFromVisiblePosition(rewindToSentenceStart = AppConfig.readAloudStartAtSentence)
                 } else {
                     ReadAloud.resume(this)
                 }

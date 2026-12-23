@@ -700,6 +700,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 if (relativeOffset >= ChapterProvider.visibleHeight) break
             }
             val textPage = relativePage(relativePos)
+            if (textPage.isMsgPage) return null
             val lines = textPage.lines
             for (i in lines.indices) {
                 val textLine = lines[i]

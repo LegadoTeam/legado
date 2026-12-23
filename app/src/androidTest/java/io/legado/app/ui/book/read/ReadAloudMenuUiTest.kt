@@ -1193,7 +1193,8 @@ class ReadAloudMenuUiTest {
         body: String,
         requests: AtomicInteger,
         startIndex: Int = 1,
-        failSecond: AtomicBoolean = AtomicBoolean(false)
+        failSecond: AtomicBoolean = AtomicBoolean(false),
+        pageAnim: Int = PageAnim.noAnim
     ) {
         scenario!!.close()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
@@ -1216,6 +1217,7 @@ class ReadAloudMenuUiTest {
         val fixture = previousBook.copy(bookUrl = "$base/book", tocUrl = "$base/toc",
             origin = source.bookSourceUrl, type = BookType.text,
             totalChapterNum = 3, durChapterIndex = startIndex, durChapterPos = 0, canUpdate = false).apply {
+            setPageAnim(pageAnim)
             setUseReplaceRule(false)
             setReSegment(false)
         }
@@ -1376,6 +1378,88 @@ class ReadAloudMenuUiTest {
         return listOf(generation(BaseReadAloudService::class.java, "readAloudGeneration"),
             generation(TTSReadAloudService::class.java, "playbackSessionId"),
             service.nowSpeak, service.readAloudNumber, service.paragraphStartPos, service.lifecycle.currentState)
+    }
+
+    @Test fun floatingReadFromHereStartsAtTheVisibleLineInsideASentence() =
+        verifyFloatingReadFromHere(nextChapter = false)
+
+    @Test fun floatingReadFromHereUsesTheFirstVisibleLineOfTheNextChapter() =
+        verifyFloatingReadFromHere(nextChapter = true)
+
+    private fun verifyFloatingReadFromHere(nextChapter: Boolean) {
+        val body = if (nextChapter) "这一章很短。" else (1..300).joinToString("") { "第${it}处继续朗读" }
+        openSpeechChapters(body, AtomicInteger(), startIndex = 0, pageAnim = PageAnim.scrollPageAnim)
+        prefs.edit().putString(PreferKey.readAloudStart, "sentence")
+            .putBoolean(PreferKey.readAloudControlsRealtime, false).commit()
+        scenario!!.onActivity {
+            val view = it.findViewById<ReadView>(R.id.read_view)
+            assertTrue(view.isScroll)
+            if (!nextChapter) {
+                // The chapter and page offsets must be different for this regression.
+                view.curPage.scroll(-view.curPage.textPage.height.toInt() - 1)
+                assertEquals(1, ReadBook.durPageIndex)
+            }
+        }
+        val service = startReadAloudService(paused = true)
+        val recorder = RecordingSpeech(context)
+        fun field(name: String) = TTSReadAloudService::class.java.getDeclaredField(name).apply { isAccessible = true }
+        val expectedChapter = if (nextChapter) 1 else 0
+        var expectedPosition = 0
+        var expectedText = ""
+        try {
+            scenario!!.onActivity {
+                field("textToSpeech").set(service, recorder)
+                field("ttsInitFinish").setBoolean(service, true)
+                ReadBook.readAloud(play = false)
+            }
+            await("paused at the displayed page start") {
+                val chapter = ReadBook.curTextChapter ?: return@await false
+                val page = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
+                page === chapter.getPage(if (nextChapter) 0 else 1) &&
+                    service.textChapter === chapter && BaseReadAloudService.pause &&
+                    ReadAloud.followReadAloudPosition && ReadAloud.readAloudChapterIndex == 0 &&
+                    service.readAloudNumber == page.chapterPosition
+            }
+            scenario!!.onActivity {
+                val view = it.findViewById<ReadView>(R.id.read_view)
+                val page = view.curPage.textPage
+                // At the exact chapter boundary the reader still owns the preceding page.
+                view.curPage.scroll(if (nextChapter) -page.height.toInt() else -(page.height / 2).toInt())
+                assertEquals(0, ReadBook.durChapterIndex)
+                assertEquals(page.index, ReadBook.durPageIndex)
+                val (index, line) = checkNotNull(view.getReadAloudPos())
+                assertEquals(expectedChapter, index)
+                val chapter = checkNotNull(
+                    if (nextChapter) ReadBook.nextTextChapter else ReadBook.curTextChapter
+                )
+                expectedPosition = line.chapterPosition
+                val paragraph = chapter.paragraphs.first { expectedPosition in it.chapterIndices }
+                if (!nextChapter) {
+                    assertTrue(line.pagePosition > 0)
+                    assertEquals(page.chapterPosition + line.pagePosition, expectedPosition)
+                    assertTrue(expectedPosition > paragraph.chapterPosition)
+                }
+                expectedText = paragraph.text.substring(expectedPosition - paragraph.chapterPosition)
+            }
+            await("manual scroll shows the floating action without resuming") {
+                BaseReadAloudService.pause && !ReadAloud.followReadAloudPosition &&
+                    it.findViewById<View>(R.id.ll_read_from_here).isShown
+            }
+            assertTrue(recorder.calls.isEmpty())
+            onView(withId(R.id.ll_read_from_here)).perform(click())
+            await("floating action starts a new queue at the visible chapter") {
+                BaseReadAloudService.isPlay() && ReadAloud.followReadAloudPosition && recorder.calls.isNotEmpty()
+            }
+            assertEquals(expectedChapter, ReadBook.durChapterIndex)
+            assertEquals(expectedPosition, ReadBook.durChapterPos)
+            assertEquals(expectedChapter, ReadAloud.readAloudChapterIndex)
+            assertEquals(expectedPosition, service.readAloudNumber)
+            assertEquals(expectedPosition, recorder.calls.first().position)
+            assertEquals(expectedText, recorder.calls.first().text)
+        } finally {
+            scenario!!.onActivity { service.clearTTS() }
+            recorder.shutdown()
+        }
     }
 
     @Test fun scrollingBackRestoresRealtimeWithoutResettingTheViewport() {
