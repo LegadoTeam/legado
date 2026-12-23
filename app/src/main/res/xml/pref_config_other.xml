@@ -238,6 +238,19 @@
             android:title="@string/mcp_service_auto_start"
             app:iconSpaceReserved="false" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webLanAccess"
+            android:persistent="false"
+            android:summary="@string/web_lan_summary"
+            android:title="@string/web_lan_access"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="webSessionMinutes"
+            android:title="@string/web_session_minutes"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="webPort"
             android:title="@string/web_port_title"
