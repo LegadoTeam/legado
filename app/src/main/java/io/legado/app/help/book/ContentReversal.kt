@@ -25,8 +25,9 @@ internal fun reverseContentText(content: String): String = buildString(content.l
     fun appendReversed(start: Int, end: Int) {
         var textStart = start
         var textEnd = end
-        if (richContent && (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r')) {
-            // Keep paragraph indentation at the edge, not between text and its review bubble.
+        if (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r') {
+            // Keep line/paragraph indentation at the edge instead of moving it to
+            // the other end of the line; rich text also keeps it away from review bubbles.
             while (textStart < textEnd && content[textStart].isWhitespace()) textStart++
             while (textEnd > textStart && content[textEnd - 1].isWhitespace()) textEnd--
         }

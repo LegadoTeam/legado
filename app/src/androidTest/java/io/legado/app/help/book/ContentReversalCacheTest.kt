@@ -550,6 +550,8 @@ class ContentReversalCacheTest {
     @Test fun plainTextReversalMirrorsEachLineWithoutReversingLineOrder() {
         val content = "甲乙丙\n丁戊己\n庚辛壬"
         assertEquals("丙乙甲\n己戊丁\n壬辛庚", reverseContentText(content))
+        val indented = "　　甲乙丙\n\t 丁戊己　　"
+        assertEquals("　　丙乙甲\n\t 己戊丁　　", reverseContentText(indented))
     }
 
     @Test fun failedWriteDoesNotToggleStateOrReplaceTheOriginalCache() = withChapter { book, chapter ->

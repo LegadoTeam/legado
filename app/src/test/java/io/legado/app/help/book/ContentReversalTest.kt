@@ -48,6 +48,12 @@ class ContentReversalTest {
         assertEquals(mixed, reverseContentText(reverseContentText(mixed)))
     }
 
+    @Test fun `plain text keeps leading and trailing indentation at line edges`() {
+        val content = "　　甲乙丙\n\t 丁戊己　　\n庚辛壬"
+        assertEquals("　　丙乙甲\n\t 己戊丁　　\n壬辛庚", reverseContentText(content))
+        assertEquals(content, reverseContentText(reverseContentText(content)))
+    }
+
     @Test fun `reader images and their nonstandard JSON stay byte for byte unchanged`() {
         val image = """<img src="https://example.com/image.png,{"style":"TEXT","reviewCount":"12","click":"getDP(1,12)","js":"dpurl(12,'正文')"}">"""
         val dataImage = """<img src="data:image/svg+xml;base64,PHN2Zy8+,{'click':'showCmt("1234567890123456789","49")','style':'text'}">"""
