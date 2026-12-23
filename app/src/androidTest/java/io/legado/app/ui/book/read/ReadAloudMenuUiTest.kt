@@ -10,6 +10,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.view.isVisible
@@ -117,7 +118,7 @@ class ReadAloudMenuUiTest {
         PreferKey.readAloudWakeLock, PreferKey.ttsTimer, PreferKey.readAloudStart,
         PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.recordLog,
         PreferKey.readAloudByPage, PreferKey.contentSelectSpeakMod,
-        PreferKey.textSelectMenuConfig, PreferKey.longPressSelectParagraph,
+        PreferKey.textSelectMenuConfig, PreferKey.longPressSelectParagraph, PreferKey.twoFingerReplacePreview,
         PreferKey.streamReadAloudAudio).associateWith { prefs.all[it] }
     private val savedRunning = BaseReadAloudService.isRun
     private val savedPaused = BaseReadAloudService.pause
@@ -1466,10 +1467,91 @@ class ReadAloudMenuUiTest {
         }
     }
 
-    @Test fun scrollingBackRestoresRealtimeWithoutResettingTheViewport() {
+    @Test fun scrollHandoffsKeepTheViewportAndPausedSpeechCursorStable() {
+        prefs.edit().putBoolean(PreferKey.twoFingerReplacePreview, false).commit()
+        openScrollReader()
+        val service = startReadAloudService(paused = true)
+        scenario!!.onActivity { ReadBook.readAloud(play = false) }
+        await("paused speech prepared for scrolling") {
+            service.textChapter != null && service.textChapter === ReadBook.curTextChapter &&
+                BaseReadAloudService.pause &&
+                ReadAloud.followReadAloudPosition
+        }
+        val session = speechSession(service)
+        scenario!!.onActivity { activity ->
+            val view = activity.findViewById<ReadView>(R.id.read_view)
+            val page = view.curPage.textPage
+            fun assertOffset(pixels: Int) {
+                assertTrue(view.curPage.textPage === page)
+                val visible = checkNotNull(view.getReadAloudPos()).second
+                val line = page.lines.first { it.chapterPosition == visible.chapterPosition }
+                assertEquals(pixels.toFloat(), line.lineTop - visible.lineTop, .01f)
+            }
+            var time = SystemClock.uptimeMillis()
+            var down = time
+            fun touch(action: Int, vararg fingers: Pair<Int, Int>) {
+                time += 16
+                if (action == MotionEvent.ACTION_DOWN) down = time
+                val event = MotionEvent.obtain(down, time, action, fingers.size,
+                    Array(fingers.size) { i -> MotionEvent.PointerProperties().apply {
+                        id = fingers[i].first
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    } },
+                    Array(fingers.size) { i -> MotionEvent.PointerCoords().apply {
+                        x = view.width / 2f
+                        y = fingers[i].second.toFloat()
+                        pressure = 1f
+                        size = 1f
+                    } }, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                try { assertTrue(view.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+            val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+            val middle = view.height / 2
+            val top = view.height / 4
+            touch(MotionEvent.ACTION_DOWN, 4 to middle)
+            touch(MotionEvent.ACTION_POINTER_DOWN or second, 4 to middle, 19 to top)
+            touch(MotionEvent.ACTION_POINTER_UP or second, 4 to middle, 19 to top)
+            touch(MotionEvent.ACTION_UP, 4 to middle)
+            activity.supportFragmentManager.executePendingTransactions()
+            assertFalse(activity.findViewById<ReadMenu>(R.id.read_menu).isVisible)
+            assertEquals(0, activity.bottomDialog)
+            assertOffset(0)
+
+            touch(MotionEvent.ACTION_DOWN, 4 to middle + top)
+            touch(MotionEvent.ACTION_MOVE, 4 to middle)
+            touch(MotionEvent.ACTION_MOVE, 4 to middle - 15)
+            assertOffset(15)
+            touch(MotionEvent.ACTION_POINTER_DOWN or second, 4 to middle - 15, 19 to top)
+            // Android may reorder the indices on MOVE. Only id 19 contributes to scrolling.
+            touch(MotionEvent.ACTION_MOVE, 19 to top - 10, 4 to middle + 40)
+            assertOffset(25)
+            touch(MotionEvent.ACTION_POINTER_UP, 19 to top - 10, 4 to middle + 40)
+            touch(MotionEvent.ACTION_MOVE, 4 to middle + 34)
+            assertOffset(31)
+            // The latest finger can also arrive at index zero. Lifting an older finger
+            // must not reset the origin or discard any movement of the active finger.
+            touch(MotionEvent.ACTION_POINTER_DOWN, 7 to top, 4 to middle + 34)
+            touch(MotionEvent.ACTION_MOVE, 4 to middle + 74, 7 to top - 5)
+            assertOffset(36)
+            touch(MotionEvent.ACTION_POINTER_UP, 4 to middle + 74, 7 to top - 10)
+            touch(MotionEvent.ACTION_MOVE, 7 to top - 12)
+            assertOffset(43)
+            touch(MotionEvent.ACTION_CANCEL, 7 to top - 12)
+            assertFalse(view.pageDelegate!!.isRunning)
+        }
+        await("manual scrolling leaves the paused session detached") {
+            !ReadAloud.followReadAloudPosition && BaseReadAloudService.pause &&
+                it.findViewById<View>(R.id.ll_read_from_here).isShown
+        }
+        assertEquals(session, speechSession(service))
+        screenshot("aloud-scroll-pointer-handoff")
+    }
+
+    private fun openScrollReader() {
         scenario!!.onActivity {
             ReadBook.book!!.setPageAnim(PageAnim.scrollPageAnim)
             it.upPageAnim()
+            ReadBook.clearTextChapter()
             ReadBook.loadContent(resetPageOffset = true)
         }
         await("scroll reader layout") {
@@ -1477,6 +1559,10 @@ class ReadAloudMenuUiTest {
                 ReadBook.curTextChapter?.isCompleted == true &&
                 it.findViewById<ReadView>(R.id.read_view).curPage.textPage.textChapter === ReadBook.curTextChapter
         }
+    }
+
+    @Test fun scrollingBackRestoresRealtimeWithoutResettingTheViewport() {
+        openScrollReader()
         val service = startReadAloudService(paused = true)
         var firstPageHeight = 0
         scenario!!.onActivity {
