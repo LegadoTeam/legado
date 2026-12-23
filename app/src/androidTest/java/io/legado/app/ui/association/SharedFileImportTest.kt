@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -20,6 +21,7 @@ import android.view.View
 import androidx.core.content.FileProvider
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.Preference
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.pressBack
@@ -61,6 +63,9 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.import.local.ImportBookActivity
+import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.ConfigTag
+import io.legado.app.ui.config.OtherConfigFragment
 import io.legado.app.ui.file.HandleFileActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.FileDoc
@@ -68,6 +73,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.containsString
 import org.hamcrest.Matchers.not
 import org.junit.After
 import org.junit.Assert.*
@@ -75,6 +81,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
@@ -458,6 +465,8 @@ class SharedFileImportTest {
         val oldFile = File(directory, "books/old-menu-$id.txt").apply { writeText("ORIGINAL MENU BOOK") }
         val oldBook = LocalBook.importFile(Uri.fromFile(oldFile)).also(books::add)
         val newDirectory = File(directory, "changed").apply { mkdirs() }
+        val settingsDirectory = File(directory, "settings-changed").apply { mkdirs() }
+        val defaultUri = Uri.fromFile(File(context.filesDir, "books")).toString()
         val finalDirectory = File(directory, "preview-changed").apply { mkdirs() }
         var destination = newDirectory
         val requests = AtomicInteger()
@@ -485,6 +494,33 @@ class SharedFileImportTest {
                 onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
                 await { AppConfig.defaultBookTreeUri == Uri.fromFile(newDirectory).toString() }
             }
+            destination = settingsDirectory
+            val settingsIntent = Intent(context, ConfigActivity::class.java)
+                .putExtra("configTag", ConfigTag.OTHER_CONFIG)
+            ActivityScenario.launch<ConfigActivity>(settingsIntent).use { settings ->
+                fun openFolderSetting(expected: String) {
+                    settings.onActivity {
+                        val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                            as OtherConfigFragment
+                        val preference = fragment.findPreference<Preference>(PreferKey.defaultBookTreeUri)!!
+                        assertEquals(expected, preference.summary?.toString())
+                        preference.performClick()
+                    }
+                    onView(withText(containsString(expected))).inRoot(isDialog()).check(matches(isDisplayed()))
+                }
+                openFolderSetting(Uri.fromFile(newDirectory).toString())
+                pressBack()
+                openFolderSetting(Uri.fromFile(newDirectory).toString())
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+                await { AppConfig.defaultBookTreeUri == Uri.fromFile(settingsDirectory).toString() }
+                openFolderSetting(Uri.fromFile(settingsDirectory).toString())
+                screenshot("other-settings-book-save-folder")
+                onView(withText(R.string.shared_local_books_private)).inRoot(isDialog()).perform(click())
+                await { AppConfig.defaultBookTreeUri == defaultUri }
+                openFolderSetting(defaultUri)
+                pressBack()
+                assertEquals(directory.path, AppConfig.importBookPath)
+            }
             destination = finalDirectory
             val source = File(directory, "menu-share-$id.txt").apply { writeText("MENU SHARED BOOK") }
             launchShare(source, "text/plain").use { scenario ->
@@ -492,6 +528,7 @@ class SharedFileImportTest {
                 onView(withContentDescription(androidx.appcompat.R.string.abc_action_menu_overflow_description))
                     .inRoot(isDialog()).perform(click())
                 onView(withText(R.string.local_book_save_path)).inRoot(isPlatformPopup()).perform(click())
+                onView(withText(containsString(defaultUri))).inRoot(isDialog()).check(matches(isDisplayed()))
                 screenshot("share-local-preview-save-folder-menu")
                 onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
                 await { AppConfig.defaultBookTreeUri == Uri.fromFile(finalDirectory).toString() }
@@ -502,7 +539,7 @@ class SharedFileImportTest {
                 books.add(appDb.bookDao.getBook(copy.path)!!)
                 assertArrayEquals(source.readBytes(), copy.readBytes())
             }
-            assertEquals(2, requests.get())
+            assertEquals(3, requests.get())
             assertEquals("ORIGINAL MENU BOOK", oldFile.readText())
             assertEquals(oldBook, appDb.bookDao.getBook(oldBook.bookUrl))
         } finally { instrumentation.removeMonitor(monitor) }
@@ -644,17 +681,7 @@ class SharedFileImportTest {
             File(directory, name).apply { writeText("SHARED COPY $index $id") }
         }
         val unsupported = File(directory, "ignore.png").apply { writeBytes(byteArrayOf(1, 2)) }
-        val uris = (originals + unsupported).map(::providerUri)
-        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").setPackage(context.packageName)
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        intent.clipData = ClipData.newRawUri("books", uris[0]).apply {
-            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
-        }
-        assertTrue(context.packageManager.queryIntentActivities(intent, 0)
-            .any { it.activityInfo.name == FileAssociationActivity::class.java.name })
-        intent.component = ComponentName(context, FileAssociationActivity::class.java)
-        ActivityScenario.launch<FileAssociationActivity>(intent).use { scenario ->
+        launchMultipleShare(originals + unsupported).use { scenario ->
             awaitLocalPreview(scenario)
             lateinit var model: FileAssociationViewModel
             scenario.onActivity { model = ViewModelProvider(it)[FileAssociationViewModel::class.java] }
@@ -724,6 +751,25 @@ class SharedFileImportTest {
                 assertEquals(rule.styleObj(), appDb.highlightRuleDao.all.single { it.uuid == rule.uuid }.styleObj())
             }
             assertArrayEquals(original, archive.readBytes())
+        }
+    }
+
+    @Test(timeout = 120_000) fun unsupportedMultipleSharesReportNoSupportedFilesWithoutMentioningArchives() {
+        val files = listOf("photo.png", "data.bin").map { name ->
+            File(directory, name).apply { writeText(name) }
+        }
+        val chinese = context.createConfigurationContext(Configuration().apply {
+            setLocale(Locale.SIMPLIFIED_CHINESE)
+        })
+        assertEquals("没有支持的文件", chinese.getString(R.string.unsupport_archivefile_entry))
+        launchMultipleShare(files).use { scenario ->
+            lateinit var model: FileAssociationViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[FileAssociationViewModel::class.java] }
+            await { model.errorLive.value == context.getString(R.string.unsupport_archivefile_entry) }
+            assertNull(model.localBookBatch.value)
+            await { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+            assertTrue(File(directory, "books").listFiles()!!.isEmpty())
+            files.forEach { assertEquals(it.name, it.readText()) }
         }
     }
 
@@ -963,6 +1009,20 @@ class SharedFileImportTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
+    private fun launchMultipleShare(files: List<File>): ActivityScenario<FileAssociationActivity> {
+        val uris = files.map(::providerUri)
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").setPackage(context.packageName)
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = ClipData.newRawUri("books", uris[0]).apply {
+            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+        }
+        assertTrue(context.packageManager.queryIntentActivities(intent, 0)
+            .any { it.activityInfo.name == FileAssociationActivity::class.java.name })
+        intent.component = ComponentName(context, FileAssociationActivity::class.java)
+        return ActivityScenario.launch(intent)
+    }
+
     private fun launchShare(file: File, mime: String): ActivityScenario<FileAssociationActivity> {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileProvider", file)
         val intent = Intent(Intent.ACTION_SEND).setType(mime).setPackage(context.packageName)
