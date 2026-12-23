@@ -11,6 +11,7 @@ private val readerMarkup = Regex(
     RegexOption.DOT_MATCHES_ALL,
 )
 private val richContentBoundary = Regex("${readerMarkup.pattern}|\\r\\n|\\r|\\n", RegexOption.DOT_MATCHES_ALL)
+private val lineBoundary = Regex("\\r\\n|\\r|\\n")
 private val mirroredSymbols = buildMap {
     "“”‘’【】()<>{}[]（）《》〈〉〖〗〔〕『』「」｛｝≤≥≦≧⊆⊇⊂⊃◢◣◤◥←→↖↗↙↘☜☞꧁꧂╭╮╰╯«»〝〞＜＞［］｢｣"
         .chunked(2).forEach { pair ->
@@ -40,9 +41,11 @@ internal fun reverseContentText(content: String): String = buildString(content.l
     }
     var start = 0
     // Rich content keeps paragraph boundaries too, so its review/image remains
-    // attached to the same paragraph. Unmarked text retains full reversal.
+    // attached to the same paragraph. Plain text also keeps paragraph order:
+    // only the characters inside each line are mirrored, so the lines never
+    // swap top-to-bottom when reversed.
     val boundaries = if (richContent) richContentBoundary.findAll(content)
-        else emptySequence()
+        else lineBoundary.findAll(content)
     for (markup in boundaries) {
         appendReversed(start, markup.range.first)
         append(markup.value)
