@@ -27,7 +27,7 @@
             android:background="?android:attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true"
-            android:gravity="center_vertical"
+            android:gravity="center"
             android:minHeight="48dp"
             android:orientation="horizontal"
             android:paddingStart="4dp"
@@ -43,26 +43,14 @@
 
             <TextView
                 android:id="@+id/tv_engine_name"
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:gravity="center"
                 android:importantForAccessibility="no"
                 android:singleLine="true"
+                android:text="@string/speak_engine"
                 android:textColor="@color/primaryText"
-                android:textSize="14sp"
-                app:autoSizeMaxTextSize="14sp"
-                app:autoSizeMinTextSize="10sp"
-                app:autoSizeStepGranularity="1sp"
-                app:autoSizeTextType="uniform"
-                tools:text="系统默认" />
-
-            <View
-                android:layout_width="28dp"
-                android:layout_height="1dp"
-                android:importantForAccessibility="no" />
+                android:textSize="14sp" />
 
         </LinearLayout>
 

@@ -268,7 +268,6 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     private fun upEngineName() {
         val engineName = ReadAloud.getEngineName(requireContext())
-        binding.tvEngineName.text = engineName
         binding.llEngine.contentDescription = "${getString(R.string.speak_engine)}: $engineName"
     }
 

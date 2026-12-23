@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.views.onLongClick
 import java.util.Locale
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 /**
  * 正文朗读的沉浸听书界面。
@@ -102,9 +102,23 @@ class ImmersiveListenActivity :
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
     private var dragPercentView: TextView? = null
-    private var dragStartY = 0f
-    private var dragStartIndex = 0
-    private val hideDragPercent = Runnable { dragPercentView?.gone() }
+    private val hideDragPercent = Runnable {
+        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        dragPercentView?.gone()
+    }
+    private val updateDragPercent = object : Runnable {
+        override fun run() {
+            val center = lyricCenterLine()
+            if (center >= 0 && currentParagraphs.isNotEmpty()) {
+                val percent = (center + 1) * 100 / currentParagraphs.size
+                dragPercentView?.text = "$percent%"
+            }
+            if (dragPercentView?.isVisible == true) {
+                binding.lyricViewX.removeCallbacks(this)
+                binding.lyricViewX.postDelayed(this, 32L)
+            }
+        }
+    }
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let { result ->
@@ -249,20 +263,14 @@ class ImmersiveListenActivity :
         binding.lyricViewX.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    dragStartY = event.y
-                    dragStartIndex = currentSpeechParagraph.coerceAtLeast(0)
+                    binding.lyricViewX.removeCallbacks(hideDragPercent)
+                    binding.lyricViewX.removeCallbacks(updateDragPercent)
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val lineHeight = (50f * resources.displayMetrics.scaledDensity + 12.dpToPx())
-                        .coerceAtLeast(24f.dpToPx())
-                    val delta = (dragStartY - event.y) / lineHeight
-                    val index = (dragStartIndex + delta.roundToInt())
-                        .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
                     if (currentParagraphs.isNotEmpty()) {
-                        val percent = (index + 1) * 100 / currentParagraphs.size
-                        overlay.text = "$percent%"
                         overlay.visible()
+                        updateDragPercent.run()
                     }
                 }
 
@@ -273,6 +281,30 @@ class ImmersiveListenActivity :
             }
             false
         }
+    }
+
+    /**
+     * 与听书时间线一致：取横线停留的中心行（LyricViewX 绘制时间线时使用的 centerLine）
+     */
+    private fun lyricCenterLine(): Int {
+        val entries = binding.lyricViewX.getLyricEntryList()
+        if (entries.isEmpty()) return -1
+        val offset = runCatching {
+            val field = binding.lyricViewX.javaClass.getDeclaredField("mOffset")
+            field.isAccessible = true
+            field.get(binding.lyricViewX) as Float
+        }.getOrNull() ?: return -1
+        var center = 0
+        var minDistance = Float.MAX_VALUE
+        entries.forEachIndexed { index, entry ->
+            if (entry.offset == Float.MIN_VALUE) return@forEachIndexed
+            val distance = abs(offset - entry.offset)
+            if (distance < minDistance) {
+                minDistance = distance
+                center = index
+            }
+        }
+        return center.coerceIn(0, entries.lastIndex)
     }
 
     private fun initListener() {
