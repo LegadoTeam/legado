@@ -234,6 +234,7 @@ class EpubHierarchyNavigationTest {
             val text = BookHelp.getContent(fixture.book, chapter).orEmpty()
             assertTrue(text.contains("┃列1┃列2┃"))
             assertTrue(text.contains("│A│B│"))
+            assertTrue(text.contains("│1000│kg│"))
             assertFalse(text.contains("border-collapse"))
             EpubFile.clear(fixture.book.bookUrl) // Reopen from the plain-text chapter cache.
             ActivityScenario.launch<ReadBookActivity>(readerIntent(fixture.book)).use { reader ->
@@ -242,6 +243,11 @@ class EpubHierarchyNavigationTest {
                 val layout = checkNotNull(ReadBook.curTextChapter)
                 val lines = layout.pages.flatMap { it.lines }.filter { it.tableCell != null }
                 assertEquals(2, lines.count { it.tableCell!!.header })
+                val number = lines.single { it.text.contains("│1000") }
+                val unit = lines.single { it.text.contains("│kg│") }
+                assertSame(number.textPage, unit.textPage)
+                assertEquals(number.lineTop, unit.lineTop, 0.01f)
+                assertEquals(number.tableCell!!.right, unit.tableCell!!.left, 0.01f)
                 val left = lines.first { it.text.contains("左侧") }
                 val right = lines.first { it.text.contains("右列") }
                 assertSame(left.textPage, right.textPage)

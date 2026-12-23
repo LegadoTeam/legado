@@ -1,6 +1,7 @@
 package io.legado.app.model.localBook
 
 import androidx.collection.LruCache
+import io.legado.app.utils.HtmlFormatter
 import org.jsoup.nodes.Element
 import org.jsoup.select.Elements
 
@@ -66,7 +67,10 @@ internal object LocalBookTable {
             rows.forEachIndexed { index, row ->
                 val block = Element("div").text(text[index])
                 row.replaceWith(block)
-                encoded.add(if (keepEntities) block.html() else text[index])
+                // The formatter strips these characters from cached chapter text. Match it
+                // without interpreting literal text such as "&thinsp;" as an HTML entity.
+                val source = if (keepEntities) block.html() else text[index]
+                encoded.add(source.filterNot { it in HtmlFormatter.NON_PRINTING_CHARS })
             }
         }
         return encoded
