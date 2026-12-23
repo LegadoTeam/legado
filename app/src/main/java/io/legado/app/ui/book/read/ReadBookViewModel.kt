@@ -75,7 +75,7 @@ data class ReaderSourceReimport(val bookUrl: String, val sourceUrl: String, val 
  */
 class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     val permissionDenialLiveData = MutableLiveData<Int>()
-    var isInitFinish = false
+    @Volatile var isInitFinish = false
     var searchContentQuery = ""
     var searchResultList: List<SearchResult>? = null
     var searchResultIndex: Int = 0
@@ -103,6 +103,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 初始化
      */
     fun initData(intent: Intent, success: (() -> Unit)? = null) {
+        // A singleTask reader can resume before the next book has been looked up.
+        val target = intent.getStringExtra("bookUrl")
+        if (!target.isNullOrEmpty() && target != ReadBook.book?.bookUrl) isInitFinish = false
         execute {
             ReadBook.inBookshelf = intent.getBooleanExtra("inBookshelf", true)
             val hasHighlightTarget =

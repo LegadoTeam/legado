@@ -100,14 +100,11 @@ class ReviewWebApiContractTest {
         assertFalse(server.contains("script-src https: 'unsafe-inline'"))
         assertFalse(server.contains("style-src http: https: 'unsafe-inline'"))
         assertTrue(server.contains("frame-src 'self' http: https:"))
-        val vueHtmlHeaders = server.substringAfter(
-            "if (uri.startsWith(\"/vue/\") && uri.endsWith(\".html\"))"
-        ).substringBefore("}")
-        assertTrue(vueHtmlHeaders.contains("addHeader(\"Cache-Control\", \"no-cache\")"))
-        assertTrue(server.contains("if (uri == \"/legacyReviewPage\") \"<redacted>\""))
-        assertTrue(axios.contains("'openLegacyReview'"))
+        assertTrue(server.contains("addHeader(\"Cache-Control\", \"no-store\")"))
+        assertFalse(server.contains("session.queryParameterString"))
+        assertTrue(server.indexOf("access.check(session)") in 0 until server.indexOf("ReviewController.openLegacyReview"))
         assertFalse(axios.contains("'legacyReviewPage'"))
-        assertTrue(axios.contains("'runLegacyReview'"))
+        assertTrue(server.indexOf("access.check(session)") in 0 until server.indexOf("ReviewController.runLegacyReview"))
         assertTrue(api.contains("new URL('legacyReviewPage', legado_http_entry_point)"))
         assertTrue(api.contains("url.searchParams.set('id', session.id)"))
         assertTrue(api.contains("url.searchParams.set('nonce', session.nonce)"))
