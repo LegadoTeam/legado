@@ -50,6 +50,7 @@
 
 <script setup lang="ts">
 import API from '@api'
+import { ignorePromptCancel } from '@/api/session'
 import { Folder, Delete, Download, Search } from '@element-plus/icons-vue'
 import {
   isSourceMatches,
@@ -107,7 +108,7 @@ const deleteSelectSources = () => {
       if (index > -1) sourceUrlSelectRawValue.splice(index, 1)
     })
     sourceUrlSelect.value = sourceUrlSelectRawValue
-  })
+  }).catch(ignorePromptCancel)
 }
 const clearAllSources = () => {
   store.clearAllSource()

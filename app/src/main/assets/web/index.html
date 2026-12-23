@@ -59,7 +59,7 @@
                     <li><a href="vue/index.html#/rssSource" class="button next scrolly"
                            target="_blank">订阅源</a></li>
                 </ul>
-                <form action="/logout" method="post">
+                <form id="logout" action="/logout" method="post" hidden>
                     <button type="submit">退出登录</button>
                 </form>
             </div>
@@ -69,6 +69,15 @@
 
 <!-- Scripts -->
 <script src="assets/js/dist.js"></script>
+<script>
+    fetch('/getJsSourceApiTokenRequired', { cache: 'no-store', mode: 'same-origin', redirect: 'error' })
+        .then(function (response) {
+            if (response.ok && response.headers.get('X-Legado-Web-Login') === 'true') {
+                document.getElementById('logout').hidden = false
+            }
+        })
+        .catch(function () { /* Keep navigation available if settings cannot be read. */ })
+</script>
 
 </body>
 
