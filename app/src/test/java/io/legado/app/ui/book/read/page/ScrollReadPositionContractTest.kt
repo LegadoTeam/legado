@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.page
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -25,17 +26,22 @@ class ScrollReadPositionContractTest {
     }
 
     @Test
-    fun `initial content waits for the reader layout`() {
+    fun `initial content waits for layout without waiting for an idle queue`() {
         val activity = source("app/src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt")
         val onPostCreate = activity.substringAfter("override fun onPostCreate")
             .substringBefore("override fun onNewIntent")
         val layout = onPostCreate.indexOf("binding.readView.doOnLayout")
-        val idle = onPostCreate.indexOf("Looper.myQueue().addIdleHandler")
         val init = onPostCreate.indexOf("viewModel.initData(intent)")
 
         assertTrue(layout >= 0)
-        assertTrue(layout < idle)
-        assertTrue(idle < init)
+        assertTrue(layout < init)
+        assertFalse(onPostCreate.contains("addIdleHandler"))
+        val newIntent = activity.substringAfter("override fun onNewIntent")
+            .substringBefore("override fun onWindowFocusChanged")
+        val replaceTarget = newIntent.indexOf("setIntent(intent)")
+        val ready = newIntent.indexOf("if (readerLaidOut)")
+        assertTrue(replaceTarget >= 0 && replaceTarget < ready)
+        assertTrue(ready < newIntent.indexOf("viewModel.initData(intent)"))
     }
 
     @Test

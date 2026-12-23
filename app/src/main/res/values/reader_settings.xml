@@ -4,7 +4,7 @@
     <string name="reader_settings_layout">Page layout and typography</string>
     <string name="reader_settings_page_turn">Page turns and keys</string>
     <string name="reader_settings_gestures">Gestures and text selection</string>
-    <string name="simulation_cancel_on_reverse">Swipe back to cancel a simulated page turn</string>
-    <string name="simulation_cancel_on_reverse_summary">Once the page starts curling, reverse your swipe and release to stay on the current page.</string>
+    <string name="simulation_cancel_on_reverse">Swipe back to cancel</string>
+    <string name="simulation_cancel_on_reverse_summary">In Simulation mode, reverse your swipe after the page starts curling and release to stay on the current page.</string>
     <string name="reader_settings_menus">Menus and toolbars</string>
 </resources>
