@@ -309,7 +309,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             book.durChapterIndex.plus(AppConfig.preDownloadNum)
         )
         val cacheBook = CacheBook.getOrCreate(source, book)
-        cacheBook.addDownload(book.durChapterIndex, endIndex, refreshResources = true)
+        cacheBook.addDownload(book.durChapterIndex, endIndex, refreshResources = true, shelfPreload = true)
     }
 
     /**
