@@ -27,6 +27,8 @@
     <string name="webdav_cache_backup_s">Export to local and back up to the exports directory under the legado folder</string>
     <string name="backup_path">Backup to</string>
     <string name="select_backup_path">Please select a backup path.</string>
+    <string name="restore_from_webdav">Restore from WebDAV</string>
+    <string name="restore_from_local">Restore from local backup</string>
     <string name="menu_import_old_version">Import legacy data</string>
     <string name="menu_import_github">Import github data</string>
     <string name="menu_replace_rule">Replacement</string>
