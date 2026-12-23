@@ -690,6 +690,13 @@ class BackupOptionsTest {
                 assertTrue(LanBackupTransfer.validateBackupArchive(transfer) > 0)
             } finally { transfer.parentFile!!.deleteRecursively() }
             val before = archive.readBytes()
+            for (file in listOf(managed, legacy)) {
+                val contents = file.readBytes()
+                assertTrue(file.delete())
+                assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
+                assertArrayEquals(before, archive.readBytes())
+                file.writeBytes(contents)
+            }
             managed.writeText("")
             assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
             assertArrayEquals(before, archive.readBytes())
@@ -781,6 +788,57 @@ class BackupOptionsTest {
             installed?.delete()
             conflict.delete()
         }
+    }
+
+    @Test fun shelfOnlyRestoreCannotClaimAnotherBooksRetainedCopy() = runBlocking(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val saved = Book(bookUrl = "/old/$id.txt", originName = "$id.txt", name = "book-$id",
+            type = BookType.local or BookType.text)
+        val other = saved.copy(name = "other-$id")
+        val separate = saved.copy(bookUrl = "/another/$id.txt", name = "separate-$id")
+        val shelf = directory.resolve("bookshelf.json")
+        val payloads = directory.resolve("localBooks")
+        fun payload(item: Book) = payloads.resolve("${RestoredLocalBooks.id(item)}.bin")
+        BackupConfig.ignoreConfig["localBook"] = false
+        shelf.writeText(GSON.toJson(listOf(saved)))
+        payloads.mkdirs()
+        payload(saved).writeText("original")
+        Restore.restoreLocked(directory.path)
+        val file = checkNotNull(RestoredLocalBooks.verifiedFile(saved))
+        try {
+            assertTrue(payload(saved).delete())
+            assertTrue(payloads.delete())
+            shelf.writeText(GSON.toJson(listOf(other)))
+            assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+            assertEquals(saved.name, appDb.bookDao.getBook(saved.bookUrl)?.name)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(saved))
+
+            val renamed = saved.copy(name = "renamed-$id")
+            appDb.bookDao.update(renamed)
+            shelf.writeText(GSON.toJson(listOf(renamed)))
+            Restore.restoreLocked(directory.path)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(renamed))
+
+            appDb.bookDao.delete(renamed)
+            LocalBook.deleteBook(renamed, false)
+            payloads.mkdirs()
+            payload(separate).writeText("other file")
+            shelf.writeText(GSON.toJson(listOf(separate, other)))
+            assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+            assertFalse(appDb.bookDao.has(other.bookUrl))
+            assertFalse(RestoredLocalBooks.hasMapping(separate))
+            assertEquals("original", file.readText())
+
+            payload(saved).writeText("original")
+            shelf.writeText(GSON.toJson(listOf(saved)))
+            Restore.restoreLocked(directory.path)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(saved))
+        } finally {
+            saved.removeLocalUriCache()
+            appDb.bookDao.delete(saved, separate)
+            file.delete()
+        }
+        Unit
     }
 
     @Test fun restoredTextUsesSavedTocAndReimportOwnsItsFile() = runBlocking(Dispatchers.IO) {

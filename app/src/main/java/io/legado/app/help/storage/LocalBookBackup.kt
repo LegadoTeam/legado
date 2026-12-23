@@ -4,6 +4,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.config.LocalConfig
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.localBook.RestoredLocalBooks
 import io.legado.app.model.localBook.isRegularBookFile
@@ -15,12 +16,24 @@ internal const val localBookBackupDirectory = "localBooks"
 
 private fun File.payload(book: Book) = resolve("${RestoredLocalBooks.id(book)}.bin")
 
+// Device-local only. An older shelf-only import may never have had a file here.
+private const val backedUpBookIds = "backedUpLocalBookIds"
+
+internal fun rememberLocalBookBackup(ids: Set<String>) {
+    LocalConfig.edit().putStringSet(backedUpBookIds, ids).apply()
+}
+
 /** The bookshelf is the entire index. No directory scanning, name matching, or remote recovery. */
-internal suspend fun stageLocalBookBackup(books: List<Book>, root: File): File? {
+internal suspend fun stageLocalBookBackup(books: List<Book>, root: File): Set<String> {
+    val previous = LocalConfig.getStringSet(backedUpBookIds, null).orEmpty()
     val copies = books.asSequence().filter { it.isLocal && !it.isNotShelf }.mapNotNull { book ->
-        LocalBookStorage.managedCopy(book)?.let { book to it }
+        val file = LocalBookStorage.managedCopy(book)
+        check(file != null || RestoredLocalBooks.id(book) !in previous) {
+            "上次备份的本地书籍文件缺失，请检查保存目录：${book.name}"
+        }
+        file?.let { book to it }
     }.toList()
-    if (copies.isEmpty()) return null
+    if (copies.isEmpty()) return emptySet()
     val bytes = copies.fold(0L) { total, (_, file) -> Math.addExact(total, file.length()) }
     require(root.usableSpace >= Math.addExact(Math.multiplyExact(bytes, 2L), MIN_FREE_SPACE_BYTES)) {
         "本地书籍备份空间不足"
@@ -38,7 +51,7 @@ internal suspend fun stageLocalBookBackup(books: List<Book>, root: File): File? 
             "本地书籍复制失败"
         }
     }
-    return directory
+    return copies.mapTo(hashSetOf()) { (book, _) -> RestoredLocalBooks.id(book) }
 }
 
 internal fun localBookRestoreBytes(root: File): Long {
@@ -48,13 +61,15 @@ internal fun localBookRestoreBytes(root: File): Long {
 }
 
 internal fun restoreLocalBooks(books: List<Book>, root: File) {
-    val directory = root.resolve(localBookBackupDirectory)
-    if (!directory.isDirectory) return
+    val directory = root.resolve(localBookBackupDirectory).takeIf { it.isDirectory }
     val copies = linkedMapOf<Book, File>()
     for (book in books) {
-        if (!book.isLocal || book.isNotShelf || book.bookUrl.isBlank()) continue
-        val payload = directory.payload(book)
-        if (!payload.exists()) continue
+        if (book.bookUrl.isBlank()) continue
+        val payload = if (book.isLocal && !book.isNotShelf) directory?.payload(book) else null
+        if (payload == null || !payload.exists()) {
+            RestoredLocalBooks.checkMetadataRestore(book)
+            continue
+        }
         check(payload.isRegularBookFile() && payload.length() > 0) { "备份书籍文件无效" }
         // The same path on two devices can refer to different books.
         val existing = appDb.bookDao.getBook(book.bookUrl)
@@ -69,6 +84,7 @@ internal fun restoreLocalBooks(books: List<Book>, root: File) {
         }
         copies[book] = payload
     }
+    if (copies.isEmpty()) return
     val identities = copies.keys.map { it.name to it.author }.toSet()
     check(identities.size == copies.size && books.count {
         (it.name to it.author) in identities || it in copies

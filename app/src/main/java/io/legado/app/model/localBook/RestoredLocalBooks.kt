@@ -22,6 +22,16 @@ internal object RestoredLocalBooks {
 
     fun hasMapping(book: Book) = book.isLocal && LocalConfig.contains(key(book))
 
+    // An archive without the file cannot prove ownership of a retained copy. Compare the
+    // current shelf metadata so a title or author edited since the last restore still works.
+    fun checkMetadataRestore(book: Book) {
+        if (!LocalConfig.contains(key(book))) return
+        val current = appDb.bookDao.getBook(book.bookUrl)
+        check(current != null && current.isLocal && book.isLocal &&
+            current.originName == book.originName && current.name == book.name && current.author == book.author
+        ) { "无法确认备份书籍与本机恢复的文件一致：${book.name}" }
+    }
+
     fun selectedUri(book: Book): Uri? = activeImport.get()?.takeIf { it.first == book.bookUrl }?.second
 
     fun matchesMapping(book: Book, uri: Uri): Boolean {

@@ -452,9 +452,8 @@ object Backup {
             check(!workingZipFile.exists() || workingZipFile.isFile && workingZipFile.delete()) {
                 "无法清理备份临时文件"
             }
-            if (includeLocalBooks) {
-                stageLocalBookBackup(books, File(backupPath))?.let { paths.add(it.path) }
-            }
+            val bookIds = if (includeLocalBooks) stageLocalBookBackup(books, File(backupPath)) else null
+            if (!bookIds.isNullOrEmpty()) paths.add(File(backupPath, localBookBackupDirectory).path)
             if (!ZipUtils.zipFiles(paths, workingZipFile.absolutePath)) return false
             currentCoroutineContext().ensureActive()
             when {
@@ -473,6 +472,8 @@ object Backup {
                     copyBackup(workingZipFile, File(path), backupFileName)
                 }
             }
+            // Only a published backup establishes which shelf entries had real files on this device.
+            if (bookIds != null && !lanTransfer) rememberLocalBookBackup(bookIds)
             if (uploadWebDav) {
                 AppWebDav.backUpWebDav(zipFileName)
                 if (backupBackgrounds) {
