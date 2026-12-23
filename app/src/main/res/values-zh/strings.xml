@@ -182,6 +182,10 @@
     <string name="pt_hide_status_bar">隐藏状态栏</string>
     <string name="ps_hide_status_bar">阅读界面隐藏状态栏</string>
     <string name="read_aloud">朗读</string>
+    <string name="immersive_listen">沉浸听书</string>
+    <string name="immersive_chapter_progress">第 %1$d 章 · 共 %2$d 章</string>
+    <string name="immersive_stop_chapters">定时 %d 章</string>
+    <string name="immersive_speed_follow_sys">朗读语速跟随系统，请先在朗读菜单中关闭跟随系统</string>
     <string name="read_aloud_t">正在朗读</string>
     <string name="read_aloud_s">点击打开阅读界面</string>
     <string name="back_to_speaking_position">回到朗读位置</string>

@@ -8,6 +8,31 @@ import org.junit.Test
 
 class LocalBookTableTest {
     @Test
+    fun formattedNumbersKeepTheirGridWithoutMatchingIdenticalProse() {
+        for (keepEntities in listOf(false, true)) {
+            val body = Jsoup.parse(
+                """<table><tr><th>Value</th><th>Unit</th></tr>
+                    <tr><td><p>1&#x2009;000</p></td><td>k&#x200C;g&#x200D;</td></tr></table>"""
+            ).body()
+            val source = LocalBookTable.preserve(body.select("table"), keepEntities)
+            val lines = HtmlFormatter.formatKeepImg(body.outerHtml()).trim().lines().map { it.trim() }
+            assertEquals(listOf("┃Value┃Unit┃", "│1000│kg│"), lines)
+            assertEquals(lines, source)
+            assertEquals(lines.toSet(), LocalBookTable.verifiedRows(lines, "") { source })
+            assertEquals(setOf(lines.first()), LocalBookTable.verifiedRows(lines + lines.last(), "") { source })
+        }
+    }
+
+    @Test
+    fun escapedEntityNamesRemainLiteralCellText() {
+        for (keepEntities in listOf(false, true)) {
+            val body = Jsoup.parse("<table><tr><td>&amp;thinsp;</td><td>A</td></tr></table>").body()
+            val expected = if (keepEntities) "│&amp;thinsp;│A│" else "│&thinsp;│A│"
+            assertEquals(listOf(expected), LocalBookTable.preserve(body.select("table"), keepEntities))
+        }
+    }
+
+    @Test
     fun plainTextCacheKeepsCellOrderEmptyCellsCaptionAndInlineText() {
         val body = Jsoup.parse(
             """

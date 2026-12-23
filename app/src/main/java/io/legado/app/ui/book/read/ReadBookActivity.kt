@@ -93,6 +93,7 @@ import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.changesource.ChangeChapterSourceDialog
+import io.legado.app.ui.book.audio.ImmersiveListenActivity
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.read.config.AutoReadDialog
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
@@ -807,6 +808,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         upSystemUiVisibility()
+        val returningFromImmersive =
+            BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
+        BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
         updateParagraphMode()
@@ -834,6 +838,13 @@ class ReadBookActivity : BaseReadBookActivity(),
                     }
                 }
             }
+        } else if (returningFromImmersive && BaseReadAloudService.isRun &&
+            ReadAloud.followReadAloudPosition && ReadAloud.readAloudChapterIndex == ReadBook.durChapterIndex
+        ) {
+            // A paused service will not emit another playing tick. Render the already
+            // validated reader position without moving it or restarting speech.
+            val target = ReadBook.curTextChapter?.getPage(ReadBook.durPageIndex)
+            if (target != null && binding.readView.curPage.textPage !== target) upContent()
         }
         paragraphAloudOnPause = false
         updateReadAloudFloatBar()
@@ -2226,6 +2237,14 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun showReadAloudDialog() {
         showDialogFragment<ReadAloudDialog>()
+    }
+
+    /**
+     * 从朗读菜单进入沉浸听书，复用正文朗读服务，不中断当前播放
+     */
+    override fun openImmersiveListen() {
+        if (ReadBook.book == null) return
+        startActivity<ImmersiveListenActivity>()
     }
 
     /**

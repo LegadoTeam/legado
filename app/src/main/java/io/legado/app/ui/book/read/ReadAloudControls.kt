@@ -178,8 +178,9 @@ class ReadAloudControls(
         val compact = scale < .65f
         listOf(binding.llBackToSpeech, binding.llReadFromHere).forEach {
             it.minimumHeight = 0
+            it.gravity = android.view.Gravity.CENTER
             it.updateLayoutParams { this.height = height }
-            val padding = scaled(if (compact) 2f else 8f)
+            val padding = scaled(if (compact) 2f else 4f)
             it.setPaddingRelative(padding, 0, padding, 0)
         }
         listOf(binding.ivBackToSpeech, binding.ivReadFromHere).forEach {
@@ -193,7 +194,9 @@ class ReadAloudControls(
         listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
             text.includeFontPadding = false
             text.updateLayoutParams<LinearLayout.LayoutParams> {
-                marginStart = if (compact) 0 else scaled(4f)
+                this.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                weight = 0f
+                marginStart = if (compact) 0 else scaled(6f)
                 this.height = height
             }
             // Fit complete labels inside the scaled background, including larger system fonts.

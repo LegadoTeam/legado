@@ -16,6 +16,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.source.SuppressSourceNavigation
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.CacheBookService
 import io.legado.app.utils.onEachParallel
@@ -233,11 +234,16 @@ object CacheBook {
             onFinally()
         }
 
-        fun addDownload(start: Int, end: Int, refreshResources: Boolean = false) {
+        fun addDownload(
+            start: Int,
+            end: Int,
+            refreshResources: Boolean = false,
+            shelfPreload: Boolean = false,
+        ) {
             synchronized(CacheBook) {
                 val model = cacheBookMap.getOrPut(book.bookUrl) { this }
                 model.isStopped = false
-                model.downloads.enqueue(start..end, refreshResources)
+                model.downloads.enqueue(start..end, refreshResources, shelfPreload)
                 model.isLoading = false
             }
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
@@ -381,7 +387,8 @@ object CacheBook {
             tickets: List<ChapterDownloadState.Ticket>,
             block: suspend () -> Unit,
         ) {
-            Coroutine.async(scope, context, start = CoroutineStart.LAZY, executeContext = context) {
+            val requestContext = if (tickets.first().suppressNavigation) context + SuppressSourceNavigation else context
+            Coroutine.async(scope, requestContext, start = CoroutineStart.LAZY, executeContext = requestContext) {
                 block()
             }.apply {
                 tasks.add(this)

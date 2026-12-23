@@ -971,6 +971,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    internal fun updateSpeechPage(position: Int) {
+        // The immersive screen writes the exact cursor. Follow the visible page before that write.
+        moveToSpeechPage(position)
+        upTtsProgress(position)
+    }
+
     private fun upPlayPos() {
         playIndexJob?.cancel()
         if (paragraphMode) {
@@ -982,7 +988,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         val textChapter = textChapter ?: return
         playIndexJob = lifecycleScope.launch {
-            upTtsProgress(readAloudNumber)
+            updateSpeechPage(readAloudNumber)
             if (exoPlayer.duration <= 0) {
                 return@launch
             }
@@ -994,11 +1000,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             val start = speakTextLength * exoPlayer.currentPosition / exoPlayer.duration
             for (i in start..speakTextLength) {
                 if (pageIndex + 1 < textChapter.pageSize
-                    && readAloudNumber + i > textChapter.getReadLength(pageIndex + 1)
+                    && readAloudNumber + i >= textChapter.getReadLength(pageIndex + 1)
                 ) {
-                    pageIndex++
-                    ReadBook.moveToNextPage(syncReadAloudFollow = true)
-                    upTtsProgress(readAloudNumber + i.toInt())
+                    updateSpeechPage(readAloudNumber + i.toInt())
                 }
                 delay(sleep)
             }
