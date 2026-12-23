@@ -5,4 +5,5 @@
     <string name="reader_settings_page_turn">Page turns and keys</string>
     <string name="reader_settings_gestures">Gestures and text selection</string>
     <string name="reader_settings_menus">Menus and toolbars</string>
+    <string name="reader_settings_accessibility">Accessibility and screen reader</string>
 </resources>

@@ -2,6 +2,10 @@
 <androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/reader_settings_accessibility"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.Preference
         android:key="paragraphReadConfig"
         android:title="@string/paragraph_read_settings"

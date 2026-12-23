@@ -6,6 +6,12 @@
         android:title="@string/paragraph_read_settings"
         app:iconSpaceReserved="false" />
 
+    <io.legado.app.lib.prefs.Preference
+        android:title="@string/paragraph_read_mode_intro"
+        android:selectable="false"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
     <io.legado.app.lib.prefs.SwitchPreference
         android:key="paragraphReadMode"
         android:defaultValue="false"

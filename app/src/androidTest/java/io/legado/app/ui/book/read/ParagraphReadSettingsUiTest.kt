@@ -124,7 +124,7 @@ class ParagraphReadSettingsUiTest {
             val fragment = settings(activity)!!
             assertNotNull(fragment.findPreference<Preference>(PreferKey.screenOrientation))
             keys.forEach { key -> assertNull(key, fragment.findPreference<Preference>(key)) }
-            val entry = fragment.preferenceScreen.getPreference(0)
+            val entry = fragment.findPreference<Preference>("paragraphReadConfig")!!
             assertEquals("paragraphReadConfig", entry.key)
             assertEquals(activity.getString(R.string.paragraph_read_settings), entry.title.toString())
             assertEquals(activity.getString(R.string.paragraph_read_mode_summary), entry.summary.toString())

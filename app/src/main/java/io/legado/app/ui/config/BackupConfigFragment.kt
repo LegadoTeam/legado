@@ -10,6 +10,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.widget.ListAdapter
 import androidx.appcompat.app.AlertDialog
 import androidx.core.net.toUri
 import androidx.core.view.MenuProvider
@@ -512,15 +513,37 @@ class BackupConfigFragment : PreferenceFragment(),
     }
 
     private fun backupContent() {
+        val bookshelfIndex = BackupConfig.contentKeys.indexOf(BackupConfig.bookshelfContentKey)
+        val localBooksIndex = BackupConfig.contentKeys.indexOf(BackupConfig.localBookContentKey)
         val checkedItems = BooleanArray(BackupConfig.contentKeys.size) {
             BackupConfig.contentIsEnabled(BackupConfig.contentKeys[it])
         }
-        alert(R.string.backup_content) {
+        if (bookshelfIndex >= 0 && localBooksIndex >= 0 && !checkedItems[bookshelfIndex]) {
+            checkedItems[localBooksIndex] = false
+        }
+        lateinit var dialog: AlertDialog
+        dialog = alert(R.string.backup_content) {
             multiChoiceItems(BackupConfig.contentTitles, checkedItems) { _, which, isChecked ->
                 BackupConfig.ignoreConfig[BackupConfig.contentKeys[which]] = !isChecked
+                if (which == bookshelfIndex && localBooksIndex >= 0) {
+                    if (!isChecked) {
+                        checkedItems[localBooksIndex] = false
+                        BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = true
+                        dialog.listView.setItemChecked(localBooksIndex, false)
+                    }
+                    dialog.listView.invalidateViews()
+                }
             }
             onDismiss {
                 BackupConfig.saveIgnoreConfig()
+            }
+        }
+        val baseAdapter = dialog.listView.adapter
+        if (bookshelfIndex >= 0 && localBooksIndex >= 0 && baseAdapter != null) {
+            dialog.listView.adapter = object : ListAdapter by baseAdapter {
+                override fun isEnabled(position: Int): Boolean {
+                    return position != localBooksIndex || checkedItems[bookshelfIndex]
+                }
             }
         }
     }
