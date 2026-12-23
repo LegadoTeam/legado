@@ -1,8 +1,10 @@
 package io.legado.app.ui.book.read
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -60,6 +62,7 @@ class ParagraphChapterNavigationLifecycleUiTest {
     private var scenario: ActivityScenario<ReadBookActivity>? = null
     private lateinit var textFile: File
     private lateinit var book: Book
+    private var secondBook: Book? = null
 
     @Before fun setUp() {
         LocalConfig.edit().putInt("readMenuHelpVersion", 1).putInt("readHelpVersion", 1).commit()
@@ -103,6 +106,11 @@ class ParagraphChapterNavigationLifecycleUiTest {
 
     @After fun tearDown() {
         scenario?.close()
+        secondBook?.let {
+            appDb.bookChapterDao.delByBook(it.bookUrl)
+            appDb.bookDao.delete(it)
+            File(it.bookUrl).delete()
+        }
         if (::book.isInitialized) {
             appDb.bookChapterDao.delByBook(book.bookUrl)
             appDb.bookDao.delete(book)
@@ -137,6 +145,107 @@ class ParagraphChapterNavigationLifecycleUiTest {
         }.commit()
         configFiles.forEach { (file, bytes) ->
             if (bytes == null) file.delete() else file.writeBytes(bytes)
+        }
+    }
+
+    @Test fun oldListCannotWriteWhileTheBookOrIndexHasAlreadyChanged() {
+        onActivity {
+            val current = checkNotNull(ReadBook.book)
+            val chapter = checkNotNull(ReadBook.curTextChapter)
+            val item = chapter.paragraphItems[23]
+            val report = checkNotNull(paragraph(it).onTopItemChanged)
+            val index = ReadBook.durChapterIndex
+            val position = ReadBook.durChapterPos
+            val anchor = current.config.paragraphAnchor
+            try {
+                // Reproduce the two intermediate states without relying on database timing.
+                val other = current.copy(bookUrl = "other-book", readConfig = current.config.copy())
+                ReadBook.book = other
+                report(chapter, item)
+                assertEquals(position, ReadBook.durChapterPos)
+                assertEquals(anchor, other.config.paragraphAnchor)
+                ReadBook.book = current
+                ReadBook.durChapterIndex = index + 1
+                report(chapter, item)
+                assertEquals(position, ReadBook.durChapterPos)
+                assertEquals(anchor, current.config.paragraphAnchor)
+            } finally {
+                ReadBook.book = current
+                ReadBook.durChapterIndex = index
+                ReadBook.durChapterPos = position
+                current.config.paragraphAnchor = anchor
+            }
+        }
+    }
+
+    @Test fun switchingBooksRejectsTheOldListAndDrawsTheSavedParagraphFirst() {
+        val previous = checkNotNull(ReadBook.curTextChapter)
+        val oldItem = previous.paragraphItems[42]
+        val saved = previous.paragraphItems[23]
+        onActivity { paragraph(it).scrollToPosition(oldItem.chapterPosition) }
+        await("saved old viewport") {
+            paragraph(it).topItem === oldItem && ReadBook.durChapterPos == oldItem.chapterPosition
+        }
+        // Same chapter URL, index, paragraph IDs and byte offsets in different books.
+        val file = File.createTempFile("paragraph-second-", ".txt", context.cacheDir)
+        file.writeText(textFile.readText().replace("STATE-", "OTHER-"))
+        val anchor = Book.ParagraphAnchor(previous.chapter.url, saved.id, saved.chapterPosition)
+        val target = book.copy(bookUrl = file.absolutePath, name = file.name, originName = file.name,
+            latestChapterTime = file.lastModified(), durChapterIndex = 1, durChapterTime = 1L,
+            durChapterPos = saved.chapterPosition, readConfig = book.config.copy(paragraphAnchor = anchor))
+        secondBook = target
+        appDb.bookDao.insert(target)
+        appDb.bookChapterDao.insert(*appDb.bookChapterDao.getChapterList(book.bookUrl)
+            .map { it.copy(bookUrl = target.bookUrl) }.toTypedArray())
+
+        var firstBook: String? = null
+        var firstAnchor: Book.ParagraphAnchor? = null
+        var firstText = ""
+        val draw = ViewTreeObserver.OnDrawListener {
+            val activity = ReadBook.callBack as? ReadBookActivity ?: return@OnDrawListener
+            val view = paragraph(activity)
+            val item = view.topItem ?: return@OnDrawListener
+            if (firstAnchor == null && list(activity).isShown) {
+                val shown = ReadBook.curTextChapter?.takeIf { view.isShowing(it) }
+                firstBook = shown?.chapter?.bookUrl
+                firstAnchor = Book.ParagraphAnchor(shown?.chapter?.url.orEmpty(), item.id, item.chapterPosition)
+                firstText = item.text.toString()
+            }
+        }
+        onActivity {
+            paragraph(it).viewTreeObserver.addOnDrawListener(draw)
+            instrumentation.callActivityOnNewIntent(it, Intent(context, ReadBookActivity::class.java)
+                .putExtra("bookUrl", target.bookUrl))
+            it.updateParagraphMode()
+            assertFalse(paragraph(it).isShowing(previous))
+        }
+        await("first paragraph frame of the second book") { firstAnchor != null }
+        onActivity {
+            val view = paragraph(it)
+            view.viewTreeObserver.removeOnDrawListener(draw)
+            assertEquals(target.bookUrl, firstBook)
+            assertEquals(anchor, firstAnchor)
+            assertTrue(firstText.contains("OTHER-1"))
+            // A late notification from the old list must not move the new book.
+            checkNotNull(view.onTopItemChanged).invoke(previous, oldItem)
+            assertEquals(target.bookUrl, ReadBook.book!!.bookUrl)
+            assertEquals(1, ReadBook.durChapterIndex)
+            assertEquals(saved.chapterPosition, ReadBook.durChapterPos)
+            assertEquals(anchor, ReadBook.book!!.config.paragraphAnchor)
+            ReadBook.saveRead(true)
+        }
+        await("saved second book without the old viewport") {
+            val persisted = appDb.bookDao.getBook(target.bookUrl)
+            persisted != null && persisted.durChapterTime > 1L && persisted.durChapterIndex == 1 &&
+                persisted.durChapterPos == saved.chapterPosition && persisted.config.paragraphAnchor == anchor
+        }
+        instrumentation.waitForIdleSync()
+        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(context.getExternalFilesDir("ui-regression"), "reader-switch-paragraph.png")
+                .outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -286,7 +395,8 @@ class ParagraphChapterNavigationLifecycleUiTest {
     private fun awaitReader(chapterIndex: Int) = await("paragraph chapter $chapterIndex") {
         val chapter = ReadBook.curTextChapter
         ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapterIndex &&
-            chapter != null && chapter.chapter.index == chapterIndex && chapter.isCompleted && paragraph(it).isShowing(chapter) &&
+            chapter != null && chapter.chapter.bookUrl == book.bookUrl && chapter.chapter.index == chapterIndex &&
+            chapter.isCompleted && paragraph(it).isShowing(chapter) &&
             list(it).height > 0 && !list(it).isLayoutRequested && !list(it).hasPendingAdapterUpdates() && it.bottomDialog == 0
     }
 
@@ -307,7 +417,16 @@ class ParagraphChapterNavigationLifecycleUiTest {
             if (ready) return
             SystemClock.sleep(50)
         }
-        throw AssertionError("Timed out waiting for $description")
+        onActivity {
+            val chapter = ReadBook.curTextChapter
+            throw AssertionError("Timed out waiting for $description, targetBook=" +
+                (ReadBook.book?.bookUrl == it.intent.getStringExtra("bookUrl")) +
+                ", index=${ReadBook.durChapterIndex}, pos=${ReadBook.durChapterPos}" +
+                ", layout=${chapter?.chapter?.index}, sameBook=${chapter?.chapter?.bookUrl == ReadBook.book?.bookUrl}" +
+                ", complete=${chapter?.isCompleted}, shown=${chapter?.let(paragraph(it)::isShowing)}" +
+                ", top=${paragraph(it).topItem?.id}, anchor=${ReadBook.book?.config?.paragraphAnchor?.itemId}" +
+                ", pending=${list(it).hasPendingAdapterUpdates()}, dialog=${it.bottomDialog}")
+        }
     }
 
     companion object {

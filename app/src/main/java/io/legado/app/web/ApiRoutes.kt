@@ -3,16 +3,13 @@ package io.legado.app.web
 /**
  * Web 服务对外接口的单一事实来源（路由元数据）。
  *
- * 这里只描述“契约”：方法、路径、参数、鉴权、是否危险操作。
+ * 这里只描述“契约”：方法、路径、参数、是否危险操作。
  * 实际执行仍由 [HttpServer] 分派；`ApiRoutesContractTest` 保证两边不漂移。
  * `GET /llms.txt` 由本表生成，方便 AI / 脚本发现可用接口。
  */
 object ApiRoutes {
 
     enum class Method { GET, POST }
-
-    /** 鉴权要求。TOKEN 表示必须提供 `x-legado-token` 请求头。 */
-    enum class Auth { NONE, TOKEN }
 
     data class Param(
         val name: String,
@@ -25,7 +22,6 @@ object ApiRoutes {
         val path: String,
         val summary: String,
         val params: List<Param> = emptyList(),
-        val auth: Auth = Auth.NONE,
         val dangerous: Boolean = false,
         val requiresDangerousOps: Boolean = false,
     )
@@ -60,7 +56,6 @@ object ApiRoutes {
                 optional("timeoutSec", "超时秒数，默认 40，范围 10-120"),
                 optional("threadCount", "并发书源数，默认 6，范围 1-16"),
             ),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.GET,
@@ -155,7 +150,6 @@ object ApiRoutes {
             path = "/saveBookSource",
             summary = "保存单个书源",
             params = listOf(required("postData", "BookSource JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
@@ -168,7 +162,6 @@ object ApiRoutes {
                     "（query 或表单字段，query 优先）merge（默认）或 replace（先清空再导入，需危险开关）"
                 ),
             ),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
@@ -178,14 +171,12 @@ object ApiRoutes {
                 required("postData", "JS 脚本原文"),
                 optional("openedSourceUrl", "正在编辑的书源地址，用于保留排序/分组"),
             ),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/deleteBookSources",
             summary = "批量删除书源",
             params = listOf(required("postData", "BookSource JSON 数组")),
-            auth = Auth.TOKEN,
             dangerous = true,
             requiresDangerousOps = true,
         ),
@@ -194,27 +185,23 @@ object ApiRoutes {
             path = "/getBookSourcesForManagement",
             summary = "获取书源管理页数据",
             params = listOf(optional("urls", "只取指定书源，逗号分隔")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/startBookSourceCheck",
             summary = "开始批量校验书源",
             params = listOf(required("postData", "StartRequest JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/stopBookSourceCheck",
             summary = "停止批量校验书源",
             params = listOf(required("postData", "StopRequest JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.GET,
             path = "/getBookSourceCheckStates",
             summary = "获取书源校验状态",
-            auth = Auth.TOKEN,
         ),
 
         // ---- 订阅源 ----
@@ -234,21 +221,18 @@ object ApiRoutes {
             path = "/saveRssSource",
             summary = "保存单个订阅源",
             params = listOf(required("postData", "RssSource JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/saveRssSources",
             summary = "批量保存订阅源",
             params = listOf(required("postData", "RssSource JSON 数组")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/deleteRssSources",
             summary = "批量删除订阅源",
             params = listOf(required("postData", "RssSource JSON 数组")),
-            auth = Auth.TOKEN,
             dangerous = true,
             requiresDangerousOps = true,
         ),
@@ -264,14 +248,12 @@ object ApiRoutes {
             path = "/saveReplaceRule",
             summary = "保存替换规则",
             params = listOf(required("postData", "ReplaceRule JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/deleteReplaceRule",
             summary = "删除替换规则",
             params = listOf(required("postData", "ReplaceRule JSON")),
-            auth = Auth.TOKEN,
             dangerous = true,
             requiresDangerousOps = true,
         ),
@@ -280,7 +262,6 @@ object ApiRoutes {
             path = "/testReplaceRule",
             summary = "测试替换规则",
             params = listOf(required("postData", "ReplaceRule JSON")),
-            auth = Auth.TOKEN,
         ),
 
         // ---- 调试 / 日志 ----
@@ -289,19 +270,17 @@ object ApiRoutes {
             path = "/getHttpLogs",
             summary = "获取 HTTP 调试日志列表",
             params = listOf(optional("limit", "条数上限")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.GET,
             path = "/getHttpLog",
             summary = "获取单条 HTTP 调试日志",
             params = listOf(required("id", "日志 id")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.GET,
             path = "/getJsSourceApiTokenRequired",
-            summary = "查询是否开启了访问令牌保护",
+            summary = "兼容旧客户端，Web 认证始终开启",
         ),
 
         // ---- 评论 ----
@@ -325,14 +304,12 @@ object ApiRoutes {
             path = "/openLegacyReview",
             summary = "打开旧版评论会话",
             params = listOf(required("postData", "会话参数 JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
             path = "/runLegacyReview",
             summary = "执行旧版评论操作",
             params = listOf(required("postData", "操作 JSON")),
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.GET,
@@ -345,7 +322,6 @@ object ApiRoutes {
             method = Method.GET,
             path = "/backup",
             summary = "生成并下载备份（zip，必须带令牌）",
-            auth = Auth.TOKEN,
         ),
         Route(
             method = Method.POST,
@@ -356,7 +332,6 @@ object ApiRoutes {
                 optional("restart", "（query）传 1 时尽力自动重启；应用在后台时不会重启"),
                 optional("mode", "（query）lan（默认，与 /backup 一致）或 full（完整备份）"),
             ),
-            auth = Auth.TOKEN,
             dangerous = true,
             requiresDangerousOps = true,
         ),
@@ -370,7 +345,6 @@ object ApiRoutes {
                     "{\"url\":\"http://.../backup.zip\",\"restart\":false,\"mode\":\"lan\"}"
                 ),
             ),
-            auth = Auth.TOKEN,
             dangerous = true,
             requiresDangerousOps = true,
         ),
@@ -378,13 +352,10 @@ object ApiRoutes {
 
     private val byPath: Map<String, Route> = routes.associateBy { it.path }
 
-    fun requiresToken(path: String): Boolean =
-        byPath[path]?.auth == Auth.TOKEN
-
     fun requiresDangerousOps(path: String): Boolean =
         byPath[path]?.requiresDangerousOps == true
 
-    fun renderLlmsTxt(tokenRequired: Boolean): String = buildString {
+    fun renderLlmsTxt(): String = buildString {
         appendLine("# 阅读（Legado）Web API")
         appendLine()
         appendLine("由 app 内路由表自动生成，与实际分派保持一致。")
@@ -394,16 +365,9 @@ object ApiRoutes {
         appendLine("- 本文件：GET /llms.txt")
         appendLine()
         appendLine("## 认证")
-        if (tokenRequired) {
-            appendLine("- 请求头：`x-legado-token: <令牌>`")
-            appendLine("- 令牌在「设置 → 其它设置」配置：手动填写后固定不变，留空则每次启动自动轮换")
-            appendLine("- 自动轮换时，客户端请从 api_token.txt 读取最新值")
-            appendLine("- 自动令牌默认镜像到 `Android/data/<包名>/files/api_token.txt`（明文）；手动令牌不会写入")
-            appendLine("- 标了 `[token]` 的接口必须带令牌；其余接口在局域网内可直接访问")
-        } else {
-            appendLine("- 当前「访问令牌保护」已关闭：普通接口无需令牌")
-            appendLine("- 但 `[危险开关]` 接口与 `/backup` 仍必须携带令牌，需先在设置中配置")
-        }
+        appendLine("- 默认仅本机。所有接口均需 `x-legado-token: <令牌>` 或登录会话，HTTP 明文仅限可信网络。")
+        appendLine("- 在「其它设置」复制当前访问令牌。自动令牌随 Web 或 MCP 启动轮换。")
+        appendLine("- `[危险开关]`、覆盖导入与 `/backup` 必须显式带令牌，不能仅用会话。")
         appendLine()
         appendLine("## 请求约定")
         appendLine("- 写接口统一用 POST。多数接口为 `application/x-www-form-urlencoded`，JSON 放在 `postData` 字段")
@@ -426,7 +390,6 @@ object ApiRoutes {
             appendLine("## ${method.name}")
             routes.filter { it.method == method }.forEach { route ->
                 append("- `${route.path}` — ${route.summary}")
-                if (route.auth == Auth.TOKEN) append(" `[token]`")
                 if (route.dangerous) append(" `[dangerous]`")
                 if (route.requiresDangerousOps) append(" `[危险开关]`")
                 appendLine()

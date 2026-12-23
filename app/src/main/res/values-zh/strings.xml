@@ -749,7 +749,11 @@
     <string name="mcp_port_title">MCP 端口</string>
     <string name="mcp_port_summary">当前端口 %s</string>
     <string name="js_source_api_token_required_title">访问令牌保护</string>
-    <string name="js_source_api_token_required_summary">开启时 Web 书源与 MCP 接口必须提供令牌；仅在可信网络中关闭</string>
+    <string name="js_source_api_token_required_summary">此开关仅控制 MCP，Web 服务始终需要登录或令牌</string>
+    <string name="web_lan_access">允许局域网访问 Web 服务</string>
+    <string name="web_lan_summary">默认仅本机。开启后优先监听 Wi-Fi 或以太网私有地址，复制「当前访问令牌」登录。HTTP 明文传输，仅在可信网络开启。</string>
+    <string name="web_session_minutes">Web 登录时长（分钟）</string>
+    <string name="web_session_summary">%s 分钟，更改后将重启 Web 服务并退出所有浏览器</string>
     <string name="js_source_api_token_title">手动访问令牌</string>
     <string name="js_source_api_token_summary">留空则每次启动自动生成并轮换；填写后不再轮换</string>
     <string name="js_source_api_token_configured">已手动设置，启动不轮换</string>
