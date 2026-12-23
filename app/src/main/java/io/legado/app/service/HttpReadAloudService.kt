@@ -86,6 +86,15 @@ internal fun shouldInsertHttpTtsPause(index: Int, lastIndex: Int, durationMs: In
     return index < lastIndex && normalizeHttpTtsPauseDuration(durationMs) > 0
 }
 
+// A truncated paragraph cannot match the text used for the real HTTP audio cache key.
+internal fun httpPrefetchTexts(text: String, includeTail: Boolean): List<String> {
+    val complete = if (includeTail) text else text.substringBeforeLast('\n', "")
+    return complete.splitToSequence('\n')
+        .filter { it.isNotEmpty() }
+        .take(NEXT_CHAPTER_TTS_PREFETCH_ITEM_LIMIT)
+        .toList()
+}
+
 internal fun shouldInsertParagraphPause(itemId: String, nextItemId: String?, durationMs: Int): Boolean =
     nextItemId != null && nextItemId != itemId && normalizeHttpTtsPauseDuration(durationMs) > 0
 
@@ -275,10 +284,10 @@ class HttpReadAloudService : BaseReadAloudService(),
             paragraphFinished(nowSpeak)
             return
         }
-        readAloudNumber += contentList[nowSpeak].length + 1 - paragraphStartPos
         paragraphStartPos = 0
         if (nowSpeak < contentList.lastIndex) {
             nowSpeak++
+            readAloudNumber = readAloudUnits[nowSpeak].chapterPosition
         } else {
             nextChapter(auto = true)
         }
@@ -570,14 +579,18 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    private fun prefetchTexts(chapter: TextChapter): List<String> {
+        val byPage = readAloudByPage
+        val complete = chapter.isCompleted && chapter.lastIndex <= 1
+        return httpPrefetchTexts(
+            chapter.getNeedReadAloud(0, byPage, 0, 1),
+            complete || byPage
+        )
+    }
+
     private suspend fun preDownloadAudios(httpTts: HttpTTS, sessionId: Long) {
         val textChapter = ReadBook.nextTextChapter ?: return
-        val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0, 1)
-            .splitToSequence("\n")
-            .filter { it.isNotEmpty() }
-            .take(NEXT_CHAPTER_TTS_PREFETCH_ITEM_LIMIT)
-            .toList()
-        contentList.forEach { content ->
+        prefetchTexts(textChapter).forEach { content ->
             currentCoroutineContext().ensureActive()
             val fileName = md5SpeakFileName(content, textChapter)
             val speakText = content.replace(AppPattern.notReadAloudRegex, "")
@@ -675,12 +688,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         sessionId: Long
     ) {
         val textChapter = ReadBook.nextTextChapter ?: return
-        val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0, 1)
-            .splitToSequence("\n")
-            .filter { it.isNotEmpty() }
-            .take(NEXT_CHAPTER_TTS_PREFETCH_ITEM_LIMIT)
-            .toList()
-        contentList.forEach { content ->
+        prefetchTexts(textChapter).forEach { content ->
             currentCoroutineContext().ensureActive()
             val fileName = md5SpeakFileName(content, textChapter)
             val speakText = content.replace(AppPattern.notReadAloudRegex, "")
@@ -978,13 +986,13 @@ class HttpReadAloudService : BaseReadAloudService(),
             if (exoPlayer.duration <= 0) {
                 return@launch
             }
-            val speakTextLength = contentList[nowSpeak].length
+            val speakTextLength = contentList[nowSpeak].length - paragraphStartPos
             if (speakTextLength <= 0) {
                 return@launch
             }
             val sleep = exoPlayer.duration / speakTextLength
             val start = speakTextLength * exoPlayer.currentPosition / exoPlayer.duration
-            for (i in start..contentList[nowSpeak].length) {
+            for (i in start..speakTextLength) {
                 if (pageIndex + 1 < textChapter.pageSize
                     && readAloudNumber + i > textChapter.getReadLength(pageIndex + 1)
                 ) {
