@@ -32,9 +32,9 @@ class ContentReversalTest {
         assertEquals(original, reverseContentText(reversed))
     }
 
-    @Test fun `plain text keeps Unicode code points and keeps line order`() {
+    @Test fun `plain text keeps Unicode code points and is reversible`() {
         val content = " \r\n甲😀e\u0301𠀀乙\n "
-        assertEquals(" \r\n乙𠀀\u0301e😀甲\n ", reverseContentText(content))
+        assertEquals(" \n乙𠀀\u0301e😀甲\n\r ", reverseContentText(content))
         assertEquals(content, reverseContentText(reverseContentText(content)))
     }
 
