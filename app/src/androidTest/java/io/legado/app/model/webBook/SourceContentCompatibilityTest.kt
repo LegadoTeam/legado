@@ -3,15 +3,18 @@ package io.legado.app.model.webBook
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import fi.iki.elonen.NanoHTTPD
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.model.analyzeRule.AnalyzeByXPath
+import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +28,52 @@ class SourceContentCompatibilityTest {
     private val html = """
         <div class="chapter_content">您现在阅读的是<a href="https://www.303wx.com">303文学<a/>www.303wx.com提供的《示例》<br>正文第一段<br>正文第二段<br>【请收藏 303文学 303wx.com】</div>
     """.trimIndent()
+
+    @Test
+    fun sourceAndExplicitProxyOptionsSelectTheClientWithoutSendingAProxyHeader() = runBlocking {
+        val destination = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response = newFixedLengthResponse("direct")
+        }
+        val proxy = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val headers = session.headers
+                val result = when {
+                    headers.keys.any { it.trim().equals("proxy", true) } -> "unexpected proxy header"
+                    headers["host"] != "127.0.0.1:${destination.listeningPort}" -> "unexpected host"
+                    else -> headers["x-label"] ?: "missing label"
+                }
+                return newFixedLengthResponse(result)
+            }
+        }
+        try {
+            destination.start()
+            proxy.start()
+            val url = "http://127.0.0.1:${destination.listeningPort}/chapter"
+            val endpoint = "http://127.0.0.1:${proxy.listeningPort}"
+            val source = BookSource(
+                bookSourceUrl = url,
+                enabledCookieJar = false,
+                header = """{" Proxy ":" $endpoint ","pRoXy":"$endpoint","X-Label":"source"}""",
+            )
+            val fromSource = AnalyzeUrl(url, source = source, hasLoginHeader = false)
+            assertEquals("source", fromSource.getStrResponseAwait(useWebView = false).body)
+
+            // An explicit map replaces the source map, even if the latter would conflict.
+            source.header = """{"proxy":"$endpoint","Proxy":"http://127.0.0.1:${destination.listeningPort}"}"""
+            val failure = assertThrows(IllegalArgumentException::class.java) {
+                AnalyzeUrl(url, source = source, hasLoginHeader = false)
+            }
+            assertEquals("Conflicting proxy options", failure.message)
+            val explicit = AnalyzeUrl(
+                url, source = source, hasLoginHeader = false,
+                headerMapF = mapOf("PROXY" to " $endpoint ", "X-Label" to "explicit"),
+            )
+            assertEquals("explicit", explicit.getStrResponseAwait(useWebView = false).body)
+        } finally {
+            proxy.stop()
+            destination.stop()
+        }
+    }
 
     @Test
     fun originalTextNodeAndReplacementRulesRetainChapterContent() = runBlocking {

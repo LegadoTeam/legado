@@ -113,7 +113,7 @@ class AnalyzeUrl(
     private var encodedQuery: String? = null
     private var charset: String? = null
     private var method = RequestMethod.GET
-    private var proxy: String? = null
+    private val proxy: String?
     private var readTimeoutMs: Long? = readTimeout
     private var callTimeoutMs: Long? = callTimeout
     private var urlTimeoutConfigured: Boolean = false
@@ -136,15 +136,20 @@ class AnalyzeUrl(
         coroutineContext = coroutineContext.minusKey(ContinuationInterceptor)
         val urlMatcher = paramPattern.matcher(baseUrl)
         if (urlMatcher.find()) baseUrl = baseUrl.substring(0, urlMatcher.start())
-        (headerMapF ?: runScriptWithContext(coroutineContext) {
+        val initialHeaders = headerMapF ?: runScriptWithContext(coroutineContext) {
             source?.getHeaderMap(hasLoginHeader && isLoginHeaderSite(mUrl))
-        })?.let {
-            headerMap.putAll(it)
-            if (it.containsKey("proxy")) {
-                proxy = it["proxy"]
-                headerMap.remove("proxy")
+        }
+        var proxyOption: String? = null
+        initialHeaders?.forEach { (name, value) ->
+            if (name.trim().equals("proxy", ignoreCase = true)) {
+                val option = value.orEmpty().trim()
+                require(proxyOption == null || proxyOption == option) { "Conflicting proxy options" }
+                proxyOption = option
+            } else {
+                headerMap[name] = value
             }
         }
+        proxy = proxyOption?.takeIf { it.isNotEmpty() }
         initUrl()
         val sourceKey = source?.getKey()
         domain = sourceKey?.takeIf { NetworkUtils.getBaseUrl(it) == null }
