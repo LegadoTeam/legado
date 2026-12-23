@@ -46,7 +46,8 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.service.resolveSourceChangePlayback
+import io.legado.app.service.SourceChangeResume
+import io.legado.app.service.resolveSourceChangeResume
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
@@ -682,6 +683,11 @@ class ImmersiveListenActivity :
         binding.lyricViewX.removeCallbacks(clearLyricSnap)
         binding.lyricViewX.postDelayed(clearLyricSnap, 2000L)
         val position = paragraph.chapterPosition
+        if (AppConfig.paragraphReadMode) {
+            // 段落朗读只认章内字符位置，页码与页内偏移会被忽略，这里直接按段落位置起播
+            ReadAloud.playParagraph(this, position)
+            return
+        }
         val pageIndex = textChapter.getPageIndexByCharIndex(position)
         val startPos = (position - textChapter.getReadLength(pageIndex)).coerceAtLeast(0)
         ReadAloud.play(this, play = true, pageIndex = pageIndex, startPos = startPos)
@@ -779,11 +785,11 @@ class ImmersiveListenActivity :
     ) {
         // 换源会重建整本书的章节，旧队列里的发声任务已不属于任何有效章节。
         // 先记下当前是播放还是暂停，并让旧任务作废，避免换源后旧书继续朗读。
-        val playback = resolveSourceChangePlayback(
+        val resume = resolveSourceChangeResume(
             isRun = BaseReadAloudService.isRun,
             isPlaying = BaseReadAloudService.isPlay(),
         )
-        if (playback != null) ReadAloud.stop(this)
+        if (resume != SourceChangeResume.None) ReadAloud.stop(this)
         lifecycleScope.launch {
             withContext(IO) {
                 ReadBook.upReadTime()
@@ -796,7 +802,9 @@ class ImmersiveListenActivity :
                 onSuccess()
                 upBookInfo()
                 // 暂停时保持暂停：只重建新书游标，不自动续播
-                playback?.let { ReadAloud.play(this@ImmersiveListenActivity, play = it.play) }
+                if (resume != SourceChangeResume.None) {
+                    ReadAloud.play(this@ImmersiveListenActivity, play = resume == SourceChangeResume.Play)
+                }
             }
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }

@@ -3,23 +3,24 @@ package io.legado.app.service
 import io.legado.app.model.AudioPlay
 
 /**
- * 换源后朗读是否需要自动播放。
- * 暂停时朗读服务仍在运行(isRun=true, pause=true)，换源不能把暂停状态变成续播。
+ * 换源结束后需要恢复的朗读状态。
+ * 暂停时服务仍在运行(isRun=true, pause=true)，换源不能把暂停状态变成续播。
  */
-internal data class SourceChangePlayback(
-    val play: Boolean,
-)
+internal enum class SourceChangeResume {
+    None,
+    Play,
+    Pause,
+}
 
-/**
- * 换源结束、新书内容就绪后是否重启朗读，以及是否自动播放。
- * 返回 null 表示换源前本来就没有在朗读，不需要重启。
- */
-internal fun resolveSourceChangePlayback(
+internal fun resolveSourceChangeResume(
     isRun: Boolean,
     isPlaying: Boolean,
-): SourceChangePlayback? {
-    if (!isRun) return null
-    return SourceChangePlayback(play = isPlaying)
+): SourceChangeResume {
+    return when {
+        !isRun -> SourceChangeResume.None
+        isPlaying -> SourceChangeResume.Play
+        else -> SourceChangeResume.Pause
+    }
 }
 
 /**
@@ -74,4 +75,23 @@ internal fun resolveImmersiveAutoAdvanceChapter(
 
         else -> null
     }
+}
+
+/**
+ * 段落模式下的朗读起点。
+ * 段落朗读只认章内字符位置：调用方明确指定了页码或页内偏移(拖动进度条、跳章)时才换算，
+ * 否则沿用当前游标，避免从页首重读。
+ */
+internal fun resolveParagraphPlaybackPosition(
+    pageStartPosition: Int?,
+    pageIndex: Int,
+    startPos: Int,
+    currentPageIndex: Int,
+    currentPosition: Int,
+): Int {
+    val current = currentPosition.coerceAtLeast(0)
+    val explicitPosition = startPos != 0 || pageIndex != currentPageIndex
+    if (!explicitPosition) return current
+    if (pageStartPosition == null) return current
+    return (pageStartPosition + startPos.coerceAtLeast(0)).coerceAtLeast(0)
 }

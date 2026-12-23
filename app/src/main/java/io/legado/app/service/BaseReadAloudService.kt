@@ -627,7 +627,17 @@ abstract class BaseReadAloudService : BaseService(),
         rewindToSentenceStart: Boolean
     ) {
         if (AppConfig.paragraphReadMode) {
-            newParagraphReadAloud(play, ReadBook.durChapterPos, null)
+            newParagraphReadAloud(
+                play,
+                resolveParagraphPlaybackPosition(
+                    pageStartPosition = ReadBook.curTextChapter?.getReadLength(pageIndex),
+                    pageIndex = pageIndex,
+                    startPos = startPos,
+                    currentPageIndex = ReadBook.durPageIndex,
+                    currentPosition = ReadBook.durChapterPos,
+                ),
+                null,
+            )
             return
         }
         paragraphSession++
@@ -687,7 +697,7 @@ abstract class BaseReadAloudService : BaseService(),
                 BaseReadAloudService.readAloudChapterStart = prepared.readAloudChapterStart
                 this@BaseReadAloudService.paragraphStartPos = prepared.paragraphStartPos
                 if (prepared.consumedToLast) this@BaseReadAloudService.toLast = false
-                if (play) play() else pageChanged = true
+                if (play) play() else preparePausedPlayback()
             }
         }.onError(Main) {
             if (it !is CancellationException && generation == readAloudGeneration.get()) {
@@ -713,6 +723,18 @@ abstract class BaseReadAloudService : BaseService(),
         upReadAloudNotification()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         postEvent(EventBus.ALOUD_STATE, Status.PLAY)
+    }
+
+    /**
+     * 只准备游标不发声：服务仍需报告暂停状态。
+     * 否则重建后的服务会停在 isRun=true、pause=false，首次点击播放反而触发暂停。
+     */
+    private fun preparePausedPlayback() {
+        pageChanged = true
+        pause = true
+        upReadAloudNotification()
+        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
+        postEvent(EventBus.ALOUD_STATE, Status.PAUSE)
     }
 
     abstract fun playStop()
