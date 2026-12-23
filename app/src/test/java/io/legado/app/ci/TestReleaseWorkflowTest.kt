@@ -79,6 +79,47 @@ class TestReleaseWorkflowTest {
     }
 
     @Test
+    fun `lanzou upload is a serialized post-publish matrix`() {
+        val prepare = workflowText.substringAfter("  prepare:").substringBefore("\n  build:")
+        val publish = workflowText.substringAfter("  publish:").substringBefore("\n  lanzou:")
+        val lanzou = workflowText.substringAfter("  lanzou:")
+        val upload = lanzou.substringAfter("      - name: Upload To Lanzou")
+        val beforeUpload = lanzou.substringBefore("      - name: Upload To Lanzou")
+
+        assertTrue(workflowText.contains("- &verify-beta-version-code"))
+        assertTrue(workflowText.contains("beta_json=\$(gh api"))
+        assertFalse(workflowText.contains("2>/dev/null"))
+
+        assertTrue(workflowText.contains("- *verify-beta-version-code"))
+        assertTrue(publish.contains("- *verify-beta-version-code"))
+        assertTrue(publish.indexOf("- *verify-beta-version-code") < publish.indexOf("- name: Update Beta Tag"))
+        assertFalse(prepare.contains("secrets.LANZOU_ID"))
+        assertFalse(prepare.contains("secrets.LANZOU_PSD"))
+        assertFalse(publish.contains("secrets.LANZOU_ID"))
+        assertFalse(publish.contains("secrets.LANZOU_PSD"))
+        assertFalse(publish.contains("LANZOU_FOLDER_ID"))
+        assertFalse(publish.contains("Prepare Lanzou APKs"))
+        assertTrue(lanzou.contains("needs: [prepare, publish]"))
+        assertTrue(lanzou.contains("fail-fast: false"))
+        assertTrue(lanzou.contains("max-parallel: 1"))
+        assertTrue(lanzou.contains("type: [release, releaseA]"))
+        assertTrue(lanzou.contains("name: legado.test.${'$'}{{ matrix.type }}"))
+        assertTrue(lanzou.contains("ref: ${'$'}{{ needs.prepare.outputs.commit }}"))
+        assertTrue(lanzou.contains("! -name '*_universal*.apk'"))
+        assertTrue(lanzou.contains("-name '*_universal*.apk' -delete"))
+        assertTrue(lanzou.contains("Expected one arm APK"))
+        assertTrue(lanzou.contains("_vc${'$'}{VERSION_CODE}_测试版_${'$'}{RELEASE_LABEL}.apk"))
+        assertTrue(lanzou.contains("LANZOU_FOLDER_ID: 14420688"))
+        assertTrue(upload.contains("ylogin: ${'$'}{{ secrets.LANZOU_ID }}"))
+        assertTrue(upload.contains("phpdisk_info: ${'$'}{{ secrets.LANZOU_PSD }}"))
+        assertTrue(upload.contains("timeout-minutes: 35"))
+        assertFalse(beforeUpload.contains("secrets.LANZOU_ID"))
+        assertFalse(beforeUpload.contains("secrets.LANZOU_PSD"))
+        assertTrue(upload.contains("lzy_web.py"))
+        assertFalse(publish.contains("lzy_web.py"))
+    }
+
+    @Test
     fun `lanzou uploader propagates login and upload failures`() {
         assertTrue(lanzouUploaderText.contains("with open(file_dir, \"rb\") as upload_stream:"))
         assertTrue(lanzouUploaderText.contains("return 0 if upload(argv[0], argv[1]) else 1"))
