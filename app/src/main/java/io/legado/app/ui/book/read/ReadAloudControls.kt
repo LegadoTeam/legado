@@ -194,7 +194,7 @@ class ReadAloudControls(
         listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
             text.includeFontPadding = false
             text.updateLayoutParams<LinearLayout.LayoutParams> {
-                width = LinearLayout.LayoutParams.WRAP_CONTENT
+                this.width = LinearLayout.LayoutParams.WRAP_CONTENT
                 weight = 0f
                 marginStart = if (compact) 0 else scaled(6f)
                 this.height = height

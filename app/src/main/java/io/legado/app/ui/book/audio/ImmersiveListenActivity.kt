@@ -12,6 +12,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import androidx.lifecycle.lifecycleScope
@@ -227,7 +228,8 @@ class ImmersiveListenActivity :
     private fun initDragPercentOverlay() {
         binding.lyricViewX.setTimeTextColor(Color.TRANSPARENT)
         val overlay = TextView(this).apply {
-            textColor = Color.WHITE
+            id = View.generateViewId()
+            setTextColor(Color.WHITE)
             textSize = 14f
             gravity = Gravity.CENTER
             visibility = View.GONE
@@ -236,14 +238,18 @@ class ImmersiveListenActivity :
         binding.root.addView(
             overlay,
             ConstraintLayout.LayoutParams(64.dpToPx(), ConstraintLayout.LayoutParams.WRAP_CONTENT).apply {
-                startToStartOf = R.id.lyricViewX
-                endToEndOf = R.id.lyricViewX
-                topToTopOf = R.id.lyricViewX
-                bottomToBottomOf = R.id.lyricViewX
                 marginEnd = 8.dpToPx()
                 horizontalBias = 1f
             }
         )
+        ConstraintSet().apply {
+            clone(binding.root)
+            connect(overlay.id, ConstraintSet.START, R.id.lyricViewX, ConstraintSet.START)
+            connect(overlay.id, ConstraintSet.END, R.id.lyricViewX, ConstraintSet.END)
+            connect(overlay.id, ConstraintSet.TOP, R.id.lyricViewX, ConstraintSet.TOP)
+            connect(overlay.id, ConstraintSet.BOTTOM, R.id.lyricViewX, ConstraintSet.BOTTOM)
+            applyTo(binding.root)
+        }
         binding.lyricViewX.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -253,7 +259,7 @@ class ImmersiveListenActivity :
 
                 MotionEvent.ACTION_MOVE -> {
                     val lineHeight = (50f * resources.displayMetrics.scaledDensity + 12.dpToPx())
-                        .coerceAtLeast(24.dpToPx())
+                        .coerceAtLeast(24f.dpToPx())
                     val delta = (dragStartY - event.y) / lineHeight
                     val index = (dragStartIndex + delta.roundToInt())
                         .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
