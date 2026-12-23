@@ -263,20 +263,20 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         }
     }
 
-    /** 把选中的分类胶囊滚动到所属行的可视区内，避免停在屏幕外需要手动滑动。 */
+    /** 把选中的分类胶囊滚动到可视区，尽量居中展示，避免贴在屏幕最左/最右边缘。 */
     private fun scrollTabIntoView(tab: TextView) {
         val rowLayout = tab.parent as? ViewGroup ?: return
         val scrollView = rowLayout.parent as? HorizontalScrollView ?: return
         // 布局尚未完成时先 post 到下一帧再计算坐标，避免选中项仍落在屏幕外。
         scrollView.post {
-            val tabLeft = tab.left
-            val tabRight = tab.right
-            val viewLeft = scrollView.scrollX
-            val viewRight = viewLeft + scrollView.width
-            when {
-                tabLeft < viewLeft -> scrollView.smoothScrollTo(tabLeft, 0)
-                tabRight > viewRight -> scrollView.smoothScrollTo(tabRight - scrollView.width, 0)
-            }
+            val tabCenter = tab.left + tab.width / 2
+            val viewCenter = scrollView.width / 2
+            // 目标滚动距离：让选中胶囊落在可视区水平中心。
+            var target = tabCenter - viewCenter
+            // 两端钳制：内容不足一屏或已到边缘时，不超出可滚动范围。
+            val maxScroll = (rowLayout.width - scrollView.width).coerceAtLeast(0)
+            target = target.coerceIn(0, maxScroll)
+            scrollView.smoothScrollTo(target, 0)
         }
     }
 
