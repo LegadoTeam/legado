@@ -189,6 +189,8 @@ object ReadBook : CoroutineScope by MainScope() {
     var msg: String? = null
     private val loadingChapters = arrayListOf<Int>()
     private val readRecordLock = Any()
+    // Keep reader callbacks independent of database work under readRecordLock.
+    private val positionLock = Any()
     private var readRecord = ReadRecord()
     private val chapterLoadingJobs = ConcurrentHashMap<Int, Coroutine<*>>()
     private val prevChapterLoadingLock = Mutex()
@@ -222,8 +224,14 @@ object ReadBook : CoroutineScope by MainScope() {
     fun resetData(book: Book) {
         val positionAnchor = pendingHighlightAnchor
         releaseAndCancel()
+        clearTextChapter()
         synchronized(readRecordLock) {
-            ReadBook.book = book
+            synchronized(positionLock) {
+                durChapterIndex = book.durChapterIndex
+                durChapterPos = book.durChapterPos
+                bookSource = null
+                ReadBook.book = book
+            }
             resetReadRecord(book)
         }
         loadHighlights(book)
@@ -235,11 +243,8 @@ object ReadBook : CoroutineScope by MainScope() {
             chapterSize
         }
         contentProcessor = ContentProcessor.get(book)
-        durChapterIndex = book.durChapterIndex
-        durChapterPos = book.durChapterPos
         isLocalBook = book.isLocal
         upWebBook(book)
-        clearTextChapter()
         pendingHighlightAnchor = positionAnchor?.takeIf {
             it.waitForLayout &&
                 it.bookUrl == book.bookUrl &&
@@ -755,9 +760,20 @@ object ReadBook : CoroutineScope by MainScope() {
     private fun awaitingJumpPosition() =
         awaitingPdfPosition() || hasPendingHighlightJump() || awaitingAnchorPosition()
 
-    fun setParagraphPosition(position: Int) {
-        book?.let { enhancedSync.resolvePosition(it, durChapterIndex, durChapterPos, position) }
-        durChapterPos = position
+    internal fun setParagraphPosition(
+        chapter: TextChapter,
+        anchor: Book.ParagraphAnchor,
+        movedAt: Long? = null
+    ): Boolean = synchronized(positionLock) {
+        val current = book ?: return false
+        if (curTextChapter !== chapter || !chapter.isForBook(current) ||
+            chapter.chapter.index != durChapterIndex || chapter.chapter.url != anchor.chapterUrl
+        ) return false
+        enhancedSync.resolvePosition(current, durChapterIndex, durChapterPos, anchor.chapterPosition)
+        durChapterPos = anchor.chapterPosition
+        current.config.paragraphAnchor = anchor
+        if (movedAt != null) enhancedSync.moved(current, durChapterIndex, durChapterPos, movedAt)
+        true
     }
 
     fun markProgressChanged(time: Long = System.currentTimeMillis()) =
@@ -2004,14 +2020,20 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     fun saveRead(pageChanged: Boolean = false) {
-        if (awaitingPdfPosition()) return
-        if (hasPendingHighlightJump()) return
-        if (awaitingAnchorPosition()) return
-        val book = book ?: return
         // The shared writer may still be queued when the reader switches books or pages.
-        val durChapterIndex = durChapterIndex
-        val durChapterPos = durChapterPos
-        val bookSource = bookSource
+        val book: Book
+        val durChapterIndex: Int
+        val durChapterPos: Int
+        val bookSource: BookSource?
+        synchronized(positionLock) {
+            if (awaitingPdfPosition()) return
+            if (hasPendingHighlightJump()) return
+            if (awaitingAnchorPosition()) return
+            book = this.book ?: return
+            durChapterIndex = this.durChapterIndex
+            durChapterPos = this.durChapterPos
+            bookSource = this.bookSource
+        }
         val durTime = System.currentTimeMillis()
         executor.execute {
             kotlin.runCatching {

@@ -5,12 +5,16 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.SeekBar
+import androidx.core.view.doOnLayout
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroupAdapter
@@ -20,6 +24,9 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import io.legado.app.R
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PageAnim
@@ -27,7 +34,9 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
 import io.legado.app.help.EnhancedProgressSync
+import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
@@ -101,6 +110,97 @@ class MouseWheelScrollTest {
             }
         }
         assertTrue(editor.commit())
+    }
+
+    @Test
+    fun localBookRestoresAndScrollsBeforeTheMainQueueIsIdle() {
+        verifyBusyReaderStart(book)
+    }
+
+    @Test
+    fun cachedChapterRestoresAndScrollsBeforeTheMainQueueIsIdle() {
+        val base = "http://127.0.0.1:1/${file.name}"
+        val source = BookSource(bookSourceUrl = "$base/source", bookSourceName = "Cached reader")
+        val cached = book.copy(bookUrl = "$base/book", tocUrl = "$base/toc", name = "cached-${file.name}",
+            origin = source.bookSourceUrl, originName = source.bookSourceName, type = BookType.text, canUpdate = false)
+        val chapter = BookChapter(bookUrl = cached.bookUrl, url = "$base/chapter", title = "Cached reader")
+        try {
+            appDb.bookSourceDao.insert(source)
+            appDb.bookDao.insert(cached)
+            appDb.bookChapterDao.insert(chapter)
+            BookHelp.saveText(cached, chapter, file.readText())
+            verifyBusyReaderStart(cached)
+        } finally {
+            scenario?.close()
+            scenario = null
+            BookHelp.delContent(cached, chapter)
+            appDb.bookDao.delete(cached)
+            appDb.bookSourceDao.delete(source)
+        }
+    }
+
+    private fun verifyBusyReaderStart(target: Book) {
+        val savedPosition = 123
+        target.durChapterPos = savedPosition
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val attempted = CountDownLatch(1)
+        var idleBeforeInput = false
+        var firstLine: IntRange? = null
+        var scrolled = false
+        val callback = ActivityLifecycleCallback { activity, stage ->
+            if (stage != Stage.RESUMED || activity !is ReadBookActivity ||
+                activity.intent.getStringExtra("bookUrl") != target.bookUrl
+            ) return@ActivityLifecycleCallback
+            val view = activity.readerView
+            view.doOnLayout {
+                // Keep one ordinary message ready, allowing layout, input and drawing to proceed.
+                // The deadline only releases a broken reader so the instrumentation can finish.
+                val handler = Handler(Looper.getMainLooper())
+                val deadline = SystemClock.uptimeMillis() + 10_000
+                val draw = ViewTreeObserver.OnDrawListener {
+                    val page = view.curPage.textPage
+                    if (firstLine == null && view.isShown && view.isScroll && !page.isMsgPage &&
+                        page.lineSize > 0 && !page.textChapter.contentLoadFailed &&
+                        page.textChapter.chapter.bookUrl == target.bookUrl
+                    ) firstLine = view.getReadPosition()?.second?.chapterIndices
+                }
+                view.viewTreeObserver.addOnDrawListener(draw)
+                Looper.myQueue().addIdleHandler {
+                    idleBeforeInput = !scrolled
+                    false
+                }
+                handler.post(object : Runnable {
+                    override fun run() {
+                        if (firstLine == null && SystemClock.uptimeMillis() < deadline) {
+                            handler.post(this)
+                            return
+                        }
+                        view.viewTreeObserver.removeOnDrawListener(draw)
+                        if (firstLine != null) {
+                            val text = view.curPage.findViewById<ContentTextView>(R.id.content_text_view)
+                            val before = pageOffset.getInt(text)
+                            dispatchScroll(activity, -1f)
+                            scrolled = pageOffset.getInt(text) < before
+                        }
+                        attempted.countDown()
+                    }
+                })
+            }
+        }
+        monitor.addLifecycleCallback(callback)
+        try {
+            launchReader(PageAnim.scrollPageAnim, target)
+            assertTrue("The first layout was not observed", attempted.await(12, TimeUnit.SECONDS))
+            scenario!!.onActivity {
+                assertTrue("The first rendered line must contain the saved position: $firstLine",
+                    firstLine?.contains(savedPosition) == true)
+                assertTrue("The rendered content must accept a wheel event before idle",
+                    scrolled && !idleBeforeInput)
+            }
+            captureFrame(if (target === book) "reader-busy-local" else "reader-busy-cache")
+        } finally {
+            monitor.removeLifecycleCallback(callback)
+        }
     }
 
     @Test
@@ -357,7 +457,7 @@ class MouseWheelScrollTest {
         assertScrollDelta(-100) { dispatchScroll(it, -1f) }
     }
 
-    private fun launchReader(pageAnim: Int) {
+    private fun launchReader(pageAnim: Int, book: Book = this.book) {
         book.setPageAnim(pageAnim)
         appDb.bookDao.update(book)
         scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
@@ -455,18 +555,22 @@ class MouseWheelScrollTest {
                 !list.isAnimating && row.alpha == 1f && bar.getGlobalVisibleRect(visible) &&
                 visible.height() == bar.height
         }
+        captureFrame(name, settings = true)
+    }
+
+    private fun captureFrame(name: String, settings: Boolean = false) {
         val rendered = CountDownLatch(1)
         scenario!!.onActivity { activity ->
-            val bar = checkNotNull(speedSeekBar(activity))
-            val root = bar.rootView
+            val target = if (settings) checkNotNull(speedSeekBar(activity)) else activity.readerView
+            val root = target.rootView
             if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
                 root.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
-                bar.invalidate()
+                target.invalidate()
             } else {
                 root.postOnAnimation { root.postOnAnimation { rendered.countDown() } }
             }
         }
-        assertTrue("Reader settings frame was not drawn", rendered.await(5, TimeUnit.SECONDS))
+        assertTrue("Reader frame was not drawn for $name", rendered.await(5, TimeUnit.SECONDS))
         instrumentation.waitForIdleSync()
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
