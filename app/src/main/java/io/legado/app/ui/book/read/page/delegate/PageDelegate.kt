@@ -121,6 +121,7 @@ abstract class PageDelegate(protected val readView: ReadView) {
 
     open fun keyTurnPage(direction: PageDirection) {
         if (isRunning) return
+        isCancel = false
         when (direction) {
             PageDirection.NEXT -> nextPageByAnim(100)
             PageDirection.PREV -> prevPageByAnim(100)

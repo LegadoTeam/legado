@@ -612,6 +612,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefString(PreferKey.ttsEngine, value)
         }
 
+    var webSessionMinutes: Int
+        get() = appCtx.getPrefInt(PreferKey.webSessionMinutes, 1440).coerceIn(1, 10080)
+        set(value) = appCtx.putPrefInt(PreferKey.webSessionMinutes, value)
+
     var webPort: Int
         get() = appCtx.getPrefInt(PreferKey.webPort, 1122)
         set(value) {
@@ -1082,6 +1086,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) {
             appCtx.putPrefInt(PreferKey.pageTouchSlop, value)
         }
+
+    val simulationCancelOnReverse: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.simulationCancelOnReverse, false)
 
     var pageTouchClick: Int
         get() = appCtx.getPrefInt(PreferKey.pageTouchClick, 0)

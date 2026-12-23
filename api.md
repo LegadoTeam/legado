@@ -4,11 +4,15 @@
 
 您需要先在设置中启用"Web 服务"。
 
-> Web 服务默认监听手机网络接口，多数接口不提供身份认证，请仅在可信局域网中启用，使用后及时关闭。“访问令牌保护”默认开启，保护书源写入、搜索、调试、HTTP 日志和 MCP 接口；关闭后这些接口均可不带令牌访问，仅应在可信网络中使用。例外：`/backup`、恢复类危险接口与覆盖式导入（`mode=replace`）无论该开关是否开启，都必须先配置并携带令牌。
+> Web 服务默认仅监听 `127.0.0.1`，HTTP 默认端口 1122，WebSocket 使用相邻端口 1123。在「其它设置」中开启「允许局域网访问 Web 服务」后，两个端口绑定当前 Wi-Fi 或以太网的私有 IPv4 地址，没有适用地址时回退到本机。以通知显示的地址为准。HTTP 和 WS 明文传输，请仅在可信局域网短时使用，不要转发到公网。
+
+Web 与 MCP 访问令牌共用，但关闭访问令牌保护只影响独立的 MCP 服务。Web 除 `GET /login` 和 `POST /login` 外均要求登录会话或有效令牌。浏览器打开通知中的地址，在登录页输入「其它设置 → 当前访问令牌」。服务器签发仅当前主机的随机 `HttpOnly`、`SameSite=Strict` Cookie，HTTPS 来源加 `Secure`。Cookie 不按端口隔离，不要在同一主机运行不可信的服务。会话只保存在服务内存中，默认 24 小时，在「Web 登录时长」可设 1 至 10080 分钟。首页或书架退出登录（`POST /logout`）、令牌变更、到期或服务重启会使相应会话及连接失效。
+
+脚本每次请求均带 `X-Legado-Token`。备份、删除、恢复和覆盖式导入必须显式提供令牌，除备份导出外还需开启「危险操作开关」。网页只在严格操作时再次提示。未认证的网页跳转登录，接口和资源返回 401；来源违规或权限不足返回 403。浏览器直接打开目标设备地址，使用同源请求。写入和 WebSocket 会话必须携带页面的准确 Origin，脚本无 Origin 时须显式认证。不要把令牌放进 URL。
 
 令牌有两种模式：手动令牌留空时，每次启动 Web/MCP 服务都会自动轮换，客户端应重新读取令牌；手动填写后固定不变、不再轮换，且手动令牌以加密形式保存在应用私有偏好中（Android Keystore），不会写入外部目录。清除应用数据或更换设备后 Keystore 密钥会失效，手动令牌会回退为自动模式。自动令牌默认明文镜像到 `Android/data/<包名>/files/api_token.txt`，便于 `adb shell cat` 读取（可在「其它设置」关闭镜像；该文件对同机有存储权限的应用可读）。设置页会显示并可复制当前生效的令牌。
 
-保护开启时，旧 JSON 书源写入接口也必须通过 `X-Legado-Token` 提供令牌。搜索和调试 WebSocket 在 Upgrade 握手时使用 `Sec-WebSocket-Protocol: legado, legado.token.<令牌 UTF-8 字节的 base64url，无填充>`；固定协议必须位于第一项，服务端会在读取任何 WebSocket 帧前完成验证。浏览器同源状态不作为身份凭据；Web 页面中的令牌只保存在当前浏览器标签页会话中，关闭标签页或切换服务地址后需要重新输入。关闭访问令牌保护时，WebSocket 只需使用固定协议 `legado`。
+旧 JSON 书源写入接口同样受保护。搜索和调试 WebSocket 脚本在 Upgrade 握手时使用 `Sec-WebSocket-Protocol: legado, legado.token.<令牌 UTF-8 字节的 base64url，无填充>`，固定协议必须位于第一项。服务端在读取任何 WebSocket 帧前完成验证。浏览器同源状态不作为身份凭据，网页使用会话 Cookie 和固定协议 `legado`。
 
 ## 使用
 
@@ -33,7 +37,7 @@ Method = POST
 
 请求 BODY 为纯 JavaScript 书源脚本文本，`Content-Type` 使用 `text/plain; charset=utf-8`，最大 1 MiB，并且必须提供正确的 `Content-Length`。HTTP 层会去除脚本文本首尾空白，应用随后复用编辑器的提取、校验和保存逻辑；等待其他保存和解析脚本各自最多 30 秒。
 
-访问令牌保护开启时，请在启动服务后打开“我的”→“其它设置”，点击“当前访问令牌”复制令牌。网页端在“Web 与 MCP 访问令牌”对话框中粘贴该值，直接调用接口时通过 `X-Legado-Token` 请求头发送。令牌验证会在读取请求体之前完成。令牌不会进入应用备份，恢复或更换设备后需要重新配置。关闭保护后可省略令牌。使用明文 HTTP 时仍只能在可信网络中使用。
+直接调用接口时通过 `X-Legado-Token` 请求头发送当前令牌。令牌验证会在读取请求体之前完成。令牌不会进入应用备份，恢复或更换设备后需要重新配置。
 
 覆盖已有书源时会保留启用状态、发现开关、排序、权重、响应时间，以及脚本未声明时的原分组。书源有实质变化时会更新时间并回写脚本中的 `lastUpdateTime`；内容未变化时保留原时间。
 
@@ -43,7 +47,7 @@ Method = POST
 URL = http://127.0.0.1:1122/saveJsSource?openedSourceUrl=原书源URL（可选）
 Method = POST
 Content-Type = text/plain; charset=utf-8
-X-Legado-Token = 当前访问令牌（访问令牌保护开启时）
+X-Legado-Token = 当前访问令牌
 ```
 
 #### 插入多个书源or订阅源
@@ -112,14 +116,13 @@ Message = { key: [String], tag: [String] }
 #### HTTP 请求日志
 
 HTTP 日志仅在设置中启用“记录 HTTP 日志”后写入内存，最多保留最近 50 条；请求和响应正文单次最多记录 8 KiB，
-记录会在写入时脱敏认证信息、Cookie 和常见密钥字段。完整日志仍可能包含敏感业务数据，因此访问令牌保护开启时，
-两个接口都要求通过 `X-Legado-Token` 提供访问令牌；关闭保护后也只应在可信局域网中使用。
+记录会在写入时脱敏认证信息、Cookie 和常见密钥字段。完整日志仍可能包含敏感业务数据，两个接口都需要认证。
 
 ```text
 URL = http://127.0.0.1:1122/getHttpLogs?limit=50
 URL = http://127.0.0.1:1122/getHttpLog?id=1
 Method = GET
-X-Legado-Token = 当前访问令牌（访问令牌保护开启时）
+X-Legado-Token = 当前访问令牌
 ```
 
 `getHttpLogs` 返回 `{ recording, logs }`，其中 `logs` 为摘要列表；`getHttpLog` 按 id 返回完整的已脱敏记录。

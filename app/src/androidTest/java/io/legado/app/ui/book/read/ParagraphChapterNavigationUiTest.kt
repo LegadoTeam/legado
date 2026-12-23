@@ -405,7 +405,8 @@ class ParagraphChapterNavigationUiTest {
     private fun awaitReader(chapterIndex: Int) = await("paragraph chapter $chapterIndex") {
         val chapter = ReadBook.curTextChapter
         ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapterIndex &&
-            chapter != null && chapter.chapter.index == chapterIndex && chapter.isCompleted && paragraph(it).isShowing(chapter) &&
+            chapter != null && chapter.chapter.bookUrl == book.bookUrl && chapter.chapter.index == chapterIndex &&
+            chapter.isCompleted && paragraph(it).isShowing(chapter) &&
             list(it).height > 0 && !list(it).isLayoutRequested && !list(it).hasPendingAdapterUpdates() &&
             it.bottomDialog == 0
     }
@@ -434,6 +435,14 @@ class ParagraphChapterNavigationUiTest {
             if (ready) return
             SystemClock.sleep(50)
         }
-        throw AssertionError("Timed out waiting for $description")
+        onActivity {
+            val chapter = ReadBook.curTextChapter
+            throw AssertionError("Timed out waiting for $description, targetBook=${ReadBook.book?.bookUrl == book.bookUrl}" +
+                ", index=${ReadBook.durChapterIndex}, pos=${ReadBook.durChapterPos}" +
+                ", layout=${chapter?.chapter?.index}, sameBook=${chapter?.chapter?.bookUrl == book.bookUrl}" +
+                ", complete=${chapter?.isCompleted}, shown=${chapter?.let(paragraph(it)::isShowing)}" +
+                ", top=${paragraph(it).topItem?.id}, anchor=${ReadBook.book?.config?.paragraphAnchor?.itemId}" +
+                ", pending=${list(it).hasPendingAdapterUpdates()}, dialog=${it.bottomDialog}")
+        }
     }
 }

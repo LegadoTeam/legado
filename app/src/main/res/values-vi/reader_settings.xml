@@ -4,5 +4,7 @@
     <string name="reader_settings_layout">Bố cục trang và định dạng văn bản</string>
     <string name="reader_settings_page_turn">Lật trang và phím bấm</string>
     <string name="reader_settings_gestures">Cử chỉ và chọn văn bản</string>
+    <string name="simulation_cancel_on_reverse">Vuốt ngược để hủy</string>
+    <string name="simulation_cancel_on_reverse_summary">Ở chế độ mô phỏng, khi trang bắt đầu cuộn lên, vuốt ngược lại rồi thả tay để giữ nguyên trang hiện tại.</string>
     <string name="reader_settings_menus">Menu và thanh công cụ</string>
 </resources>
