@@ -28,6 +28,7 @@ object BackupConfig {
     private const val runtimeSourceCacheIgnoreKey = "ignoreSourceVariables"
 
     internal const val bookshelfContentKey = "backupBookshelf"
+    internal const val localBookContentKey = "backupLocalBooks"
     internal const val annotationContentKey = "backupAnnotations"
     internal const val sourceContentKey = "backupSources"
     internal const val ruleContentKey = "backupRules"
@@ -45,6 +46,7 @@ object BackupConfig {
 
     val contentKeys = arrayOf(
         bookshelfContentKey,
+        localBookContentKey,
         annotationContentKey,
         sourceContentKey,
         ruleContentKey,
@@ -59,14 +61,16 @@ object BackupConfig {
         runtimeSourceCacheContentKey,
     )
 
-    // Only the user on this device can opt in to backing up local fonts, cookies and source variables.
+    // Local files, cookies and source variables can only be enabled on this device.
     private const val selectionPrefix = "${PreferKey.backupContent}."
     internal val contentSelectionPrefKeys = contentKeys
-        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey || it == readingFontContentKey }
+        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey ||
+            it == readingFontContentKey || it == localBookContentKey }
         .associateWith { "$selectionPrefix$it" }
 
     val contentTitles = arrayOf(
         appCtx.getString(R.string.backup_content_bookshelf),
+        appCtx.getString(R.string.backup_content_local_books),
         appCtx.getString(R.string.backup_content_annotations),
         appCtx.getString(R.string.backup_content_sources),
         appCtx.getString(R.string.backup_content_rules),
@@ -244,7 +248,7 @@ object BackupConfig {
         if (key == runtimeSourceCacheContentKey) {
             return ignoreConfig[key] == false
         }
-        if (key == readRecordCoverContentKey || key == readingFontContentKey) {
+        if (key == readRecordCoverContentKey || key == readingFontContentKey || key == localBookContentKey) {
             return ignoreConfig[key] == false
         }
         return ignoreConfig[key] != true

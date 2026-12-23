@@ -224,6 +224,10 @@ object Backup {
         if (BackupConfig.readingFontContentKey !in selectedContentKeys) {
             enabledContentKeys.remove(BackupConfig.readingFontContentKey)
         }
+        val includeLocalBooks = BackupConfig.localBookContentKey in selectedContentKeys &&
+            BackupConfig.localBookContentKey in enabledContentKeys &&
+            BackupConfig.bookshelfContentKey in selectedContentKeys &&
+            BackupConfig.bookshelfContentKey in enabledContentKeys
         if (lanTransfer) {
             enabledContentKeys.remove(BackupConfig.cookieContentKey)
             enabledContentKeys.remove(BackupConfig.runtimeSourceCacheContentKey)
@@ -447,6 +451,9 @@ object Backup {
         try {
             check(!workingZipFile.exists() || workingZipFile.isFile && workingZipFile.delete()) {
                 "无法清理备份临时文件"
+            }
+            if (includeLocalBooks) {
+                stageLocalBookBackup(books, File(backupPath))?.let { paths.add(it.path) }
             }
             if (!ZipUtils.zipFiles(paths, workingZipFile.absolutePath)) return false
             currentCoroutineContext().ensureActive()
