@@ -630,12 +630,7 @@ abstract class BaseReadAloudService : BaseService(),
         if (play) restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
             val readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
-            // 「按页朗读」关闭时保持跨页词语完整，并在下一页最近标点处切分朗读单元以提前翻页。
-            val units = buildReadAloudSpeechUnits(
-                chapter = textChapter,
-                pageSplit = readAloudByPage,
-                smartCrossPageSplit = !readAloudByPage,
-            )
+            val units = buildReadAloudSpeechUnits(textChapter, readAloudByPage)
             if (units.isEmpty()) {
                 withContext(Main.immediate) {
                     if (generation == readAloudGeneration.get()) {
@@ -650,17 +645,18 @@ abstract class BaseReadAloudService : BaseService(),
             var readAloudNumber = textChapter.getReadLength(pageIndex) + startPos
             if (shouldRewindReadAloudToSentenceStart(rewindToSentenceStart, toLast)) {
                 val paragraphIndex = textChapter.getParagraphNum(readAloudNumber + 1, false) - 1
-                val paragraph = textChapter.paragraphs[paragraphIndex]
-                val sentenceStart = findReadAloudSentenceStart(
-                    paragraph.text, readAloudNumber - paragraph.chapterPosition
-                )
-                readAloudNumber = paragraph.chapterPosition + sentenceStart
+                textChapter.paragraphs.getOrNull(paragraphIndex)?.let { paragraph ->
+                    val sentenceStart = findReadAloudSentenceStart(
+                        paragraph.text, readAloudNumber - paragraph.chapterPosition
+                    )
+                    readAloudNumber = paragraph.chapterPosition + sentenceStart
+                }
             }
             if (toLast) readAloudNumber = textChapter.getLastParagraphPosition()
-            val nowSpeak = units.indexOfFirst {
-                readAloudNumber in it.chapterPosition until it.chapterPosition + it.text.length
-            }.takeIf { it >= 0 } ?: units.lastIndex.coerceAtLeast(0)
-            val pos = (readAloudNumber - units[nowSpeak].chapterPosition).coerceAtLeast(0)
+            val nowSpeak = units.speechUnitIndexAt(readAloudNumber)
+            val unit = units[nowSpeak]
+            val pos = (readAloudNumber - unit.chapterPosition).coerceIn(0, unit.text.length)
+            readAloudNumber = unit.chapterPosition + pos
             val prepared = PreparedReadAloud(
                 textChapter = textChapter,
                 pageIndex = textChapter.getPageIndexByCharIndex(readAloudNumber),
@@ -1272,20 +1268,14 @@ abstract class BaseReadAloudService : BaseService(),
             }
             textChapter = nextTextChapter
             updateReadAloudChapterIndex(chapterIndex)
-            readAloudChapterStart = 0
-            pageIndex = 0
-            readAloudNumber = 0
+            setSpeechContent(buildReadAloudSpeechUnits(nextTextChapter, readAloudByPage))
+            readAloudNumber = readAloudUnits.firstOrNull()?.chapterPosition ?: 0
+            readAloudChapterStart = readAloudNumber
+            pageIndex = nextTextChapter.getPageIndexByCharIndex(readAloudNumber)
             nowSpeak = 0
             paragraphStartPos = 0
-            setSpeechContent(
-                buildReadAloudSpeechUnits(
-                    chapter = nextTextChapter,
-                    pageSplit = readAloudByPage,
-                    smartCrossPageSplit = !readAloudByPage,
-                )
-            )
             if (contentList.isNotEmpty()) {
-                upTtsProgress(0)
+                upTtsProgress(readAloudNumber)
                 play()
             } else {
                 stopSelf()

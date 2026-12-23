@@ -561,7 +561,7 @@ class ReadAloudMenuUiTest {
     @Test fun wholeParagraphQueueAndActualRangesPreserveExactHighlightsWithoutRestart() {
         val file = checkNotNull(textFile)
         var firstParagraph = "先读完的句子。" + "当前句子需要连续阅读并且跨过多个页面".repeat(180) + "。"
-        val secondParagraph = "下一段也要保持原来的朗读顺序。".repeat(60)
+        val secondParagraph = "下一段也要保持原来的朗读顺序。".repeat(160)
         file.writeText("$firstParagraph\n$secondParagraph")
         val fixture = checkNotNull(book)
         appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
@@ -646,8 +646,18 @@ class ReadAloudMenuUiTest {
                 assertEquals("Paragraph queuing neither repeats nor drops spoken characters", expectedQueued,
                     calls.joinToString("") { it.text })
                 assertTrue(calls.all { it.text.length <= TextToSpeech.getMaxSpeechInputLength() })
-                assertEquals("Paragraphs below the engine limit must each use one speak call",
-                    service.contentList.size - service.nowSpeak, calls.size)
+                val byParagraph = calls.groupBy { it.id.split(':')[2].toInt() }
+                assertEquals((service.nowSpeak..service.contentList.lastIndex).toList(), byParagraph.keys.toList())
+                byParagraph.forEach { (index, parts) ->
+                    val offset = if (index == service.nowSpeak) service.paragraphStartPos else 0
+                    assertEquals(service.contentList[index].substring(offset), parts.joinToString("") { it.text })
+                    assertTrue(parts.last().last)
+                    assertTrue(parts.dropLast(1).none { it.last })
+                    parts.zipWithNext().forEach { (left, right) ->
+                        assertEquals(left.position + left.text.length, right.position)
+                    }
+                    if (splitByPage || index == service.nowSpeak) assertEquals(1, parts.size)
+                }
                 val session = (field("playbackSessionId").get(service) as AtomicLong).get()
                 val stops = recorder.stops
                 val staleInit = field("ttsInitGeneration").getLong(service) - 1
@@ -681,7 +691,7 @@ class ReadAloudMenuUiTest {
                     }
                     assertEquals("Range following never requeues the paragraph", calls.size, recorder.calls.size)
                 }
-                val next = calls[1]
+                var next = calls[1]
                 assertTrue("A complete paragraph finishes with one final callback", calls.first().last)
                 val paragraphBefore = service.nowSpeak
                 listener.onDone(calls.first().id)
@@ -698,6 +708,27 @@ class ReadAloudMenuUiTest {
                 assertEquals("Page following does not stop the audio endpoint", stops, recorder.stops)
                 assertEquals("Page following preserves the queued speech session", session,
                     (field("playbackSessionId").get(service) as AtomicLong).get())
+                if (!splitByPage) {
+                    val chapter = ReadBook.curTextChapter!!
+                    val page = chapter.getPageIndexByCharIndex(next.position)
+                    val boundary = chapter.getReadLength(page + 1)
+                    val firstStop = chapter.getContent().indexOf('。', boundary - 1) + 1
+                    assertFalse("The first stop is inside the second paragraph", next.last)
+                    assertEquals(firstStop, next.position + next.text.length)
+                    listener.onDone(next.id)
+                    next = calls[2]
+                    assertEquals(firstStop, next.position)
+                    listener.onStart(next.id)
+                    await("without ranges the next chunk turns the page and keeps the natural paragraph") {
+                        ReadBook.durPageIndex == page + 1 && ReadBook.durChapterPos == firstStop &&
+                            service.nowSpeak == paragraphBefore + 1 && aloudHighlightMatchesPosition(firstStop)
+                    }
+                    assertEquals(firstStop, service.readAloudNumber)
+                    assertEquals(calls[1].text.length, service.paragraphStartPos)
+                    assertEquals(stops, recorder.stops)
+                    assertEquals(calls.size, recorder.calls.size)
+                    assertEquals(session, (field("playbackSessionId").get(service) as AtomicLong).get())
+                }
                 assertFalse(BaseReadAloudService.pause)
                 screenshot("aloud-start-$mode-split-$splitByPage-next-page")
                 File(context.getExternalFilesDir("ui-regression"), "aloud-start-$mode-split-$splitByPage-queue.txt").writeText(

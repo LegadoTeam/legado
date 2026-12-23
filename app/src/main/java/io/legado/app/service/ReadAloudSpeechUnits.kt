@@ -2,23 +2,17 @@ package io.legado.app.service
 
 import io.legado.app.ui.book.read.page.entities.TextChapter
 
-/** A contiguous text span spoken as one TTS utterance, anchored in chapter coordinates. */
+/** One natural paragraph or explicit page fragment, in the original chapter coordinates. */
 internal data class ReadAloudSpeechUnit(
     val text: String,
     val chapterPosition: Int,
 )
 
-/**
- * Punctuation that can end a spoken part without cutting a word.
- * Closing quotes/brackets are handled separately after the main punctuation.
- */
-internal fun isSpeechBoundaryPunctuation(ch: Char): Boolean = when (ch) {
+private fun isSpeechBoundaryPunctuation(ch: Char): Boolean = when (ch) {
     '。', '！', '？', '；', '，', '、', '：', '…',
     '.', '!', '?', ';', ',', ':',
-    '”', '’', '）', ')', '》', '〉', '」', '』', '】',
     '—', '　', ' ' -> true
-
-    else -> false
+    else -> isClosingQuoteOrBracket(ch)
 }
 
 private fun isClosingQuoteOrBracket(ch: Char): Boolean = when (ch) {
@@ -26,118 +20,69 @@ private fun isClosingQuoteOrBracket(ch: Char): Boolean = when (ch) {
     else -> false
 }
 
-private fun isDecimalDot(text: String, index: Int): Boolean {
-    if (text[index] != '.') return false
-    val before = index > 0 && text[index - 1].isDigit()
-    val after = index + 1 < text.length && text[index + 1].isDigit()
-    return before && after
+private fun isNumberSeparator(text: String, index: Int): Boolean {
+    if (text[index] !in ".,:") return false
+    return index > 0 && index < text.lastIndex &&
+        text[index - 1].isDigit() && text[index + 1].isDigit()
 }
 
-/**
- * Find the exclusive cut position after the first suitable punctuation at or after [from],
- * bounded by [limit]. Returns null when only a mid-word split would be possible.
- */
-internal fun findSpeechPunctuationCut(text: String, from: Int, limit: Int): Int? {
-    val end = limit.coerceAtMost(text.length)
-    var i = from.coerceAtLeast(0)
-    while (i < end) {
+/** Only the system TTS queue subdivides a paragraph. Its cursor advances on the final chunk. */
+internal fun ReadAloudSpeechUnit.systemSpeechChunkEnd(
+    start: Int,
+    limit: Int,
+    pageStarts: List<Int>,
+): Int {
+    val end = speechChunkEnd(text, start, limit)
+    // Starting on a new page does not require another turn until the following page.
+    val page = pageStarts.binarySearch(chapterPosition + start)
+    val nextPage = if (page < 0) -page - 1 else page + 1
+    val boundary = (pageStarts.getOrNull(nextPage) ?: return end) - chapterPosition
+    if (boundary <= start || boundary >= end) return end
+
+    // Include the previous page's last character in the same punctuation and decimal checks.
+    for (i in boundary - 1 until end) {
         val ch = text[i]
-        if (isSpeechBoundaryPunctuation(ch) && !isDecimalDot(text, i)) {
-            var cut = i + 1
-            // Keep an ellipsis ("……" / "...") together as one boundary.
-            while (cut < end && (text[cut] == '…' || isDecimalDot(text, cut))) cut++
-            while (cut < end && isClosingQuoteOrBracket(text[cut])) cut++
-            return cut
+        if (!isSpeechBoundaryPunctuation(ch) || isNumberSeparator(text, i)) continue
+        var cut = i + 1
+        if (ch == '…' || ch == '.') {
+            while (cut < end && text[cut] == ch) cut++
         }
-        i++
+        while (cut < end && isClosingQuoteOrBracket(text[cut])) cut++
+        return cut
     }
-    return null
+    return end
 }
 
-/**
- * Split chapter [text] into speech units.
- *
- * When [pageSplit] is true, keep the legacy per-page segmentation (the user explicitly asked
- * for page-by-page reading). Otherwise, keep natural paragraphs intact so words like
- * 「养/老院」 are never cut at a visual page break; when [smartCrossPageSplit] is enabled,
- * split a cross-page paragraph at the first punctuation on/after the page break so the page
- * turns as soon as that part finishes rather than after the entire natural paragraph.
- *
- * @param text chapter text produced by getNeedReadAloud(0, false, 0)
- * @param pageStarts chapter offsets of every visual page
- */
+/** A newline or empty paragraph selects the next piece of speech, never an unrelated final one. */
+internal fun List<ReadAloudSpeechUnit>.speechUnitIndexAt(position: Int): Int {
+    val index = indexOfFirst { position < it.chapterPosition + it.text.length }
+    return if (index < 0) lastIndex else index
+}
+
+/** Page breaks add no characters to the chapter. Only original line breaks occupy an offset. */
 internal fun splitReadAloudSpeechText(
     text: String,
-    pageStarts: List<Int>,
-    pageSplit: Boolean,
-    smartCrossPageSplit: Boolean,
-): List<ReadAloudSpeechUnit> {
-    if (text.isEmpty()) return emptyList()
-    val segments = text.split('\n')
-    var segmentStart = 0
-    val natural = ArrayList<ReadAloudSpeechUnit>(segments.size)
-    for (segment in segments) {
-        if (segment.isNotEmpty()) {
-            natural.add(ReadAloudSpeechUnit(segment, segmentStart))
+    pageStarts: List<Int> = emptyList(),
+): List<ReadAloudSpeechUnit> = buildList {
+    var page = 0
+    var start = 0
+    while (start < text.length) {
+        val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        while (page < pageStarts.size && pageStarts[page] < end) {
+            val boundary = pageStarts[page++]
+            if (boundary <= start) continue
+            add(ReadAloudSpeechUnit(text.substring(start, boundary), start))
+            start = boundary
         }
-        // Each '\n' in the chapter text occupies one character position.
-        segmentStart += segment.length + 1
+        if (start < end) add(ReadAloudSpeechUnit(text.substring(start, end), start))
+        start = end + 1
     }
-    if (pageSplit || !smartCrossPageSplit || pageStarts.size < 2) return natural
-
-    val units = ArrayList<ReadAloudSpeechUnit>(natural.size + pageStarts.size)
-    for (paragraph in natural) {
-        val paraStart = paragraph.chapterPosition
-        val paraEnd = paraStart + paragraph.text.length
-        var cursor = paraStart
-        val cuts = ArrayList<Int>()
-        for (boundary in pageStarts) {
-            if (boundary <= cursor || boundary >= paraEnd) continue
-            val cut = if (isSpeechBoundaryPunctuation(text[boundary - 1])) {
-                // The previous page already ends with punctuation: turn right at the boundary.
-                boundary
-            } else {
-                findSpeechPunctuationCut(text, boundary, paraEnd)
-            }
-            if (cut != null && cut > cursor && cut < paraEnd) {
-                cuts.add(cut)
-                cursor = cut
-            }
-        }
-        if (cuts.isEmpty()) {
-            units.add(paragraph)
-        } else {
-            var partStart = paraStart
-            for (cut in cuts) {
-                units.add(ReadAloudSpeechUnit(text.substring(partStart, cut), partStart))
-                partStart = cut
-            }
-            if (partStart < paraEnd) {
-                units.add(ReadAloudSpeechUnit(text.substring(partStart, paraEnd), partStart))
-            }
-        }
-    }
-    return units
 }
 
 internal fun buildReadAloudSpeechUnits(
     chapter: TextChapter,
     pageSplit: Boolean,
-    smartCrossPageSplit: Boolean,
-): List<ReadAloudSpeechUnit> {
-    if (pageSplit) {
-        val texts = chapter.getNeedReadAloud(0, true, 0)
-            .split('\n')
-            .filter { it.isNotEmpty() }
-        val paragraphPositions = chapter.getParagraphs(true).map { it.chapterPosition }
-        return texts.mapIndexed { index, text ->
-            ReadAloudSpeechUnit(text, paragraphPositions.getOrNull(index) ?: 0)
-        }
-    }
-    return splitReadAloudSpeechText(
-        text = chapter.getNeedReadAloud(0, false, 0),
-        pageStarts = chapter.pages.map { it.chapterPosition },
-        pageSplit = false,
-        smartCrossPageSplit = smartCrossPageSplit,
-    )
-}
+): List<ReadAloudSpeechUnit> = splitReadAloudSpeechText(
+    text = chapter.getNeedReadAloud(0, false, 0),
+    pageStarts = if (pageSplit) chapter.pages.map { it.chapterPosition } else emptyList(),
+)

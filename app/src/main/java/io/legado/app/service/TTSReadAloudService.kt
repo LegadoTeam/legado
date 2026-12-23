@@ -139,12 +139,11 @@ class TTSReadAloudService : BaseReadAloudService() {
         speakJob?.cancel()
         val startSpeak = nowSpeak
         val startParagraphPos = paragraphStartPos
-        val queuedUnits = readAloudUnits.ifEmpty {
-            (textChapter ?: return).getParagraphs(readAloudByPage).map {
-                ReadAloudSpeechUnit(it.text, it.chapterPosition)
-            }
-        }
+        val queuedUnits = readAloudUnits
+        val speechChapter = textChapter ?: return
+        val splitByPage = readAloudByPage
         speakJob = execute {
+            val pageStarts = if (splitByPage) emptyList() else speechChapter.pages.map { it.chapterPosition }
             LogUtils.d(TAG, "朗读列表大小 ${contentList.size}")
             LogUtils.d(TAG, "朗读页数 ${textChapter?.pageSize}")
             if (textToSpeech == null) throw NoStackTraceException("tts is null")
@@ -159,13 +158,10 @@ class TTSReadAloudService : BaseReadAloudService() {
                 if (text.matches(AppPattern.notReadAloudRegex)) continue
                 var chunkStart = unit.chapterPosition + firstOffset
                 val textEnd = chunkStart + text.length
-                // A visual page break is not a speech boundary: splitting here changes word
-                // pronunciation. Follow actual range callbacks; range-less engines only report
-                // unit/chunk starts. Cross-page punctuation units are already in queuedUnits.
+                // Range-less engines can follow the next punctuation without advancing the paragraph.
                 while (chunkStart < textEnd) {
-                    val chunkEnd = unit.chapterPosition + speechChunkEnd(
-                        paragraphText, chunkStart - unit.chapterPosition,
-                        TextToSpeech.getMaxSpeechInputLength()
+                    val chunkEnd = unit.chapterPosition + unit.systemSpeechChunkEnd(
+                        chunkStart - unit.chapterPosition, TextToSpeech.getMaxSpeechInputLength(), pageStarts
                     )
                     val chunk = paragraphText.substring(
                         chunkStart - unit.chapterPosition, chunkEnd - unit.chapterPosition
@@ -301,6 +297,13 @@ class TTSReadAloudService : BaseReadAloudService() {
                         nextParagraph()
                     }
                     val position = utterancePosition(s)
+                    // Resume from the current chunk without changing previous/next paragraph semantics.
+                    val unit = readAloudUnits.getOrNull(nowSpeak) ?: return@dispatchCurrentCallback
+                    val offset = position - unit.chapterPosition
+                    if (offset in unit.text.indices) {
+                        paragraphStartPos = offset
+                        readAloudNumber = position
+                    }
                     moveToSpeechPage(position)
                     upTtsProgress(position)
                 }
@@ -366,9 +369,7 @@ class TTSReadAloudService : BaseReadAloudService() {
                     nextChapter(auto = true)
                     return
                 }
-                readAloudNumber = readAloudUnits.getOrNull(nowSpeak)?.chapterPosition
-                    ?: textChapter?.getParagraphs(readAloudByPage)?.getOrNull(nowSpeak)?.chapterPosition
-                    ?: readAloudNumber
+                readAloudNumber = readAloudUnits[nowSpeak].chapterPosition
             } while (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
         }
 
@@ -400,14 +401,14 @@ class TTSReadAloudService : BaseReadAloudService() {
     }
 
     private fun utterancePosition(id: String?): Int =
-        id?.split(':', limit = 5)?.getOrNull(3)?.toIntOrNull() ?: readAloudNumber
+        id?.substringBeforeLast(':')?.substringAfterLast(':')?.toIntOrNull() ?: readAloudNumber
 
     /** Some OEM engines deliver range offsets outside the utterance; clamp with its length. */
     private fun utteranceChunkLength(id: String?): Int =
-        id?.split(':')?.getOrNull(5)?.toIntOrNull() ?: Int.MAX_VALUE
+        id?.split(':', limit = 5)?.getOrNull(3)?.toIntOrNull() ?: 0
 
     private fun utteranceIsLastPart(id: String?): Boolean =
-        id?.split(':')?.getOrNull(4) != "false"
+        id?.substringAfterLast(':') == "true"
 
     private fun utteranceParagraphIndex(id: String?): Int? =
         id?.split(':', limit = 5)?.getOrNull(2)?.toIntOrNull()?.takeIf {
@@ -421,7 +422,7 @@ class TTSReadAloudService : BaseReadAloudService() {
         last: Boolean,
         chunkLength: Int,
     ): String {
-        return "${AppConst.APP_TAG}:$sessionId:$index:$position:$last:$chunkLength"
+        return "${AppConst.APP_TAG}:$sessionId:$index:$chunkLength:$position:$last"
     }
 
     private fun speakCurrent(
