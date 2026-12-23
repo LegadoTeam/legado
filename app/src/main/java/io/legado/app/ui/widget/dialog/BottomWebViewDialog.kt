@@ -27,8 +27,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.Keep
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentManager
@@ -352,9 +352,47 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
 
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
-                // Material registers its sheet callback during attachment. Register after it
-                // so both system gestures and keys use the browser's fullscreen/history logic.
-                backCallback = onBackPressedDispatcher.addCallback { navigateBack() }
+                // Material registers its predictive-back orchestrator during attachment. Register
+                // after it so system gestures and keys use the browser's fullscreen/history logic,
+                // while forwarding the sheet preview animation to BottomSheetBehavior when this
+                // sheet is the back target.
+                val callback = object : OnBackPressedCallback(true) {
+                    private var previewingSheetDismiss = false
+
+                    override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                        previewingSheetDismiss = shouldDismissSheetOnBack()
+                        if (previewingSheetDismiss) {
+                            behavior?.startBackProgress(backEvent)
+                        }
+                    }
+
+                    override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                        if (previewingSheetDismiss) {
+                            behavior?.updateBackProgress(backEvent)
+                        }
+                    }
+
+                    override fun handleOnBackCancelled() {
+                        if (previewingSheetDismiss) {
+                            behavior?.cancelBackProgress()
+                        }
+                        previewingSheetDismiss = false
+                    }
+
+                    override fun handleOnBackPressed() {
+                        if (previewingSheetDismiss) {
+                            previewingSheetDismiss = false
+                            val sheetBehavior = behavior
+                            if (sheetBehavior != null) {
+                                sheetBehavior.handleBackInvoked()
+                                return
+                            }
+                        }
+                        navigateBack()
+                    }
+                }
+                onBackPressedDispatcher.addCallback(callback)
+                backCallback = callback
             }
 
             override fun onDetachedFromWindow() {
@@ -898,42 +936,41 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
     }
 
+    /**
+     * Number of WebView history steps to consume on back, or null when the sheet itself
+     * should close (no fullscreen view and no usable web history).
+     */
+    private fun backNavigationSteps(): Int? {
+        if (!currentWebView.canGoBack()) return null
+        val list = currentWebView.copyBackForwardList()
+        val size = list.size
+        if (size == 1) return null
+        val currentIndex = list.currentIndex
+        val currentItem = list.currentItem
+        val currentUrl = currentItem?.originalUrl ?: BLANK_HTML
+        val currentTitle = currentItem?.title
+        var steps = 1
+        for (i in currentIndex - 1 downTo 0) {
+            val item = list.getItemAtIndex(i)
+            val itemUrl = item.originalUrl
+            if (itemUrl == BLANK_HTML) return null
+            if (itemUrl != currentUrl || currentTitle != item.title) break
+            if (currentUrl == DATA_HTML) break
+            steps++
+        }
+        return steps.takeIf { it < size }
+    }
+
+    private fun shouldDismissSheetOnBack(): Boolean =
+        pooledWebView != null && binding.customWebView.size == 0 && backNavigationSteps() == null
+
     private fun navigateBack() {
         if (binding.customWebView.size > 0) { //网页全屏
             customWebViewCallback?.onCustomViewHidden()
             return
         }
-        if (currentWebView.canGoBack()) {
-            val list = currentWebView.copyBackForwardList()
-            val size = list.size
-            if (size == 1) {
-                dismiss()
-                return
-            }
-            val currentIndex = list.currentIndex
-            val currentItem = list.currentItem
-            val currentUrl = currentItem?.originalUrl ?: BLANK_HTML
-            val currentTitle = currentItem?.title
-            var steps = 1
-            for (i in currentIndex - 1 downTo 0) {
-                val item = list.getItemAtIndex(i)
-                val itemUrl = item.originalUrl
-                if (itemUrl == BLANK_HTML) {
-                    dismiss()
-                    return
-                }
-                if (itemUrl != currentUrl || currentTitle != item.title) {
-                    break
-                }
-                if (currentUrl == DATA_HTML) {
-                    break
-                }
-                steps++
-            }
-            if (steps == size) {
-                dismiss()
-                return
-            }
+        val steps = backNavigationSteps()
+        if (steps != null) {
             currentWebView.goBackOrForward(-steps)
             return
         }

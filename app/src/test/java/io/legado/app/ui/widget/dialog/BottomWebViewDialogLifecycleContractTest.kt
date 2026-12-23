@@ -144,13 +144,26 @@ class BottomWebViewDialogLifecycleContractTest {
     }
 
     @Test
-    fun `browser back callback registers after Material attaches and is removed with its window`() {
+    fun `browser back callback previews sheet dismissal and preserves fullscreen and history order`() {
         val create = section("override fun onCreateDialog", "override fun onStart")
         assertTrue(create.indexOf("super.onAttachedToWindow()") <
-            create.indexOf("onBackPressedDispatcher.addCallback { navigateBack() }"))
+            create.indexOf("onBackPressedDispatcher.addCallback("))
+        assertTrue(create.contains("previewingSheetDismiss = shouldDismissSheetOnBack()"))
+        assertTrue(create.contains("behavior?.startBackProgress(backEvent)"))
+        assertTrue(create.contains("behavior?.updateBackProgress(backEvent)"))
+        assertTrue(create.contains("behavior?.cancelBackProgress()"))
+        assertTrue(create.contains("sheetBehavior.handleBackInvoked()"))
+        assertTrue(create.contains("navigateBack()"))
         assertTrue(create.contains("backCallback?.remove()"))
         assertTrue(create.contains("super.onDetachedFromWindow()"))
         assertFalse(source.contains("setOnKeyListener"))
+
+        val navigation = section("private fun backNavigationSteps", "private fun initWebView")
+        assertTrue(navigation.contains("binding.customWebView.size > 0"))
+        assertTrue(navigation.contains("customWebViewCallback?.onCustomViewHidden()"))
+        assertTrue(navigation.contains("currentWebView.goBackOrForward(-steps)"))
+        assertTrue(navigation.contains("dismiss()"))
+
         val setConfig = section("private fun setConfig", "private fun reapplyConfiguredHeight")
         assertTrue(setConfig.contains("dialog.setCanceledOnTouchOutside(touchOutside)"))
         assertFalse(setConfig.contains("isCancelable = touchOutside"))
