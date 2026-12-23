@@ -529,7 +529,9 @@ class ImmersiveListenActivity :
 
     private fun paragraphPercent(index: Int): Int {
         if (index < 0 || currentParagraphs.isEmpty()) return 0
-        return (index + 1) * 100 / currentParagraphs.size
+        return ((index + 1) * 100f / currentParagraphs.size)
+            .roundToInt()
+            .coerceIn(1, 100)
     }
 
     private fun positionLyric() {
@@ -548,13 +550,15 @@ class ImmersiveListenActivity :
         }
         val lrc = buildString {
             paragraphs.forEachIndexed { index, text ->
+                // LyricUtil.parseLrc 会跳过时间戳后为空的行，用零宽空格占位保证条目与自然段一一对应
+                val displayText = text.ifEmpty { "\u200B" }
                 append(
                     String.format(
                         Locale.ROOT,
                         "[%02d:%02d.00]%s\n",
                         index / 60,
                         index % 60,
-                        text,
+                        displayText,
                     )
                 )
             }
