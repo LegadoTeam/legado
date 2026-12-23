@@ -922,21 +922,52 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.importReplaceSource, value)
         }
 
+    enum class ImportGroupType(val groupKey: String, val addKey: String) {
+        BOOK_SOURCE(PreferKey.importLastGroupBookSource, PreferKey.importLastGroupBookSourceAdd),
+        RSS_SOURCE(PreferKey.importLastGroupRssSource, PreferKey.importLastGroupRssSourceAdd),
+    }
+
     var importRememberGroup: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.importRememberGroup, false)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.importRememberGroup, value)
-            if (!value) {
-                importLastGroup = null
-                importLastGroupAdd = false
+            if (!value) clearImportLastGroups()
+        }
+
+    /** 按源类型分别读取记住的分组；首次读取时兼容迁移旧版全局分组。 */
+    fun importLastGroup(type: ImportGroupType): String? {
+        val prefs = appCtx.defaultSharedPreferences
+        if (!prefs.contains(type.groupKey)) {
+            prefs.getString(PreferKey.importLastGroup, null)?.takeIf { it.isNotEmpty() }?.let {
+                setImportLastGroup(type, it)
+                setImportLastGroupAdd(
+                    type, prefs.getBoolean(PreferKey.importLastGroupAdd, false)
+                )
             }
         }
-    var importLastGroup: String?
-        get() = appCtx.getPrefString(PreferKey.importLastGroup)
-        set(value) { appCtx.putPrefString(PreferKey.importLastGroup, value) }
-    var importLastGroupAdd: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.importLastGroupAdd, false)
-        set(value) { appCtx.putPrefBoolean(PreferKey.importLastGroupAdd, value) }
+        return appCtx.getPrefString(type.groupKey)
+    }
+
+    fun setImportLastGroup(type: ImportGroupType, value: String?) {
+        if (value.isNullOrBlank()) appCtx.removePref(type.groupKey)
+        else appCtx.putPrefString(type.groupKey, value)
+    }
+
+    fun importLastGroupAdd(type: ImportGroupType): Boolean =
+        appCtx.getPrefBoolean(type.addKey, false)
+
+    fun setImportLastGroupAdd(type: ImportGroupType, value: Boolean) {
+        appCtx.putPrefBoolean(type.addKey, value)
+    }
+
+    private fun clearImportLastGroups() {
+        ImportGroupType.entries.forEach {
+            appCtx.removePref(it.groupKey)
+            appCtx.removePref(it.addKey)
+        }
+        appCtx.removePref(PreferKey.importLastGroup)
+        appCtx.removePref(PreferKey.importLastGroupAdd)
+    }
 
     val clickImgWay: String?
         get() = appCtx.getPrefString(PreferKey.clickImgWay)

@@ -65,7 +65,10 @@ class SourceImportFilterUiTest {
     private val context = instrumentation.targetContext
     private val prefs = context.defaultSharedPreferences
     private val prefKeys = listOf(PreferKey.importReplaceSource, PreferKey.importRememberGroup,
-        PreferKey.importLastGroup, PreferKey.importLastGroupAdd, PreferKey.autoBackup)
+        PreferKey.importLastGroup, PreferKey.importLastGroupAdd,
+        PreferKey.importLastGroupBookSource, PreferKey.importLastGroupBookSourceAdd,
+        PreferKey.importLastGroupRssSource, PreferKey.importLastGroupRssSourceAdd,
+        PreferKey.autoBackup)
     private val savedPrefs = prefKeys.associateWith { prefs.all[it] }
     private val savedRules = appDb.replaceRuleDao.findEnabledBySourceScope()
     private val id = UUID.randomUUID().toString()
@@ -76,7 +79,12 @@ class SourceImportFilterUiTest {
 
     @Before fun setUp() {
         prefs.edit().remove(PreferKey.importRememberGroup).remove(PreferKey.importLastGroup)
-            .remove(PreferKey.importLastGroupAdd).putBoolean(PreferKey.importReplaceSource, false)
+            .remove(PreferKey.importLastGroupAdd)
+            .remove(PreferKey.importLastGroupBookSource)
+            .remove(PreferKey.importLastGroupBookSourceAdd)
+            .remove(PreferKey.importLastGroupRssSource)
+            .remove(PreferKey.importLastGroupRssSourceAdd)
+            .putBoolean(PreferKey.importReplaceSource, false)
             .putBoolean(PreferKey.autoBackup, false).commit()
         savedRules.forEach { appDb.replaceRuleDao.insert(it.copy(isEnabled = false)) }
         appDb.replaceRuleDao.insert(rule)
@@ -347,19 +355,21 @@ class SourceImportFilterUiTest {
             })
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
             host.group(longName, false)
-            assertEquals(longName, AppConfig.importLastGroup)
+            assertEquals(longName, AppConfig.importLastGroup(AppConfig.ImportGroupType.BOOK_SOURCE))
             host.click(R.id.tv_ok)
             await("Long group name was not imported intact") { storedGroup(true, target) == longName }
         }
     }
 
-    @Test fun groupMemoryIsOptInSharedBetweenBookAndRssAndDisablingClearsIt() {
+    @Test fun groupMemoryIsOptInPerSourceTypeAndDisablingClearsIt() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
         assertFalse("The unset preference must default to OFF", AppConfig.importRememberGroup)
         val first = url("group/default-off")
         withImport(false, listOf(source(false, first))) { host ->
             host.group(null, false)
             host.setGroup("Once", false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("One-time replacement group was not imported") { storedGroup(false, first) == "Once" }
         }
@@ -368,37 +378,41 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             assertTrue(AppConfig.importRememberGroup)
-            host.setGroup("Remember add", true)
-            assertEquals("Remember add", AppConfig.importLastGroup)
-            assertTrue(AppConfig.importLastGroupAdd)
+            host.setGroup("Rss add", true)
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("Remembered add group was not applied") {
-                storedGroup(true, second) == "Original,Remember add"
+                storedGroup(true, second) == "Original,Rss add"
             }
         }
-        val third = url("group/remember-replace")
+        val third = url("group/book-separate")
         withImport(false, listOf(source(false, third))) { host ->
-            host.group("Remember add", true)
-            host.inspectGroupDialog("Remember add", true)
-            screenshot("source-remembered-group-book")
-            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
-            host.setGroup("Remember replace", false)
+            host.group(null, false)
+            host.setGroup("Book replace", false)
+            assertEquals("Book replace", AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
-            await("Remembered replacement group was not applied") {
-                storedGroup(false, third) == "Remember replace"
+            await("Book group was not applied") {
+                storedGroup(false, third) == "Book replace"
             }
         }
-        val fourth = url("group/disable")
+        val fourth = url("group/rss-keeps-own")
         withImport(true, listOf(source(true, fourth))) { host ->
-            host.group("Remember replace", false)
-            host.inspectGroupDialog("Remember replace", false)
+            host.group("Rss add", true)
+            host.inspectGroupDialog("Rss add", true)
             screenshot("source-remembered-group-rss")
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
             assertFalse(AppConfig.importRememberGroup)
-            assertNull(AppConfig.importLastGroup)
-            assertFalse(AppConfig.importLastGroupAdd)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertNull(AppConfig.importLastGroup(rssType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
             await("Disabling memory must preserve the source's own group") {
                 storedGroup(true, fourth) == "Original"
@@ -408,7 +422,7 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_cancel)
         }
     }

@@ -36,6 +36,7 @@ import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCacheManager
+import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.LauncherIconHelp
@@ -72,6 +73,7 @@ import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -597,6 +599,14 @@ object Restore {
                 edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             edit.apply()
+            // 恢复偏好设置后刷新 WebDAV 授权缓存，避免恢复完立即从 WebDAV 恢复时提示未配置
+            withContext(IO) {
+                kotlin.runCatching {
+                    AppWebDav.upConfig()
+                }.onFailure {
+                    AppLog.put("恢复后刷新 WebDAV 配置出错\n${it.localizedMessage}", it)
+                }
+            }
         }
         restoredVideoPreferences?.let { map ->
             appCtx.getSharedPreferences(VIDEO_PREF_NAME, Context.MODE_PRIVATE).edit().apply {

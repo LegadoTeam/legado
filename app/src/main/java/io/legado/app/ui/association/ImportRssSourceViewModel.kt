@@ -30,8 +30,10 @@ import splitties.init.appCtx
 
 class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
     private val importRequestGate = RssSourceImportRequestGate()
-    var isAddGroup = AppConfig.importRememberGroup && AppConfig.importLastGroupAdd
-    var groupName: String? = AppConfig.importLastGroup.takeIf { AppConfig.importRememberGroup }
+    private val groupType = AppConfig.ImportGroupType.RSS_SOURCE
+    var isAddGroup = AppConfig.importRememberGroup && AppConfig.importLastGroupAdd(groupType)
+    var groupName: String? = AppConfig.importLastGroup(groupType)
+        .takeIf { AppConfig.importRememberGroup }
     var searchQuery = ""
     val errorLiveData = MutableLiveData<String>()
     val successLiveData = MutableLiveData<Int>()
