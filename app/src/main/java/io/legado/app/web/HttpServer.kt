@@ -62,7 +62,7 @@ internal class HttpServer(private val access: WebAccess) : NanoHTTPD(access.addr
             return newFixedLengthResponse(
                 Response.Status.OK,
                 "text/plain; charset=utf-8",
-                ApiRoutes.renderLlmsTxt()
+                ApiRoutes.renderLlmsTxt(access.loginEnabled, access.tokenRequired)
             ).apply {
                 addWebHeaders(uri)
             }
@@ -214,7 +214,7 @@ internal class HttpServer(private val access: WebAccess) : NanoHTTPD(access.addr
                         "/getBookSources" -> BookSourceController.sources
                         "/getBookSourcesForManagement" -> BookSourceCheckController.sources(parameters)
                         "/getBookSourceCheckStates" -> BookSourceCheckController.states()
-                        "/getJsSourceApiTokenRequired" -> ReturnData().setData(true)
+                        "/getJsSourceApiTokenRequired" -> ReturnData().setData(access.tokenRequired)
                         "/getHttpLogs" -> HttpLogController.getLogs(parameters)
                         "/getHttpLog" -> HttpLogController.getLog(parameters)
                         "/getBookshelf" -> BookController.bookshelf
@@ -278,6 +278,9 @@ internal class HttpServer(private val access: WebAccess) : NanoHTTPD(access.addr
                         GSON.toJson(returnData)
                     )
                 }
+            }
+            if (uri == "/getJsSourceApiTokenRequired") {
+                response.addHeader("X-Legado-Web-Login", access.loginEnabled.toString())
             }
             response.addWebHeaders(uri)
             if (shouldCloseConnection) {

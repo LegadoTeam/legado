@@ -17,7 +17,12 @@ class WebAccessTest {
     private val origin = "http://$host"
     private var now = 0L
     private var token: String? = "example"
-    private val access = WebAccess("127.0.0.1", 1122, 60, { token }, { now })
+    private var protectSources = true
+    private fun serverAccess(loginEnabled: Boolean) = WebAccess(
+        "127.0.0.1", 1122, 60, loginEnabled,
+        sourceProtection = { protectSources }, token = { token }, clock = { now },
+    )
+    private val access = serverAccess(loginEnabled = true)
 
     private fun request(
         path: String,
@@ -44,6 +49,72 @@ class WebAccessTest {
         requireNotNull(access.check(request("/login", Method.POST, mapOf("origin" to "$scheme://$host"), "token=$value")))
 
     private fun browser() = mapOf("cookie" to login().getHeader("Set-Cookie").substringBefore(';'))
+
+    @Test
+    fun `without unified login the shelf is available and no login session is created`() {
+        val web = serverAccess(loginEnabled = false)
+        for (path in listOf("/", "/vue/index.html", "/getBookshelf", "/getJsSourceApiTokenRequired")) {
+            assertNull(path, web.check(request(path)))
+        }
+        assertNull(web.check(request("/saveBook", Method.POST)))
+        val login = requireNotNull(web.check(request("/login")))
+        assertEquals("/", login.getHeader("Location"))
+        assertNull(login.getHeader("Set-Cookie"))
+        for (path in listOf("/login", "/logout")) {
+            assertEquals(Status.FORBIDDEN, web.check(request(path, Method.POST, mapOf("origin" to origin)))?.status)
+        }
+        val navigation = mapOf("sec-fetch-site" to "cross-site", "sec-fetch-dest" to "document")
+        assertNull(web.check(request("/", extra = navigation)))
+        assertEquals("/login", access.check(request("/", extra = navigation))?.getHeader("Location"))
+        assertEquals(Status.FORBIDDEN, web.check(request("/getBookshelf", extra = navigation))?.status)
+        assertEquals(Status.FORBIDDEN, web.check(request("/", extra = mapOf("host" to "other:1122")))?.status)
+        assertEquals(Status.FORBIDDEN, web.check(request("/saveBook", Method.POST, mapOf("origin" to "null")))?.status)
+        web.close()
+        assertEquals(Status.FORBIDDEN, web.check(request("/"))?.status)
+    }
+
+    @Test
+    fun `source protection is independent from login and cannot disable strict checks`() {
+        val web = serverAccess(loginEnabled = false)
+        val script = mapOf("x-legado-token" to "example")
+        assertTrue(web.tokenRequired)
+        for (route in ApiRoutes.routes.filter { ApiRoutes.requiresToken(it.path) }) {
+            val method = Method.valueOf(route.method.name)
+            assertEquals(route.path, Status.FORBIDDEN, web.check(request(route.path, method))?.status)
+            assertNull(route.path, web.check(request(route.path, method, script)))
+        }
+        protectSources = false
+        assertFalse(web.tokenRequired)
+        assertNull(web.check(request("/saveBookSource", Method.POST)))
+        assertTrue(access.tokenRequired)
+        assertEquals(Status.UNAUTHORIZED, access.check(request("/getBookshelf"))?.status)
+        for (route in ApiRoutes.routes.filter { it.requiresDangerousOps || it.path == "/backup" }) {
+            val method = Method.valueOf(route.method.name)
+            assertEquals(route.path, Status.FORBIDDEN, web.check(request(route.path, method))?.status)
+            assertNull(route.path, web.check(request(route.path, method, script)))
+        }
+    }
+
+    @Test
+    fun `without login websocket follows source protection and token rotation`() {
+        val web = serverAccess(loginEnabled = false)
+        fun socket(protocol: String) = request("/rssSourceDebug", extra = mapOf(
+            "host" to "127.0.0.1:1123", "origin" to origin, "sec-websocket-protocol" to protocol,
+        ))
+        val plain = socket("legado")
+        val signed = socket("legado, legado.token.ZXhhbXBsZQ")
+        assertEquals(Status.FORBIDDEN, web.check(plain, socket = true)?.status)
+        assertNull(web.check(signed, socket = true))
+        token = "rotated"
+        assertFalse(web.authenticated(signed, socket = true))
+        protectSources = false
+        assertNull(web.check(plain, socket = true))
+        protectSources = true
+        assertFalse(web.authenticated(plain, socket = true))
+        web.close()
+        protectSources = false
+        assertFalse(web.authenticated(plain, socket = true))
+    }
 
     @Test
     fun `anonymous requests never reach business handlers`() {
