@@ -307,13 +307,14 @@ object LocalBook {
         } else {
             withParserCacheInvalidated(book) {
                 deleteBook(book, false)
-                upBookInfo(book)
+                RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) }
                 // 触发 isLocalModified
                 book.latestChapterTime = 0
                 //已有书籍说明是更新,删除原有目录
                 appDb.bookChapterDao.delByBook(bookUrl)
             }
         }
+        RestoredLocalBooks.imported(book, uri)
         return book
     }
 
@@ -325,7 +326,7 @@ object LocalBook {
         return Book(type = BookType.text or BookType.local, bookUrl = file.toString(),
             name = name, author = author, originName = file.name,
             latestChapterTime = file.lastModified, order = appDb.bookDao.minOrder - 1)
-            .also(::upBookInfo)
+            .also { book -> RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) } }
     }
 
     fun upBookInfo(book: Book) {
@@ -535,6 +536,7 @@ object LocalBook {
                 FileUtils.delete(book.coverUrl!!)
             }
             if (deleteOriginal) {
+                if (RestoredLocalBooks.delete(book)) return
                 if (LocalBookStorage.handleLegacyDeletion(book)) return
                 FileDoc.fromUri(book.getLocalUri(), false).delete()
             }

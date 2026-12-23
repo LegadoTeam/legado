@@ -17,6 +17,33 @@ import java.util.zip.ZipOutputStream
 class ArchivePathUtilsTest {
 
     @Test
+    fun `backup extraction counts bytes across files and enforces the entry limit`() =
+        withTempDirectory { root ->
+            val data = ByteArrayOutputStream().use { output ->
+                ZipOutputStream(output).use { zip ->
+                    for (name in listOf("bookshelf.json", "localBooks/one.bin")) {
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write("12345".toByteArray())
+                        zip.closeEntry()
+                    }
+                }
+                output.toByteArray()
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ZipUtils.unZipBackup(data.inputStream(), root.resolve("small"), 9L, 2) { true }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ZipUtils.unZipBackup(data.inputStream(), root.resolve("few"), 10L, 1) { true }
+            }
+            ZipUtils.unZipBackup(data.inputStream(), root.resolve("all"), 10L, 2) { true }
+            assertEquals("12345", root.resolve("all/localBooks/one.bin").readText())
+            ZipUtils.unZipBackup(data.inputStream(), root.resolve("skip"), 5L, 2) {
+                !it.startsWith("localBooks/")
+            }
+            assertFalse(root.resolve("skip/localBooks/one.bin").exists())
+        }
+
+    @Test
     fun `same-prefix sibling is outside destination`() = withTempDirectory { root ->
         val destDir = root.resolve("extract").apply { mkdirs() }
         val siblingName = "${destDir.name}-sibling"

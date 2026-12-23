@@ -8,15 +8,22 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.globalExecutor
 import io.legado.app.utils.AsyncFileHandler
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.putPrefBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -174,6 +181,90 @@ class AutoTaskBatchInstrumentedTest {
             )
         } finally {
             dao.deleteByIds(listOf(original.id))
+        }
+    }
+
+    @Test
+    fun generatedAndDirectRefreshOnlyReportNewChaptersOnceAfterASourceChange() =
+        runBlocking(Dispatchers.IO) {
+            withTocBook { book ->
+                val name = book.name
+                val url = book.origin
+                val moved = """{"type":"refreshToc","bookUrl":"$url/old","bookName":"$name",
+                    "generatedBy":"bookUpdate","respectCanUpdate":true}"""
+                val direct = """{"type":"refreshToc","bookUrl":"${book.bookUrl}"}"""
+                val summaries = withTimeout(15_000) {
+                    val start = CompletableDeferred<Unit>()
+                    val actions = listOf(moved, direct).map { action ->
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            start.await()
+                            AutoTaskProtocol.handle(action, context)
+                        }
+                    }
+                    start.complete(Unit)
+                    actions.awaitAll()
+                }
+                assertEquals(setOf("$name: +2", "$name: +0"), summaries.toSet())
+                assertEquals("$url/toc", appDb.bookDao.getBook(book.bookUrl)?.tocUrl)
+                assertEquals(2, appDb.bookChapterDao.getChapterList(book.bookUrl).size)
+                assertTrue(appDb.bookChapterDao.getChapterList("$url/old").isEmpty())
+            }
+        }
+
+    @Test
+    fun refreshMergesNewerReadingStateAndRejectsADifferentToc() = runBlocking(Dispatchers.IO) {
+        withTocBook { snapshot ->
+            val dao = appDb.bookDao
+            val current = snapshot.copy(
+                tocUrl = "${snapshot.origin}/toc",
+                durChapterIndex = 1,
+                durChapterTitle = "old title",
+                durChapterPos = 42,
+                durChapterTime = 123L,
+                canUpdate = false,
+                readConfig = Book.ReadConfig(pageAnim = 2, useReplaceRule = false)
+            )
+            // Simulate a reader save after the task took its snapshot.
+            dao.update(current)
+            AutoTaskProtocol.refreshBookToc(snapshot.copy())
+            val saved = checkNotNull(dao.getBook(snapshot.bookUrl))
+            assertEquals(1, saved.durChapterIndex)
+            assertEquals("two", saved.durChapterTitle)
+            assertEquals(42, saved.durChapterPos)
+            assertEquals(123L, saved.durChapterTime)
+            assertFalse(saved.canUpdate)
+            assertEquals(current.readConfig, saved.readConfig)
+
+            val switched = saved.copy(tocUrl = "${snapshot.origin}/other")
+            dao.update(switched)
+            appDb.bookChapterDao.delByBook(snapshot.bookUrl)
+            val failure = runCatching { AutoTaskProtocol.refreshBookToc(snapshot) }.exceptionOrNull()
+            assertEquals("refreshToc book source changed", failure?.message)
+            assertEquals(switched.tocUrl, dao.getBook(snapshot.bookUrl)?.tocUrl)
+            assertTrue(appDb.bookChapterDao.getChapterList(snapshot.bookUrl).isEmpty())
+        }
+    }
+
+    private suspend fun withTocBook(test: suspend (Book) -> Unit) {
+        val name = "toc-${UUID.randomUUID()}"
+        val url = "https://$name.invalid"
+        val source = BookSource(
+            bookSourceUrl = url,
+            bookSourceName = name,
+            mainJs = """
+                function getBookInfo(book) { return {tocUrl:'$url/toc'}; }
+                function getChapters(book) { return [{title:'one',url:'/1'}, {title:'two',url:'/2'}]; }
+            """.trimIndent()
+        )
+        val book = Book(bookUrl = "$url/new", origin = url, name = name)
+        try {
+            appDb.bookSourceDao.insert(source)
+            appDb.bookDao.insert(book)
+            test(book)
+        } finally {
+            appDb.bookChapterDao.delByBook(book.bookUrl)
+            appDb.bookDao.delete(book)
+            appDb.bookSourceDao.delete(source)
         }
     }
 }
