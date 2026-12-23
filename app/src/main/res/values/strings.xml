@@ -85,6 +85,8 @@
     <string name="setting">Settings</string>
     <string name="theme_setting">Theme settings</string>
     <string name="theme_setting_s">Some settings related to interface or color</string>
+    <string name="settings_two_pane">Two-pane settings</string>
+    <string name="settings_two_pane_summary">Show categories beside settings when the window is large enough</string>
     <string name="other_setting">Other settings</string>
     <string name="other_setting_s">Some function-related settings</string>
     <string name="about">About</string>
