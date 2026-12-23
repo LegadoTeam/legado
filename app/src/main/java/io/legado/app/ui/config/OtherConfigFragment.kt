@@ -31,6 +31,7 @@ import io.legado.app.lib.prefs.fragment.PreferenceFragment
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.CheckSource
 import io.legado.app.model.ImageProvider
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.receiver.SharedReceiverActivity
 import io.legado.app.service.McpService
 import io.legado.app.service.ServiceAutoStart
@@ -134,6 +135,24 @@ class OtherConfigFragment : PreferenceFragment(),
         }
         AppConfig.defaultBookTreeUri?.let {
             upPreferenceSummary(PreferKey.defaultBookTreeUri, it)
+        }
+        findPreference<Preference>("moveLegacyBooks")?.apply {
+            isVisible = LocalBookStorage.legacyDir.list()?.isNotEmpty() == true
+            setOnPreferenceClickListener {
+                val destination = LocalBookStorage.externalDir
+                if (destination == null) {
+                    toastOnUi(R.string.move_legacy_books_unavailable)
+                } else {
+                    alert(
+                        getString(R.string.move_legacy_books),
+                        getString(R.string.move_legacy_books_confirm, destination.path)
+                    ) {
+                        okButton { viewModel.moveLegacyBooks() }
+                        cancelButton()
+                    }
+                }
+                true
+            }
         }
         upPreferenceSummary(PreferKey.checkSource, CheckSource.summary)
         upPreferenceSummary(PreferKey.bitmapCacheSize, AppConfig.bitmapCacheSize.toString())
