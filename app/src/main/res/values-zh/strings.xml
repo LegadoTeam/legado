@@ -1007,6 +1007,7 @@
     <string name="backup_content_persisted_covers">书籍固化封面</string>
     <string name="backup_content_other_covers">其他封面文件</string>
     <string name="backup_content_backgrounds">阅读背景</string>
+    <string name="backup_content_reading_fonts">本地阅读字体</string>
     <string name="backup_content_cookies">持久 Cookie</string>
     <string name="backup_content_source_variables">源变量</string>
     <string name="read_config">阅读界面设置</string>

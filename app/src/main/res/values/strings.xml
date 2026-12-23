@@ -1010,6 +1010,7 @@
     <string name="backup_content_persisted_covers">Persisted book covers</string>
     <string name="backup_content_other_covers">Other cover files</string>
     <string name="backup_content_backgrounds">Reading backgrounds</string>
+    <string name="backup_content_reading_fonts">Local reading fonts</string>
     <string name="backup_content_cookies">Persistent cookies</string>
     <string name="backup_content_source_variables">Source variables</string>
     <string name="read_config">Reading interface settings</string>

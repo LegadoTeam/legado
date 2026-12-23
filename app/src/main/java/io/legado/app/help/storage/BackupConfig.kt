@@ -37,6 +37,7 @@ object BackupConfig {
     internal const val persistedCoverContentKey = "backupPersistedCovers"
     internal const val otherCoverContentKey = "backupOtherCovers"
     internal const val backgroundContentKey = "backupBackgrounds"
+    internal const val readingFontContentKey = "backupReadingFonts"
     internal const val cookieContentKey = "backupCookies"
     internal const val cookieFileName = "cookies.json"
     internal const val runtimeSourceCacheContentKey = "backupSourceVariables"
@@ -53,14 +54,15 @@ object BackupConfig {
         persistedCoverContentKey,
         otherCoverContentKey,
         backgroundContentKey,
+        readingFontContentKey,
         cookieContentKey,
         runtimeSourceCacheContentKey,
     )
 
-    // Only the user on this device can opt in to backing up cookies and source variables.
+    // Only the user on this device can opt in to backing up local fonts, cookies and source variables.
     private const val selectionPrefix = "${PreferKey.backupContent}."
     internal val contentSelectionPrefKeys = contentKeys
-        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey }
+        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey || it == readingFontContentKey }
         .associateWith { "$selectionPrefix$it" }
 
     val contentTitles = arrayOf(
@@ -74,6 +76,7 @@ object BackupConfig {
         appCtx.getString(R.string.backup_content_persisted_covers),
         appCtx.getString(R.string.backup_content_other_covers),
         appCtx.getString(R.string.backup_content_backgrounds),
+        appCtx.getString(R.string.backup_content_reading_fonts),
         appCtx.getString(R.string.backup_content_cookies),
         appCtx.getString(R.string.backup_content_source_variables),
     )
@@ -241,7 +244,7 @@ object BackupConfig {
         if (key == runtimeSourceCacheContentKey) {
             return ignoreConfig[key] == false
         }
-        if (key == readRecordCoverContentKey) {
+        if (key == readRecordCoverContentKey || key == readingFontContentKey) {
             return ignoreConfig[key] == false
         }
         return ignoreConfig[key] != true

@@ -1,8 +1,6 @@
 package io.legado.app.ui.font
 
-import android.graphics.Typeface
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
@@ -161,14 +159,6 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
             )
         }
     }
-
-    private fun isValidFont(file: File): Boolean = kotlin.runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Typeface.Builder(file).build() != null
-        } else {
-            Typeface.createFromFile(file) != Typeface.DEFAULT
-        }
-    }.getOrDefault(false)
 
     private fun openFolder() {
         lifecycleScope.launch {
