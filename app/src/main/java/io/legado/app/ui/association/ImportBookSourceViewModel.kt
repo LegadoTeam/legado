@@ -61,6 +61,9 @@ internal fun resolveImportSourceSelection(
 }
 
 class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
+    init {
+        AppConfig.migrateImportLastGroups()
+    }
     private val groupType = AppConfig.ImportGroupType.BOOK_SOURCE
     var isAddGroup = AppConfig.importRememberGroup && AppConfig.importLastGroupAdd(groupType)
     var groupName: String? = AppConfig.importLastGroup(groupType)

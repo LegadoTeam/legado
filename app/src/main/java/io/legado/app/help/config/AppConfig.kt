@@ -938,25 +938,36 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             if (!value) clearImportLastGroups()
         }
 
-    /** 按源类型分别读取记住的分组；首次读取时兼容迁移旧版全局分组。 */
-    fun importLastGroup(type: ImportGroupType): String? {
+    /**
+     * 旧版全局分组记忆一次性迁移到按源类型分别保存的新键。
+     * 已有的新值保留不覆盖；迁移完成后移除旧全局键，避免清空新分组后又从旧键恢复。
+     * 需在读取 [importLastGroup] / [importLastGroupAdd] 之前调用。
+     */
+    fun migrateImportLastGroups() {
         val prefs = appCtx.defaultSharedPreferences
-        if (!prefs.contains(type.groupKey)) {
-            prefs.getString(PreferKey.importLastGroup, null)?.takeIf { it.isNotEmpty() }?.let {
-                setImportLastGroup(type, it)
-                setImportLastGroupAdd(
-                    type, prefs.getBoolean(PreferKey.importLastGroupAdd, false)
-                )
+        val legacyGroup = prefs.getString(PreferKey.importLastGroup, null)
+            ?.takeIf { it.isNotEmpty() }
+        val legacyAdd = prefs.getBoolean(PreferKey.importLastGroupAdd, false)
+        ImportGroupType.entries.forEach { type ->
+            if (!prefs.contains(type.groupKey) && legacyGroup != null) {
+                setImportLastGroup(type, legacyGroup)
+                setImportLastGroupAdd(type, legacyAdd)
             }
         }
-        return appCtx.getPrefString(type.groupKey)
+        appCtx.removePref(PreferKey.importLastGroup)
+        appCtx.removePref(PreferKey.importLastGroupAdd)
     }
+
+    /** 按源类型读取记住的分组；调用前需先执行 [migrateImportLastGroups]。 */
+    fun importLastGroup(type: ImportGroupType): String? =
+        appCtx.getPrefString(type.groupKey)
 
     fun setImportLastGroup(type: ImportGroupType, value: String?) {
         if (value.isNullOrBlank()) appCtx.removePref(type.groupKey)
         else appCtx.putPrefString(type.groupKey, value)
     }
 
+    /** 按源类型读取追加分组标志；调用前需先执行 [migrateImportLastGroups]。 */
     fun importLastGroupAdd(type: ImportGroupType): Boolean =
         appCtx.getPrefBoolean(type.addKey, false)
 

@@ -29,6 +29,9 @@ import io.legado.app.utils.splitNotBlank
 import splitties.init.appCtx
 
 class ImportRssSourceViewModel(app: Application) : BaseViewModel(app) {
+    init {
+        AppConfig.migrateImportLastGroups()
+    }
     private val importRequestGate = RssSourceImportRequestGate()
     private val groupType = AppConfig.ImportGroupType.RSS_SOURCE
     var isAddGroup = AppConfig.importRememberGroup && AppConfig.importLastGroupAdd(groupType)

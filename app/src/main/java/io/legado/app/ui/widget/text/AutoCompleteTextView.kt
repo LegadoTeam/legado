@@ -55,13 +55,6 @@ class AutoCompleteTextView @JvmOverloads constructor(
         return true
     }
 
-    override fun showDropDown() {
-        // 展开下拉时先重置过滤器，避免输入框已有内容时只列出当前匹配项；
-        // 这样保存后再次打开也能列出全部分组，便于快速切换，输入时再按内容过滤。
-        filter?.filter(null)
-        super.showDropDown()
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent?): Boolean {
         if (event?.action == MotionEvent.ACTION_DOWN) {

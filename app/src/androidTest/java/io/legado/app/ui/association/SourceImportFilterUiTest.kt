@@ -355,7 +355,7 @@ class SourceImportFilterUiTest {
             })
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
             host.group(longName, false)
-            assertEquals(longName, AppConfig.importLastGroup(AppConfig.ImportGroupType.BOOK_SOURCE))
+            assertEquals(longName, AppConfig.importLastGroup(AppConfig.ImportGroupType.RSS_SOURCE))
             host.click(R.id.tv_ok)
             await("Long group name was not imported intact") { storedGroup(true, target) == longName }
         }
@@ -423,6 +423,57 @@ class SourceImportFilterUiTest {
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
             assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun legacyGlobalGroupIsMigratedToPerTypeKeysOnFirstImport() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
+        // 模拟旧版全局分组记忆：仅存旧全局键，新类型键缺失
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-book")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
+            // 迁移完成后旧全局键应被移除
+            assertNull(prefs.getString(PreferKey.importLastGroup, null))
+            assertNull(prefs.getString(PreferKey.importLastGroupAdd, null))
+            host.click(R.id.tv_cancel)
+        }
+        val rssUrl = url("group/legacy-rss")
+        withImport(true, listOf(source(true, rssUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun clearedGroupDoesNotResurrectFromLegacyKeyAfterReopen() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-clear")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            host.setGroup("", false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+        // 重新打开导入弹窗，分组不应再从旧全局键恢复
+        withImport(false, listOf(source(false, url("group/legacy-clear-2")))) { host ->
+            host.group(null, false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
             host.click(R.id.tv_cancel)
         }
     }

@@ -488,6 +488,11 @@ object Restore {
         //AppWebDav.downBgs()
         restoredPreferences?.let { map ->
             val edit = appCtx.defaultSharedPreferences.edit()
+            // 记录恢复前的 WebDAV 配置，恢复后用于判断授权缓存是否需要联网刷新
+            val oldWebDavAccount = appCtx.getPrefString(PreferKey.webDavAccount)
+            val oldWebDavPassword = appCtx.getPrefString(PreferKey.webDavPassword)
+            val oldWebDavUrl = appCtx.getPrefString(PreferKey.webDavUrl)
+            val oldWebDavDir = appCtx.getPrefString(PreferKey.webDavDir)
 
             map.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
@@ -599,12 +604,19 @@ object Restore {
                 edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             edit.apply()
-            // 恢复偏好设置后刷新 WebDAV 授权缓存，避免恢复完立即从 WebDAV 恢复时提示未配置
-            withContext(IO) {
-                kotlin.runCatching {
-                    AppWebDav.upConfig()
-                }.onFailure {
-                    AppLog.put("恢复后刷新 WebDAV 配置出错\n${it.localizedMessage}", it)
+            // 仅当备份确实改了 WebDAV 账号/密码/地址时才联网刷新授权；
+            // 本地恢复或 WebDAV 配置未变动时不联网，避免校验失败误删本机保存的密码。
+            val webDavConfigChanged = oldWebDavAccount != appCtx.getPrefString(PreferKey.webDavAccount) ||
+                oldWebDavPassword != appCtx.getPrefString(PreferKey.webDavPassword) ||
+                oldWebDavUrl != appCtx.getPrefString(PreferKey.webDavUrl) ||
+                oldWebDavDir != appCtx.getPrefString(PreferKey.webDavDir)
+            if (webDavConfigChanged) {
+                withContext(IO) {
+                    kotlin.runCatching {
+                        AppWebDav.upConfig()
+                    }.onFailure {
+                        AppLog.put("恢复后刷新 WebDAV 配置出错\n${it.localizedMessage}", it)
+                    }
                 }
             }
         }

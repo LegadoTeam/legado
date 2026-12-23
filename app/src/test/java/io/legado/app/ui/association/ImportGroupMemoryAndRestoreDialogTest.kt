@@ -40,6 +40,26 @@ class ImportGroupMemoryAndRestoreDialogTest {
     }
 
     @Test
+    fun `legacy group memory is migrated once before reading per-type keys`() {
+        val appConfig = projectFile("src/main/java/io/legado/app/help/config/AppConfig.kt")
+        val bookVm = projectFile("src/main/java/io/legado/app/ui/association/ImportBookSourceViewModel.kt")
+        val rssVm = projectFile("src/main/java/io/legado/app/ui/association/ImportRssSourceViewModel.kt")
+        assertTrue(appConfig.contains("fun migrateImportLastGroups()"))
+        assertTrue(appConfig.contains("removePref(PreferKey.importLastGroup)"))
+        assertTrue(appConfig.contains("removePref(PreferKey.importLastGroupAdd)"))
+        assertTrue(bookVm.contains("AppConfig.migrateImportLastGroups()"))
+        assertTrue(rssVm.contains("AppConfig.migrateImportLastGroups()"))
+    }
+
+    @Test
+    fun `group input clears via end icon instead of resetting filter on open`() {
+        val widget = projectFile("src/main/java/io/legado/app/ui/widget/text/AutoCompleteTextView.kt")
+        assertTrue(!widget.contains("filter?.filter(null)"))
+        val layout = projectFile("src/main/res/layout/dialog_custom_group.xml")
+        assertTrue(layout.contains("app:endIconMode=\"clear_text\""))
+    }
+
+    @Test
     fun `restore shows webdav above local without long press`() {
         val fragment = projectFile("src/main/java/io/legado/app/ui/config/BackupConfigFragment.kt")
         val restore = fragment.substringAfter("fun restore() {")
@@ -54,9 +74,14 @@ class ImportGroupMemoryAndRestoreDialogTest {
     }
 
     @Test
-    fun `restored preferences refresh webdav authorization cache`() {
+    fun `restored webdav authorization refreshes only when config changed`() {
         val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt")
         assertTrue(restore.contains("AppWebDav.upConfig()"))
+        assertTrue(restore.contains("webDavConfigChanged"))
+        assertTrue(restore.contains("oldWebDavAccount"))
+        assertTrue(restore.contains("oldWebDavPassword"))
+        assertTrue(restore.contains("oldWebDavUrl"))
+        assertTrue(restore.contains("oldWebDavDir"))
         val webDav = projectFile("src/main/java/io/legado/app/help/AppWebDav.kt")
         assertTrue(webDav.contains("suspend fun upConfig()"))
     }
