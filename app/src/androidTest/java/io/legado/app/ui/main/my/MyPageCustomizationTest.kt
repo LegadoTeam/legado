@@ -278,11 +278,16 @@ class MyPageCustomizationTest {
                     fragment.findPreference<SwitchPreference>(PreferKey.webService)!!.isChecked)
                 moreActivity!!.finish()
             }
+            // Preference visibility survives onStop. Wait for the actual return from More
+            // before ActivityScenario snapshots the main activity's lifecycle for recreate().
+            awaitMain {
+                moreActivity!!.isDestroyed && it.isResumed && it.requireActivity().hasWindowFocus() &&
+                    it.findPreference<Preference>("check_update")!!.isVisible
+            }
             moreActivity = null
         } finally { instrumentation.removeMonitor(monitor) }
-        awaitMain { it.findPreference<Preference>("check_update")!!.isVisible }
         scenario!!.recreate()
-        awaitMain { !it.findPreference<Preference>("autoTaskManage")!!.isVisible }
+        awaitMain { it.isResumed && !it.findPreference<Preference>("autoTaskManage")!!.isVisible }
     }
 
     @android.annotation.SuppressLint("RestrictedApi")
