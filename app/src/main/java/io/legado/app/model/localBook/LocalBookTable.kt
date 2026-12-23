@@ -73,14 +73,17 @@ internal object LocalBookTable {
     }
 
     private fun encodeRows(rows: Elements): List<String>? {
-        val count = rows.firstOrNull()?.childrenSize() ?: return null
+        // A single cell can fill the entire row, but cannot establish the table's width.
+        val count = rows.firstOrNull { it.childrenSize() > 1 }?.childrenSize() ?: return null
         if (count !in 2..MAX_COLUMNS) return null
         return rows.map { row ->
             val cells = row.children()
-            if (cells.size != count) return null
+            if (cells.size != 1 && cells.size != count) return null
+            val expectedSpan = if (cells.size == 1) count.toString() else "1"
             val values = cells.map { cell ->
                 if (cell.normalName() != "td" && cell.normalName() != "th") return null
-                if (cell.hasAttr("colspan") && cell.attr("colspan") != "1") return null
+                val span = if (cell.hasAttr("colspan")) cell.attr("colspan").trim() else "1"
+                if (span != expectedSpan) return null
                 if (cell.hasAttr("rowspan") && cell.attr("rowspan") != "1") return null
                 val value = cell.text()
                 val blocks = cell.select("p, div")
@@ -95,12 +98,12 @@ internal object LocalBookTable {
         }
     }
 
-    fun parse(text: String, indent: Int = 0): Row? {
+    fun parse(text: String, indent: Int = 0, allowFullSpan: Boolean = false): Row? {
         val separator = text.getOrNull(indent) ?: return null
         if (separator != CELL && separator != HEADER) return null
-        if (text.length - indent !in 3..MAX_LENGTH || text.last() != separator) return null
+        if (text.length - indent !in 2..MAX_LENGTH || text.last() != separator) return null
         val cells = text.substring(indent + 1, text.lastIndex).split(separator, limit = MAX_COLUMNS + 1)
-        if (cells.size !in 2..MAX_COLUMNS) return null
+        if (cells.size > MAX_COLUMNS || (cells.size == 1 && !allowFullSpan)) return null
         return Row(cells, separator == HEADER)
     }
 }

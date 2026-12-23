@@ -30,6 +30,45 @@ class LocalBookTableTest {
     }
 
     @Test
+    fun fullWidthCellsKeepOneCopyOfTheirTextAndRequireSourceVerification() {
+        val body = Jsoup.parse(
+            """<table><tr><th colspan="3">规格</th></tr>
+               <tr><td>A</td><td>B</td><td>C</td></tr>
+               <tr><td colspan="3">分组</td></tr>
+               <tr><td colspan="3"></td></tr></table>
+               <p>│分组│</p><p>┃正文┃</p>"""
+        ).body()
+        val source = LocalBookTable.preserve(body.select("table"))
+        assertEquals(listOf("┃规格┃", "│A│B│C│", "│分组│", "││"), source)
+        val lines = HtmlFormatter.formatKeepImg(body.outerHtml()).trimEnd().lines().map { it.trim() }
+        assertEquals(source + listOf("│分组│", "┃正文┃"), lines)
+        assertEquals(setOf("┃规格┃", "│A│B│C│", "││"), LocalBookTable.verifiedRows(lines, "") { source })
+        assertNull(LocalBookTable.parse("┃规格┃"))
+        assertEquals(LocalBookTable.Row(listOf("规格"), true),
+            LocalBookTable.parse("　┃规格┃", indent = 1, allowFullSpan = true))
+        assertEquals(LocalBookTable.Row(listOf(""), false), LocalBookTable.parse("││", allowFullSpan = true))
+    }
+
+    @Test
+    fun unsupportedSpansLeaveTheWholeTableUntouched() {
+        val row = "<tr><td>A</td><td>B</td><td>C</td></tr>"
+        val title = """<tr><th colspan="3">标题</th></tr>"""
+        for (rows in listOf(
+            title, row + "<tr><td>missing</td></tr>",
+            row + """<tr><td colspan="2">short</td></tr>""",
+            row + """<tr><td colspan="4">wide</td></tr>""",
+            row + """<tr><td colspan="2">partial</td><td>C</td></tr>""",
+            row + """<tr><td colspan="3" rowspan="2">vertical</td></tr>""",
+            title + row + "<tr><td>A</td><td>B</td></tr>"
+        )) {
+            val body = Jsoup.parse("<table>$rows</table>").body()
+            val original = body.outerHtml()
+            assertEquals(emptyList<String>(), LocalBookTable.preserve(body.select("table")))
+            assertEquals(original, body.outerHtml())
+        }
+    }
+
+    @Test
     fun complexTablesStayOnTheExistingImageAndTextPath() {
         for (cell in listOf(
             """<td rowspan="2">A</td>""", """<td colspan="2">A</td>""",
@@ -64,10 +103,12 @@ class LocalBookTableTest {
 
     @Test
     fun mobiSourceMatchesTheEscapedTextUsedByBothKindleFormats() {
-        val body = Jsoup.parse("<table><tr><td>A &amp; B</td><td>C</td></tr></table>").body()
+        val body = Jsoup.parse(
+            """<table><tr><th colspan="2">X &amp; Y</th></tr><tr><td>A &amp; B</td><td>C</td></tr></table>"""
+        ).body()
         val source = LocalBookTable.preserve(body.select("table"), keepEntities = true)
-        assertEquals(listOf("│A &amp; B│C│"), source)
-        assertEquals(source.single(), HtmlFormatter.formatKeepImg(body.outerHtml()).trim())
+        assertEquals(listOf("┃X &amp; Y┃", "│A &amp; B│C│"), source)
+        assertEquals(source, HtmlFormatter.formatKeepImg(body.outerHtml()).trimEnd().lines().map { it.trim() })
     }
 
     @Test

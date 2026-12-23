@@ -275,6 +275,46 @@ class EpubHierarchyNavigationTest {
         }
     }
 
+    @Test
+    fun fullWidthTableRowsSurviveReopeningThePlainTextCache() {
+        fixture("issue1460-full-row.epub").use { fixture ->
+            val chapter = fixture.chapters.first()
+            val cached = BookHelp.getContent(fixture.book, chapter).orEmpty()
+            assertTrue(cached.contains("┃规格说明┃") && cached.contains("│第二组│"))
+            assertTrue(BookHelp.hasContent(fixture.book, chapter))
+            EpubFile.clear(fixture.book.bookUrl)
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(fixture.book)).use { reader ->
+                await { ReadBook.book?.bookUrl == fixture.book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                val layout = checkNotNull(ReadBook.curTextChapter)
+                val lines = layout.pages.flatMap { it.lines }
+                val left = lines.single { it.text.contains("型号") }.tableCell!!
+                val right = lines.single { it.text.contains("颜色") }.tableCell!!
+                assertEquals(left.right, right.left, 0.01f)
+                for (label in listOf("规格说明", "第二组")) {
+                    val line = lines.single { it.text.contains(label) }
+                    val cell = checkNotNull(line.tableCell)
+                    assertEquals(label == "规格说明", cell.header)
+                    assertEquals(left.left, cell.left, 0.01f)
+                    assertEquals(right.right, cell.right, 0.01f)
+                    assertTrue(line.isTouch(line.startX + 1f, line.lineBase, 0f))
+                    assertEquals(line.text, line.textPage.text.substring(line.pagePosition, line.pagePosition + line.text.length))
+                }
+                assertFalse(lines.single { it.text.contains("手写") }.isTableRow)
+                val speech = layout.getNeedReadAloud(0, false, 0)
+                assertEquals(layout.pages.sumOf { it.text.length }, speech.length)
+                val paragraphs = ParagraphSpeechQueue.build(layout.paragraphItems, 2000)
+                for (text in listOf(speech, paragraphs.joinToString("\n") { it.text })) {
+                    assertEquals(1, Regex(" 规格说明 ").findAll(text).count())
+                    assertEquals(1, Regex(" 第二组 ").findAll(text).count())
+                    assertTrue(text.contains("│手写│"))
+                    assertEquals(2, text.count { it == '│' || it == '┃' })
+                }
+                screenshot("epub-local-table-full-row")
+            }
+        }
+    }
+
     private fun fixture(asset: String): Fixture {
         val file = File.createTempFile("epub-hierarchy-", ".epub", context.cacheDir)
         instrumentation.context.assets.open(asset).use { input ->
