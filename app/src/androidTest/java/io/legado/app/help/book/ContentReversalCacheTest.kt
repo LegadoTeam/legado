@@ -105,6 +105,90 @@ class ContentReversalCacheTest {
         assertEquals(0, refresh(listOf(volume.copy(url = "volume"), original[1], original[2])).lastCheckCount)
     }
 
+    @Test fun repeatedShelfRefreshPersistsTheFastBookBeforeTheSlowBookReturns() = withChapter { slow, _ ->
+        withChapter { fast, _ -> runBlocking {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val preferences = context.defaultSharedPreferences
+            val saved = preferences.all
+            val releaseSlow = CountDownLatch(1)
+            val slowCalls = AtomicInteger()
+            val fastCalls = AtomicInteger()
+            val server = object : NanoHTTPD("127.0.0.1", 0) {
+                override fun serve(session: IHTTPSession): Response {
+                    val number = when (session.uri) {
+                        "/slow" -> slowCalls.incrementAndGet().also {
+                            check(releaseSlow.await(30, TimeUnit.SECONDS))
+                        }
+                        "/fast" -> fastCalls.incrementAndGet()
+                        else -> return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                    }
+                    val chapter = "${session.uri}/$number"
+                    return newFixedLengthResponse(Response.Status.OK, "text/html",
+                        "<a href='$chapter'>Chapter $number</a>").apply { addHeader("Cache-Control", "no-store") }
+                }
+            }
+            val store = ViewModelStore()
+            server.start()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val source = BookSource(bookSourceUrl = "$base/${UUID.randomUUID()}",
+                bookSourceName = "Repeated shelf refresh", eventListener = true)
+            source.getTocRule().apply { chapterList = "a"; chapterName = "text"; chapterUrl = "href" }
+            source.getContentRule().callBackJs = """
+                if (event === 'startShelfRefresh' || event === 'endShelfRefresh') {
+                    source.putVariable(source.getVariable() + event + '|');
+                }
+            """.trimIndent()
+            try {
+                preferences.edit().putBoolean(PreferKey.cronet, false)
+                    .putInt(PreferKey.threadCount, 2).putInt(PreferKey.preDownloadNum, 0).commit()
+                appDb.bookSourceDao.insert(source)
+                val books = listOf(slow, fast)
+                books.forEach { book ->
+                    book.origin = source.bookSourceUrl
+                    book.tocUrl = if (book === slow) "$base/slow" else "$base/fast"
+                    book.canUpdate = true
+                    appDb.bookDao.insert(book)
+                }
+                val shelf = withContext(Main) {
+                    MainViewModel(context.applicationContext as Application).also { store.put("shelf", it) }
+                }
+                suspend fun awaitUpdate(book: Book, version: Int, events: String) {
+                    val done = withTimeoutOrNull(10_000) {
+                        while (slowCalls.get() == 0 || shelf.isUpdate(book.bookUrl) ||
+                            appDb.bookChapterDao.getChapter(book.bookUrl, 0)?.title != "Chapter $version" ||
+                            source.getVariable() != events) delay(20)
+                        true
+                    }
+                    assertTrue("Chapter $version, slow=$slowCalls, fast=$fastCalls, callbacks=${source.getVariable()}",
+                        done == true)
+                }
+                shelf.upToc(books, onlyUpdateRead = false)
+                awaitUpdate(fast, 1, "startShelfRefresh|")
+                shelf.upToc(books, onlyUpdateRead = false)
+                awaitUpdate(fast, 2, "startShelfRefresh|")
+                assertTrue(shelf.isUpdate(slow.bookUrl))
+                releaseSlow.countDown()
+                awaitUpdate(slow, 1, "startShelfRefresh|endShelfRefresh|")
+                assertEquals(1, slowCalls.get())
+                assertEquals(2, fastCalls.get())
+            } finally {
+                releaseSlow.countDown()
+                withContext(Main) { store.clear() }
+                server.stop()
+                appDb.bookSourceDao.delete(source)
+                source.putVariable(null)
+                preferences.edit().apply {
+                    val cronet = saved[PreferKey.cronet] as Boolean?
+                    if (cronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, cronet)
+                    for (key in listOf(PreferKey.threadCount, PreferKey.preDownloadNum)) {
+                        val value = saved[key] as Int?
+                        if (value == null) remove(key) else putInt(key, value)
+                    }
+                }.commit()
+            }
+        } }
+    }
+
     @Test fun acceptedResourceGenerationsSurviveBookChangesAndRespectShelfScope() = withChapter { first, _ ->
         withChapter { second, _ -> runBlocking {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
