@@ -123,7 +123,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             text = title
             gravity = Gravity.CENTER
             textSize = 14f
-            background = createTabBackground(accentColor, context)
+            background = createTabBackground(accentColor, this@RssSortActivity)
             setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
             tag = position
             setTextColor(createTabTextColors())
@@ -147,7 +147,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 intArrayOf(android.R.attr.state_selected),
                 intArrayOf(),
             ),
-            intArrayOf(accentColor, context.getCompatColor(R.color.primaryText)),
+            intArrayOf(accentColor, this@RssSortActivity.getCompatColor(R.color.primaryText)),
         )
     }
 
