@@ -22,6 +22,8 @@ import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.BookHelp
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.EpubFile
+import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.MobiFile
 import io.legado.app.service.ParagraphSpeechQueue
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.toc.ChapterListAdapter
@@ -35,6 +37,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -321,16 +324,108 @@ class EpubHierarchyNavigationTest {
         }
     }
 
+    @Test
+    fun mobiWithoutPageBreakKeepsItsTableAfterReopeningCachedText() {
+        mobiFixture("""
+            <table>
+              <tr><th>列1</th><th>列2</th></tr>
+              <tr><td>1&#x2009;000</td><td>kg</td></tr>
+            </table>
+            <p>下文</p>
+        """.trimIndent()).use { fixture ->
+            val book = fixture.book
+            val chapter = fixture.chapters.single()
+            assertEquals("0:filepos:0000000000", chapter.url)
+            val text = checkNotNull(BookHelp.getContent(book, chapter))
+            assertTrue(text.contains("┃列1┃列2┃") && text.contains("│1000│kg│"))
+            assertTrue(text.contains("下文"))
+            // MOBI normally reads the source directly. Exercise a saved chapter as well.
+            BookHelp.saveText(book, chapter, text)
+            MobiFile.clear(book.bookUrl)
+            assertTrue(BookHelp.hasContent(book, chapter))
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(book)).use { reader ->
+                await { ReadBook.book?.bookUrl == book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                val lines = checkNotNull(ReadBook.curTextChapter).pages.flatMap { it.lines }
+                    .filter { it.tableCell != null }
+                assertEquals(2, lines.count { it.tableCell!!.header })
+                val number = lines.single { it.text.contains("│1000") }
+                val unit = lines.single { it.text.contains("│kg│") }
+                assertSame(number.textPage, unit.textPage)
+                assertEquals(number.lineTop, unit.lineTop, 0.01f)
+                assertEquals(number.tableCell!!.right, unit.tableCell!!.left, 0.01f)
+                screenshot("mobi-local-table-grid")
+            }
+        }
+    }
+
+    @Test
+    fun mobiWithPageBreakStillIncludesTextOnBothSidesOnce() {
+        for (tail in listOf("", "<mbp:pagebreak/>")) {
+            mobiFixture("<p>甲段</p><mbp:pagebreak/><p>乙段</p>", tail).use { fixture ->
+                val text = checkNotNull(BookHelp.getContent(fixture.book, fixture.chapters.single()))
+                assertEquals("甲段乙段", text.filter { it in "甲乙段" })
+            }
+        }
+    }
+
+    private fun mobiFixture(body: String, tail: String = ""): Fixture {
+        val html = "<html><head><title>Grid</title></head><body>$body</body></html>$tail".toByteArray()
+        val title = "Grid".toByteArray()
+        // Palm database with a header record and one uncompressed UTF-8 text record.
+        val record0 = 78 + 2 * 8 + 2
+        val titleOffset = 16 + 232
+        val record1 = record0 + titleOffset + title.size
+        val bytes = ByteBuffer.allocate(record1 + html.size).apply {
+            put(title)
+            position(60)
+            put("BOOKMOBI".toByteArray())
+            putShort(76, 2)
+            putInt(78, record0)
+            putInt(86, record1)
+            putInt(90, 1)
+            putShort(record0, 1)
+            putInt(record0 + 4, html.size)
+            putShort(record0 + 8, 1)
+            putShort(record0 + 10, 4096)
+            position(record0 + 16)
+            put("MOBI".toByteArray())
+            putInt(232) // Header size
+            putInt(2) // Book
+            putInt(65001) // UTF-8
+            putInt(1) // Unique ID
+            putInt(6) // KF6
+            putInt(record0 + 84, titleOffset)
+            putInt(record0 + 88, title.size)
+            putInt(record0 + 108, -1) // No images.
+            putInt(record0 + 244, -1) // No NCX.
+            position(record0 + titleOffset)
+            put(title)
+            put(html)
+        }
+        val file = File.createTempFile("grid-", ".mobi", context.cacheDir)
+        file.writeBytes(bytes.array())
+        return fixture(file)
+    }
+
     private fun fixture(asset: String): Fixture {
         val file = File.createTempFile("epub-hierarchy-", ".epub", context.cacheDir)
         instrumentation.context.assets.open(asset).use { input ->
             file.outputStream().use { output -> input.copyTo(output) }
         }
+        return fixture(file)
+    }
+
+    private fun fixture(file: File): Fixture {
         val book = Book(bookUrl = file.absolutePath, originName = file.name,
-            name = "EPUB ${UUID.randomUUID()}", type = BookType.local or BookType.text, charset = "UTF-8")
+            name = "${file.extension.uppercase()} ${UUID.randomUUID()}", type = BookType.local or BookType.text, charset = "UTF-8")
         book.setPageAnim(PageAnim.noAnim)
         book.setTocExpanded(true)
-        val chapters = EpubFile.getChapterList(book)
+        val chapters = if (file.extension == "mobi") {
+            LocalBook.getChapterList(book)
+        } else {
+            EpubFile.getChapterList(book)
+        }
         book.totalChapterNum = chapters.size
         book.latestChapterTime = System.currentTimeMillis()
         book.durChapterTitle = chapters.first().title
@@ -342,7 +437,7 @@ class EpubHierarchyNavigationTest {
     private class Fixture(val file: File, val book: Book, val chapters: List<BookChapter>) : AutoCloseable {
         override fun close() {
             BookHelp.clearCache(book)
-            EpubFile.clear(book.bookUrl)
+            if (file.extension == "mobi") MobiFile.clear(book.bookUrl) else EpubFile.clear(book.bookUrl)
             appDb.bookDao.delete(book)
             book.coverUrl?.let { File(it).delete() }
             file.delete()
