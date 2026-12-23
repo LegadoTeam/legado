@@ -3,7 +3,8 @@
 
 import type { webReadConfig } from '@/web'
 import ajax from './axios'
-import { checkSession } from './session'
+import { assertServiceSocket, socketProtocols } from './pageAccess'
+import { checkSession, pageAccess } from './session'
 import type {
   BaseBook,
   Book,
@@ -162,19 +163,32 @@ const getLegacyReviewPageUrl = (session: LegacyReviewSession) => {
 }
 
 // webSocket
-const search = (
+const openSocket = async (path: string, onFinish: () => void) => {
+  const url = new URL(path, legado_webSocket_entry_point)
+  assertServiceSocket(url, location)
+  const token = await pageAccess.getToken()
+  const socket = new WebSocket(url, socketProtocols(token))
+  let opened = false
+  socket.addEventListener('open', () => { opened = true })
+  socket.onerror = event => {
+    wsOnError?.call(socket, event)
+  }
+  socket.onclose = event => {
+    if (event.code === 1008 || event.code === 1006) {
+      pageAccess.invalidate(!opened || event.code === 1008 ? token : undefined)
+      void checkSession()
+    }
+    onFinish()
+  }
+  return socket
+}
+
+const search = async (
   searchKey: string,
   onReceive: (data: SeachBook[]) => void,
   onFinish: () => void,
 ) => {
-  const socket = new WebSocket(
-    new URL('searchBook', legado_webSocket_entry_point),
-    'legado',
-  )
-  socket.onerror = event => {
-    wsOnError?.call(socket, event)
-  }
-
+  const socket = await openSocket('searchBook', onFinish)
   socket.onopen = () => {
     socket.send(
       JSON.stringify({
@@ -189,11 +203,6 @@ const search = (
     } catch {
       onFinish()
     }
-  }
-
-  socket.onclose = event => {
-    if (event.code === 1008 || event.code === 1006) void checkSession()
-    onFinish()
   }
 }
 
@@ -275,15 +284,10 @@ const debug = async (
   /** @type {(data: string) => void} */ onReceive: (data: string) => void,
   /** @type {() => void} */ onFinish: () => void,
 ) => {
-  const url = new URL(
-    `${isBookSource ? 'bookSource' : 'rssSource'}Debug`,
-    legado_webSocket_entry_point,
+  const socket = await openSocket(
+    isBookSource ? 'bookSourceDebug' : 'rssSourceDebug',
+    onFinish,
   )
-
-  const socket = new WebSocket(url, 'legado')
-  socket.onerror = event => {
-    wsOnError?.call(socket, event)
-  }
   socket.onopen = () => {
     socket.send(
       JSON.stringify({
@@ -295,11 +299,6 @@ const debug = async (
   socket.onmessage = event => {
     onReceive(event.data)
     wsOnMessage?.call(socket, event)
-  }
-
-  socket.onclose = event => {
-    if (event.code === 1008 || event.code === 1006) void checkSession()
-    onFinish()
   }
 }
 

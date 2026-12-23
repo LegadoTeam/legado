@@ -312,7 +312,7 @@ class JsSourceWebApiContractTest {
         assertTrue(session.contains("status === 401"))
         assertFalse(webApi.contains("apiToken_localStorage_key"))
         assertFalse(webApi.contains("sourceApiTokenWebSocketProtocols"))
-        assertTrue(webApi.contains("new WebSocket(url, 'legado')"))
+        assertTrue(webApi.contains("new WebSocket(url, socketProtocols(token))"))
         assertTrue(webShelf.contains("action=\"/logout\""))
         assertFalse(sourceEditor.contains("requestSourceApiToken"))
         assertTrue(chapterContent.contains("DOMPurify.sanitize"))
@@ -321,7 +321,9 @@ class JsSourceWebApiContractTest {
         assertTrue(server.contains("X-Content-Type-Options"))
         assertTrue(server.contains("Content-Security-Policy"))
         assertTrue(server.contains("/getJsSourceApiTokenRequired"))
-        assertTrue(server.contains("\"/getJsSourceApiTokenRequired\" -> ReturnData().setData(true)"))
+        assertTrue(server.contains("\"/getJsSourceApiTokenRequired\" -> ReturnData().setData(access.tokenRequired)"))
+        assertTrue(server.contains("X-Legado-Web-Login"))
+        assertTrue(session.contains("X-Legado-Web-Login"))
     }
 
     @Test
