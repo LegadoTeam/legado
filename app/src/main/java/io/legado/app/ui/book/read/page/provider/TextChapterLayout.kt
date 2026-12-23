@@ -460,7 +460,7 @@ class TextChapterLayout(
             currentCoroutineContext().ensureActive()
             var text = content.replace(srcReplaceChar, srcReplacementChar)
             val row = if (content in tableRows && !AppPattern.imgPattern.matcher(text).find()) {
-                LocalBookTable.parse(text, paragraphIndent.length)
+                LocalBookTable.parse(text, paragraphIndent.length, allowFullSpan = true)
             } else null
             paragraphItems.beginBlock("body:$contentIndex", tableRow = row != null)
             if (adaptSpecialStyle) {
