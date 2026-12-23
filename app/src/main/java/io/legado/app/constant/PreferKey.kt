@@ -213,6 +213,7 @@ object PreferKey {
     const val welcomeShowIcon = "welcomeShowIcon"
     const val welcomeShowIconDark = "welcomeShowIconDark"
     const val pageTouchSlop = "pageTouchSlop"
+    const val simulationCancelOnReverse = "simulationCancelOnReverse"
     const val pageTouchClick = "pageTouchClick"
     const val pullToToggleBookmark = "pullToToggleBookmark"
     const val pullBookmarkDistance = "pullBookmarkDistance"

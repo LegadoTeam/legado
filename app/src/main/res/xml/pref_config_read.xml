@@ -210,6 +210,14 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="simulationCancelOnReverse"
+        android:summary="@string/simulation_cancel_on_reverse_summary"
+        android:title="@string/simulation_cancel_on_reverse"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
     <io.legado.app.lib.prefs.Preference
         android:key="pageTouchClick"
         android:summary="@string/page_touch_click_summary"
