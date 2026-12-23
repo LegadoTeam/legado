@@ -113,6 +113,7 @@ import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
+import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.paragraph.ParagraphItem
 import io.legado.app.ui.book.read.paragraph.ParagraphReadView
@@ -465,13 +466,14 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     private fun renderParagraphContent() {
         if (!paragraphModeActive) return
-        val chapter = ReadBook.curTextChapter
+        val chapter = ReadBook.curTextChapter?.takeIf {
+            it.chapter.bookUrl == ReadBook.book?.bookUrl && it.chapter.index == ReadBook.durChapterIndex
+        }
         val view = binding.paragraphReadView
-        if (pendingParagraphChapter != null && !viewModel.isInitFinish &&
-            ReadBook.book?.bookUrl != pendingParagraphChapter?.bookUrl
-        ) {
-            view.showMessage(getString(R.string.loading))
-            view.setChapterNavigationPending(true)
+        val target = pendingParagraphChapter?.bookUrl ?: intent.getStringExtra("bookUrl")
+        if (!viewModel.isInitFinish && !target.isNullOrEmpty() && ReadBook.book?.bookUrl != target) {
+            view.showMessage(ReadBook.msg ?: getString(R.string.loading))
+            view.setChapterNavigationPending(pendingParagraphChapter != null)
             return
         }
         val request = pendingParagraphChapter?.takeIf {
@@ -488,9 +490,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (request != null && chapter.hasBodyContent && chapter.paragraphItems.isNotEmpty()) {
             if (!paragraphChapterPositioning || !view.isShowing(chapter)) {
                 val item = if (request.forward) chapter.paragraphItems.first() else chapter.paragraphItems.last()
-                ReadBook.setParagraphPosition(item.chapterPosition)
-                ReadBook.book?.config?.paragraphAnchor =
-                    Book.ParagraphAnchor(chapter.chapter.url, item.id, item.chapterPosition)
+                val anchor = Book.ParagraphAnchor(chapter.chapter.url, item.id, item.chapterPosition)
+                if (!ReadBook.setParagraphPosition(chapter, anchor)) return
                 paragraphRenderedPosition = item.chapterPosition
                 paragraphChapterPositioning = true
                 view.setChapterNavigationPending(true)
@@ -503,7 +504,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                             ReadBook.curTextChapter === chapter && view.isShowing(chapter) && !isDestroyed
                         ) {
                             cancelParagraphChapterNavigation()
-                            saveParagraphTop(item)
+                            saveParagraphTop(chapter, item)
                         }
                     })
                 ReadBook.saveRead(true)
@@ -538,21 +539,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         )
     }
 
-    private fun saveParagraphTop(item: ParagraphItem) {
-        if (!paragraphModeActive || paragraphReaderSession == 0L ||
+    private fun saveParagraphTop(chapter: TextChapter, item: ParagraphItem) {
+        if (ReadBook.callBack !== this || !paragraphModeActive || paragraphReaderSession == 0L ||
             BaseReadAloudService.isRun && ReadAloud.followReadAloudPosition) return
-        val chapter = ReadBook.curTextChapter ?: return
         if (!binding.paragraphReadView.isShowing(chapter)) return
         val book = ReadBook.book ?: return
         val anchor = Book.ParagraphAnchor(chapter.chapter.url, item.id, item.chapterPosition)
         val changed = ReadBook.durChapterPos != item.chapterPosition || book.config.paragraphAnchor != anchor
-        ReadBook.setParagraphPosition(item.chapterPosition)
-        if (scrolledBook === book && changed) {
-            ReadBook.markProgressChanged(lastScrollTime)
-            scrolledBook = null
-        }
+        val movedAt = lastScrollTime.takeIf { scrolledBook === book && changed }
+        if (!ReadBook.setParagraphPosition(chapter, anchor, movedAt)) return
+        if (movedAt != null) scrolledBook = null
         paragraphRenderedPosition = item.chapterPosition
-        book.config.paragraphAnchor = anchor
         if (changed) {
             ReadBook.saveRead(true)
             upSeekBarProgress()
@@ -686,7 +683,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
             onPlayPause = { playParagraph() }
             onBoundaryChapter = { forward -> changeParagraphChapterAtBoundary(forward) }
-            onTopItemChanged = { saveParagraphTop(it) }
+            onTopItemChanged = ::saveParagraphTop
             onUserScroll = {
                 scrolledBook = ReadBook.book
                 lastScrollTime = System.currentTimeMillis()
@@ -759,6 +756,10 @@ class ReadBookActivity : BaseReadBookActivity(),
         paragraphAloudOnPause = false
         paragraphBookOnPause = null
         setIntent(intent)
+        if (paragraphModeActive && intent.getStringExtra("bookUrl") != ReadBook.book?.bookUrl) {
+            binding.paragraphReadView.showMessage(getString(R.string.loading))
+            scrolledBook = null
+        }
         editingHighlight = null
         resetBookmarkObserver()
         resetReviewSummaryState()
