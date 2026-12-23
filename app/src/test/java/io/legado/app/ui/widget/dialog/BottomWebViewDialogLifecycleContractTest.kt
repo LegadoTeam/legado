@@ -152,6 +152,9 @@ class BottomWebViewDialogLifecycleContractTest {
         assertTrue(create.contains("behavior?.startBackProgress(backEvent)"))
         assertTrue(create.contains("behavior?.updateBackProgress(backEvent)"))
         assertTrue(create.contains("behavior?.cancelBackProgress()"))
+        val commit = create.substringAfter("override fun handleOnBackPressed()")
+        assertTrue(commit.contains("shouldDismissSheetOnBack()"))
+        assertTrue(commit.contains("sheetBehavior?.cancelBackProgress()"))
         assertTrue(create.contains("sheetBehavior.handleBackInvoked()"))
         assertTrue(create.contains("navigateBack()"))
         assertTrue(create.contains("backCallback?.remove()"))
@@ -159,6 +162,7 @@ class BottomWebViewDialogLifecycleContractTest {
         assertFalse(source.contains("setOnKeyListener"))
 
         val navigation = section("private fun backNavigationSteps", "private fun initWebView")
+        assertTrue(navigation.contains("behavior?.isHideable == true"))
         assertTrue(navigation.contains("binding.customWebView.size > 0"))
         assertTrue(navigation.contains("customWebViewCallback?.onCustomViewHidden()"))
         assertTrue(navigation.contains("currentWebView.goBackOrForward(-steps)"))

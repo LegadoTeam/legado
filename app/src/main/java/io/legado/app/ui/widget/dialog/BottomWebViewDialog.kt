@@ -383,12 +383,15 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                         if (previewingSheetDismiss) {
                             previewingSheetDismiss = false
                             val sheetBehavior = behavior
-                            if (sheetBehavior != null) {
+                            // A page can enter fullscreen, navigate or change the sheet config
+                            // while the gesture is in progress. Commit only the current target.
+                            if (sheetBehavior != null && shouldDismissSheetOnBack()) {
                                 sheetBehavior.handleBackInvoked()
                                 return
                             }
+                            sheetBehavior?.cancelBackProgress()
                         }
-                        navigateBack()
+                        if (pooledWebView != null) navigateBack()
                     }
                 }
                 onBackPressedDispatcher.addCallback(callback)
@@ -961,8 +964,10 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         return steps.takeIf { it < size }
     }
 
+    // Material only collapses a non-hideable sheet. Back must still close its browser.
     private fun shouldDismissSheetOnBack(): Boolean =
-        pooledWebView != null && binding.customWebView.size == 0 && backNavigationSteps() == null
+        pooledWebView != null && behavior?.isHideable == true &&
+            binding.customWebView.size == 0 && backNavigationSteps() == null
 
     private fun navigateBack() {
         if (binding.customWebView.size > 0) { //网页全屏
