@@ -624,7 +624,8 @@ abstract class BaseReadAloudService : BaseService(),
         playStop()
         val textChapter = ReadBook.curTextChapter ?: return
         if (stopIfLoadFailed(textChapter) || !textChapter.isCompleted) return
-        restoreReadAloudFollow()
+        // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
+        if (play) restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
             val readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
             val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
