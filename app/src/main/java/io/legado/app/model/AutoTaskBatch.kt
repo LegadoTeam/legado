@@ -30,7 +30,8 @@ internal class AutoTaskBatch(
     private val taskTimeoutMs: Long = 90_000,
     private val batchBudgetMs: Long = 120_000,
     private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val diagnostics: AutoTaskDiagnostics.Batch? = null
 ) {
     /** True when another job is needed to drain the unstarted tail. */
     suspend fun run(
@@ -84,12 +85,14 @@ internal class AutoTaskBatch(
                 }
             } catch (_: CancellationException) {
                 // A nested script cancellation must not abort unrelated tasks.
+                diagnostics?.interrupted()
                 currentCoroutineContext().ensureActive()
                 continue
             }
             currentCoroutineContext().ensureActive()
             if (!enabled()) return false
             record(task, result)
+            diagnostics?.recorded(result?.success)
             pending.remove(key)
         }
         currentCoroutineContext().ensureActive()
