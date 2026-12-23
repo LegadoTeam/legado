@@ -390,21 +390,30 @@ class BackupOptionsTest {
             onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
             assertEquals(1, ReadBook.durChapterIndex)
 
-            // The reader shortcut uses the separate two-way sync dialog.
-            val prompted = CountDownLatch(1)
-            progressResponse = { cloud(first, 2) }
-            reader.onActivity { activity ->
-                ReadBook.syncProgress(newProgressAction = {
-                    activity.sureNewProgress(it)
-                    prompted.countDown()
-                })
+            // A book can change either before the shortcut displays its dialog or before OK.
+            fun pendingPrompt(): () -> Unit {
+                val received = CountDownLatch(1)
+                lateinit var show: () -> Unit
+                reader.onActivity { activity ->
+                    ReadBook.syncProgress(newProgressAction = { target, progress ->
+                        show = { activity.sureNewProgress(target, progress) }
+                        received.countDown()
+                    })
+                }
+                assertTrue(received.await(10, TimeUnit.SECONDS))
+                return show
             }
-            assertTrue(prompted.await(10, TimeUnit.SECONDS))
+            progressResponse = { cloud(first, 2) }
+            val delayedPrompt = pendingPrompt()
+            val prompt = pendingPrompt()
+            reader.onActivity { prompt() }
             onView(withText(R.string.cloud_progress_exceeds_current)).inRoot(isDialog()).check(matches(isDisplayed()))
             reader.onActivity { instrumentation.callActivityOnNewIntent(it, readerIntent(second)) }
             awaitChapter(second, 1)
             onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
             assertEquals(1, ReadBook.durChapterIndex)
+            reader.onActivity { delayedPrompt() }
+            onView(withText(R.string.cloud_progress_exceeds_current)).check(doesNotExist())
 
             // A confirmed earlier chapter and a newer automatic position must still work.
             progressResponse = { cloud(second, 0) }
@@ -414,7 +423,7 @@ class BackupOptionsTest {
             progressResponse = { cloud(second, 2) }
             finish(requestProgress())
             awaitChapter(second, 2)
-            assertEquals(5, requests.count { it.startsWith("GET ") && it.contains("/bookProgress/") })
+            assertEquals(6, requests.count { it.startsWith("GET ") && it.contains("/bookProgress/") })
         } finally {
             reply.countDown()
             reader.close()
