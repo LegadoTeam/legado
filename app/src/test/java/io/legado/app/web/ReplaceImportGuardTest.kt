@@ -24,7 +24,7 @@ class ReplaceImportGuardTest {
     @Test
     fun `cheap token check runs before reading the body`() {
         val source = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val tokenCheck = source.indexOf("ApiRoutes.requiresToken(uri)")
+        val tokenCheck = source.indexOf("access.check(session)")
         val parseIndex = source.indexOf("session.parseBody(files)")
 
         assertTrue(tokenCheck >= 0)

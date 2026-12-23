@@ -3,12 +3,7 @@
 
 import type { webReadConfig } from '@/web'
 import ajax from './axios'
-import {
-  bindSourceApiTokenEndpoint,
-  getSourceApiToken,
-  requestSourceApiToken,
-  sourceApiTokenWebSocketProtocols,
-} from './sourceToken'
+import { checkSession } from './session'
 import type {
   BaseBook,
   Book,
@@ -49,7 +44,6 @@ export const setApiEntryPoint = (
   webSocket_entry_point: string,
 ) => {
   const nextHttpEntryPoint = new URL(http_entry_point).toString()
-  bindSourceApiTokenEndpoint(nextHttpEntryPoint)
   legado_http_entry_point = nextHttpEntryPoint
   legado_webSocket_entry_point = new URL(webSocket_entry_point).toString()
   ajax.defaults.baseURL = legado_http_entry_point
@@ -170,23 +164,14 @@ const getLegacyReviewPageUrl = (session: LegacyReviewSession) => {
 // webSocket
 const search = (
   searchKey: string,
-  token: string | undefined,
   onReceive: (data: SeachBook[]) => void,
   onFinish: () => void,
-  onAuthFailure?: () => void,
 ) => {
-  let handshakeFailureReported = false
-  const reportHandshakeFailure = () => {
-    if (handshakeFailureReported) return
-    handshakeFailureReported = true
-    onAuthFailure?.()
-  }
   const socket = new WebSocket(
     new URL('searchBook', legado_webSocket_entry_point),
-    sourceApiTokenWebSocketProtocols(token),
+    'legado',
   )
   socket.onerror = event => {
-    reportHandshakeFailure()
     wsOnError?.call(socket, event)
   }
 
@@ -207,7 +192,7 @@ const search = (
   }
 
   socket.onclose = event => {
-    if (event.code === 1008) reportHandshakeFailure()
+    if (event.code === 1008 || event.code === 1006) void checkSession()
     onFinish()
   }
 }
@@ -290,13 +275,12 @@ const debug = async (
   /** @type {(data: string) => void} */ onReceive: (data: string) => void,
   /** @type {() => void} */ onFinish: () => void,
 ) => {
-  const token = getSourceApiToken() || (await requestSourceApiToken())
   const url = new URL(
     `${isBookSource ? 'bookSource' : 'rssSource'}Debug`,
     legado_webSocket_entry_point,
   )
 
-  const socket = new WebSocket(url, sourceApiTokenWebSocketProtocols(token))
+  const socket = new WebSocket(url, 'legado')
   socket.onerror = event => {
     wsOnError?.call(socket, event)
   }
@@ -313,7 +297,8 @@ const debug = async (
     wsOnMessage?.call(socket, event)
   }
 
-  socket.onclose = () => {
+  socket.onclose = event => {
+    if (event.code === 1008 || event.code === 1006) void checkSession()
     onFinish()
   }
 }

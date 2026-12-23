@@ -1,10 +1,13 @@
 package io.legado.app.ui.main.my
 
+import android.app.Activity
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceGroup
 import androidx.preference.Preference
@@ -47,6 +50,8 @@ import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
+private const val RESULT_EXIT_MAIN = Activity.RESULT_FIRST_USER
+
 class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInterface {
 
     constructor(position: Int) : this() {
@@ -88,6 +93,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
 
         private val isMore: Boolean
             get() = activity?.intent?.getStringExtra("configTag") == ConfigTag.MY_MORE
+        private val openMore = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (it.resultCode == RESULT_EXIT_MAIN) activity?.finish()
+        }
         private lateinit var customization: MultiSelectListPreference
 
         fun showCustomization() = onDisplayPreferenceDialog(customization)
@@ -104,7 +112,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                     preference.isVisible = when (preference.key) {
                         PreferKey.myMoreItems -> false
                         "myMore" -> !isMore && customization.entryValues.any { it.toString() in moreItems }
-                        "exit" -> !isMore
                         else -> (preference.key in moreItems) == isMore
                     }
                 }
@@ -121,7 +128,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 repeat(group.preferenceCount) { index ->
                     val preference = group.getPreference(index)
                     if (preference is PreferenceGroup) collect(preference)
-                    else if (preference.key !in setOf("exit", "myMore")) available.add(preference)
+                    else if (preference.key != "myMore") available.add(preference)
                 }
             }
             collect(preferenceScreen)
@@ -243,7 +250,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
 
         override fun onPreferenceTreeClick(preference: Preference): Boolean {
             when (preference.key) {
-                "myMore" -> startActivity<ConfigActivity> { putExtra("configTag", ConfigTag.MY_MORE) }
+                "myMore" -> openMore.launch(
+                    Intent(requireContext(), ConfigActivity::class.java).putExtra("configTag", ConfigTag.MY_MORE)
+                )
                 "check_update" -> checkAppUpdate()
                 "check_beta_update" -> checkAppUpdate(beta = true)
                 "bookSourceManage" -> startActivity<BookSourceActivity>()
@@ -267,7 +276,10 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 "fileManage" -> startActivity<FileManageActivity>()
                 "readRecord" -> startActivity<ReadRecordActivity>()
                 "about" -> startActivity<AboutActivity>()
-                "exit" -> activity?.finish()
+                "exit" -> requireActivity().run {
+                    if (isMore) setResult(RESULT_EXIT_MAIN)
+                    finish()
+                }
             }
             return super.onPreferenceTreeClick(preference)
         }
