@@ -39,7 +39,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
@@ -150,6 +149,8 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         }
         if (upTocJob == null && tocUpdateRequests.hasQueued()) {
             startUpTocJob()
+        } else if (upTocJob != null) {
+            postUpBooksLiveData()
         }
     }
 
@@ -163,11 +164,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             context = upTocPool,
             start = CoroutineStart.LAZY,
         ) {
-            flow {
-                while (true) {
-                    emit(tocUpdateRequests.poll() ?: break)
-                }
-            }.onEachParallel(threadCount) { request ->
+            tocUpdateRequests.updates().onEachParallel(threadCount) { request ->
                 postEvent(EventBus.UP_BOOKSHELF, request.bookUrl)
                 updateToc(request)
             }.onEach { request ->
@@ -197,7 +194,9 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             startUpTocJob()
             return
         }
-        if (tocUpdateRequests.isIdle() && !CacheBookService.isRun) {
+        if (tocUpdateRequests.isIdle()) {
+            finishShelfRefreshCallbacks()
+            if (CacheBookService.isRun) return
             //所有目录更新完再开始缓存章节
             // A finished/finishing worker may still have a Job reference. Restart through
             // cacheBook(), which cancels it and lets the shared download queue resume.
@@ -315,7 +314,6 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
      * 缓存书籍
      */
     private fun cacheBook() {
-        finishShelfRefreshCallbacks()
         if (AppConfig.preDownloadNum == 0) return
         cacheBookJob?.cancel()
         cacheBookJob = viewModelScope.launch(upTocPool) {
