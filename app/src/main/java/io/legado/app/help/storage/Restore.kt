@@ -71,6 +71,7 @@ import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -147,17 +148,11 @@ object Restore {
 
     private const val TAG = "Restore"
 
-    suspend fun restore(context: Context, uri: Uri): Unit = backupRestoreMutex.withLock {
-        LogUtils.d(TAG, "开始恢复备份 uri:$uri")
+    suspend fun restore(context: Context, uri: Uri) {
         kotlin.runCatching {
-            extractBackup(context, uri)
+            restoreOrThrow(context, uri)
         }.onFailure {
-            AppLog.put("复制解压文件出错\n${it.localizedMessage}", it)
-            return
-        }
-        kotlin.runCatching {
-            restoreUnpacked(Backup.backupPath)
-        }.onFailure {
+            if (it is CancellationException) throw it
             appCtx.toastOnUi("恢复备份出错\n${it.localizedMessage}")
             AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
         }
@@ -175,32 +170,36 @@ object Restore {
             Backup.backupPath
         }
         try {
-            extractBackup(context, uri, restorePath)
-            if (lanTransfer) {
-                LanBackupTransfer.requireRestoreMediaSpace(
-                    context,
-                    File(restorePath),
-                    includeBackgrounds = !BackupConfig.ignoreReadConfig,
-                )
-            }
+            extractBackup(context, uri, restorePath, lanTransfer)
             restoreUnpacked(restorePath, lanTransfer)
         } finally {
-            if (lanTransfer) FileUtils.delete(restorePath)
+            FileUtils.delete(restorePath)
         }
     }
 
     private fun extractBackup(
         context: Context,
         uri: Uri,
-        targetPath: String = Backup.backupPath,
+        targetPath: String,
+        lanTransfer: Boolean,
     ) {
         FileUtils.delete(targetPath)
-        if (uri.isContentScheme()) {
-            DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!.use {
-                ZipUtils.unZipToPath(it, targetPath)
-            }
+        val directory = File(targetPath)
+        check(directory.mkdirs() || directory.isDirectory)
+        val available = directory.usableSpace - MIN_FREE_SPACE_BYTES
+        require(available > 0) { "恢复空间不足" }
+        val ignoreBooks = BackupConfig.ignoreLocalBook
+        val input = if (uri.isContentScheme()) {
+            DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!
         } else {
-            ZipUtils.unZipToPath(File(uri.path!!), targetPath)
+            File(uri.path!!).inputStream()
+        }
+        input.use {
+            ZipUtils.unZipBackup(
+                it, directory,
+                if (lanTransfer) minOf(available, LAN_BACKUP_MAX_UNCOMPRESSED_BYTES) else available,
+                if (lanTransfer) LAN_BACKUP_MAX_ENTRIES else Int.MAX_VALUE
+            ) { entry -> !ignoreBooks || !entry.startsWith("$localBookBackupDirectory/") }
         }
     }
 
@@ -211,6 +210,13 @@ object Restore {
     }
 
     private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean = false) {
+        val root = File(path)
+        val bookBytes = localBookRestoreBytes(root)
+        if (lanTransfer || bookBytes != 0L) {
+            LanBackupTransfer.requireRestoreMediaSpace(
+                appCtx, root, includeBackgrounds = !BackupConfig.ignoreReadConfig, extraBytes = bookBytes
+            )
+        }
         if (lanTransfer) {
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
@@ -283,6 +289,7 @@ object Restore {
                 }
             val newBooks = arrayListOf<Book>()
             val ignoreLocalBook = BackupConfig.ignoreLocalBook
+            if (!ignoreLocalBook) restoreLocalBooks(it, backupRoot)
             it.forEach { book ->
                 if (ignoreLocalBook && book.isLocal) {
                     return@forEach

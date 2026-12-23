@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.widget.Checkable
+import cn.hutool.crypto.digest.DigestUtil
 import androidx.core.net.toUri
 import androidx.preference.Preference
 import androidx.test.core.app.ActivityScenario
@@ -25,15 +26,25 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
+import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.ProgressResult
+import io.legado.app.help.book.cacheLocalUri
+import io.legado.app.help.book.getArchiveUri
+import io.legado.app.help.book.getLocalUri
+import io.legado.app.help.book.isLocalModified
+import io.legado.app.help.book.removeLocalUriCache
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
+import io.legado.app.model.localBook.RestoredLocalBooks
 import io.legado.app.ui.config.BackupConfigFragment
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
@@ -58,6 +69,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class BackupOptionsTest {
@@ -627,11 +640,314 @@ class BackupOptionsTest {
         }
     }
 
+    @Test fun onlyManagedShelfFilesAreIncludedAfterLocalOptIn() = runBlocking(Dispatchers.IO) {
+        val root = checkNotNull(LocalBookStorage.externalDir).apply { mkdirs() }
+        val privateRoot = LocalBookStorage.legacyDir.apply { mkdirs() }
+        val id = UUID.randomUUID()
+        val managed = root.resolve("local-$id.txt").apply { writeText("managed") }
+        val legacy = privateRoot.resolve("private-$id.txt").apply { writeText("legacy") }
+        val migrated = privateRoot.resolve("moved-$id.txt").apply { writeText("moved") }
+        val hidden = root.resolve("hidden-$id.txt").apply { writeText("not on shelf") }
+        val missing = privateRoot.resolve("old-shelf-$id.txt")
+        val other = directory.resolve(managed.name).apply { writeText("custom folder") }
+        val sources = listOf(managed, legacy, migrated, hidden, missing, other)
+        val entries = sources.mapIndexed { index, file ->
+            Book(bookUrl = file.path, originName = file.name, name = "local-$index-$id",
+                type = BookType.text or BookType.local or (if (file == hidden) BookType.notShelf else 0))
+        }
+        val archive = directory.resolve("backup.zip")
+        val key = BackupConfig.localBookContentKey
+        try {
+            appDb.bookDao.insert(*entries.toTypedArray())
+            entries.last().cacheLocalUri(managed.toUri())
+            assertEquals(1 to 0, LocalBookStorage.moveLegacyBooks(arrayOf(migrated)))
+            BackupConfig.ignoreConfig.remove(key)
+            assertFalse(BackupConfig.contentIsEnabled(key))
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            ZipFile(archive).use { zip -> assertFalse(zip.entries().asSequence().any { it.name.startsWith("localBooks/") }) }
+            BackupConfig.ignoreConfig[key] = false
+            BackupConfig.ignoreConfig[BackupConfig.bookshelfContentKey] = true
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            ZipFile(archive).use { zip -> assertFalse(zip.entries().asSequence().any { it.name.startsWith("localBooks/") }) }
+            BackupConfig.ignoreConfig[BackupConfig.bookshelfContentKey] = false
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            fun assertPayloads(file: File) = ZipFile(file).use { zip ->
+                val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+                assertFalse(config.contains(key))
+                entries.forEachIndexed { index, item ->
+                    val sha = DigestUtil.sha256Hex(item.bookUrl.toByteArray())
+                    val payload = zip.getEntry("localBooks/$sha.bin")
+                    if (index >= 3) assertNull(payload) else {
+                        val expected = listOf("managed", "legacy", "moved")[index]
+                        assertEquals(expected, zip.getInputStream(checkNotNull(payload)).bufferedReader().use { it.readText() })
+                    }
+                }
+            }
+            assertPayloads(archive)
+            val transfer = Backup.backupForLanTransferLocked(context)
+            try {
+                assertPayloads(transfer)
+                assertTrue(LanBackupTransfer.validateBackupArchive(transfer) > 0)
+            } finally { transfer.parentFile!!.deleteRecursively() }
+            val before = archive.readBytes()
+            for (file in listOf(managed, legacy)) {
+                val contents = file.readBytes()
+                assertTrue(file.delete())
+                assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
+                assertArrayEquals(before, archive.readBytes())
+                file.writeBytes(contents)
+            }
+            managed.writeText("")
+            assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
+            assertArrayEquals(before, archive.readBytes())
+            managed.writeText("managed")
+            root.resolve(migrated.name).writeText("edited after migration")
+            assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
+            assertArrayEquals(before, archive.readBytes())
+            assertTrue(requests.isEmpty())
+            assertFalse(File(Backup.backupPath, "localBooks").exists())
+        } finally {
+            entries.forEach { it.removeLocalUriCache() }
+            appDb.bookDao.delete(*entries.toTypedArray())
+            sources.forEach { it.delete() }
+            root.resolve(migrated.name).delete()
+        }
+    }
+
+    @Test fun restoreAcrossDevicesReusesVerifiedFileAndProtectsConflicts() = runBlocking(Dispatchers.IO) {
+        val root = checkNotNull(LocalBookStorage.externalDir).apply { mkdirs() }
+        val id = UUID.randomUUID().toString()
+        val conflict = root.resolve("story-$id.txt").apply { writeText("unrelated") }
+        val saved = Book(bookUrl = "/data/user/31/old.app/files/books/${conflict.name}",
+            originName = conflict.name, name = "restored-$id", type = BookType.local or BookType.text,
+            durChapterIndex = 3)
+        val sha = DigestUtil.sha256Hex(saved.bookUrl.toByteArray())
+        val input = directory.resolve("incoming.zip")
+        ZipOutputStream(input.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("bookshelf.json"))
+            zip.write(GSON.toJson(listOf(saved)).toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("localBooks/$sha.bin"))
+            zip.write("book body".toByteArray())
+            zip.closeEntry()
+        }
+        var installed: File? = null
+        try {
+            BackupConfig.ignoreConfig["localBook"] = true
+            Restore.restoreOrThrow(context, input.toUri())
+            assertFalse(appDb.bookDao.has(saved.bookUrl))
+            assertFalse(RestoredLocalBooks.hasMapping(saved))
+            BackupConfig.ignoreConfig["localBook"] = false
+            saved.cacheLocalUri(conflict.toUri())
+            Restore.restoreOrThrow(context, input.toUri())
+            val actual = checkNotNull(appDb.bookDao.getBook(saved.bookUrl))
+            assertEquals(saved.originName, actual.originName)
+            assertEquals(3, actual.durChapterIndex)
+            val copy = File(checkNotNull(actual.getLocalUri().path))
+            installed = copy
+            assertNotEquals(conflict, copy)
+            assertEquals(root, copy.parentFile)
+            assertEquals("book body", copy.readText())
+            assertEquals("unrelated", conflict.readText())
+            actual.cacheLocalUri(conflict.toUri())
+            assertEquals(copy.path, actual.getLocalUri().path)
+            actual.removeLocalUriCache()
+            assertEquals(copy.path, actual.getLocalUri().path)
+            assertEquals(saved.bookUrl, LocalBook.importFile(copy.toUri()).bookUrl)
+            Restore.restoreOrThrow(context, input.toUri(), lanTransfer = true)
+            assertEquals(copy.path, actual.getLocalUri().path)
+            assertFalse(File(Backup.backupPath, "localBooks").exists())
+            BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = false
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            ZipFile(directory.resolve("backup.zip")).use { zip ->
+                val entry = checkNotNull(zip.getEntry("localBooks/$sha.bin"))
+                assertEquals("book body", zip.getInputStream(entry).bufferedReader().use { it.readText() })
+            }
+            copy.writeText("replacement")
+            val archive = directory.resolve("backup.zip")
+            val before = archive.readBytes()
+            assertTrue(runCatching { Backup.backupLocked(context, directory.path, uploadWebDav = false) }.isFailure)
+            assertArrayEquals(before, archive.readBytes())
+            LocalBook.deleteBook(actual, true)
+            assertEquals("replacement", copy.readText())
+            assertEquals("unrelated", conflict.readText())
+            assertTrue(requests.isEmpty())
+            Restore.restoreOrThrow(context, input.toUri())
+            val recovered = checkNotNull(RestoredLocalBooks.verifiedFile(saved))
+            try {
+                assertNotEquals(copy, recovered)
+                assertEquals("book body", recovered.readText())
+                LocalBook.deleteBook(actual, true)
+                assertFalse(recovered.exists())
+                assertEquals("replacement", copy.readText())
+                assertEquals("unrelated", conflict.readText())
+            } finally { recovered.delete() }
+        } finally {
+            saved.removeLocalUriCache()
+            appDb.bookDao.delete(saved)
+            installed?.delete()
+            conflict.delete()
+        }
+    }
+
+    @Test fun shelfOnlyRestoreCannotClaimAnotherBooksRetainedCopy() = runBlocking(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val saved = Book(bookUrl = "/old/$id.txt", originName = "$id.txt", name = "book-$id",
+            type = BookType.local or BookType.text)
+        val other = saved.copy(name = "other-$id")
+        val separate = saved.copy(bookUrl = "/another/$id.txt", name = "separate-$id")
+        val shelf = directory.resolve("bookshelf.json")
+        val payloads = directory.resolve("localBooks")
+        fun payload(item: Book) = payloads.resolve("${RestoredLocalBooks.id(item)}.bin")
+        BackupConfig.ignoreConfig["localBook"] = false
+        shelf.writeText(GSON.toJson(listOf(saved)))
+        payloads.mkdirs()
+        payload(saved).writeText("original")
+        Restore.restoreLocked(directory.path)
+        val file = checkNotNull(RestoredLocalBooks.verifiedFile(saved))
+        try {
+            assertTrue(payload(saved).delete())
+            assertTrue(payloads.delete())
+            shelf.writeText(GSON.toJson(listOf(other)))
+            assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+            assertEquals(saved.name, appDb.bookDao.getBook(saved.bookUrl)?.name)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(saved))
+
+            val renamed = saved.copy(name = "renamed-$id")
+            appDb.bookDao.update(renamed)
+            shelf.writeText(GSON.toJson(listOf(renamed)))
+            Restore.restoreLocked(directory.path)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(renamed))
+
+            appDb.bookDao.delete(renamed)
+            LocalBook.deleteBook(renamed, false)
+            payloads.mkdirs()
+            payload(separate).writeText("other file")
+            shelf.writeText(GSON.toJson(listOf(separate, other)))
+            assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+            assertFalse(appDb.bookDao.has(other.bookUrl))
+            assertFalse(RestoredLocalBooks.hasMapping(separate))
+            assertEquals("original", file.readText())
+
+            payload(saved).writeText("original")
+            shelf.writeText(GSON.toJson(listOf(saved)))
+            Restore.restoreLocked(directory.path)
+            assertEquals(file, RestoredLocalBooks.verifiedFile(saved))
+        } finally {
+            saved.removeLocalUriCache()
+            appDb.bookDao.delete(saved, separate)
+            file.delete()
+        }
+        Unit
+    }
+
+    @Test fun restoredTextUsesSavedTocAndReimportOwnsItsFile() = runBlocking(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val original = directory.resolve("manual-$id.txt").apply { writeText("new direct import") }
+        val saved = Book(bookUrl = original.path, originName = original.name, name = "test-$id",
+            type = BookType.local or BookType.text, charset = "ISO-8859-1",
+            tocUrl = "^PART [0-9]+$", latestChapterTime = 1_700_000_000_000L)
+        val payload = directory.resolve("localBooks/${RestoredLocalBooks.id(saved)}.bin")
+        payload.parentFile!!.mkdirs()
+        payload.writeText("PART 1\nCafé\nPART 2\nNext\n", Charsets.ISO_8859_1)
+        directory.resolve("bookshelf.json").writeText(GSON.toJson(listOf(saved)))
+        BackupConfig.ignoreConfig["localBook"] = false
+        val copies = mutableListOf<File>()
+        val conflicts = saved.copy(bookUrl = "original:$id")
+        var retained: Book? = null
+        try {
+            appDb.bookDao.insert(conflicts)
+            assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+            assertTrue(appDb.bookDao.has(conflicts.bookUrl))
+            assertFalse(RestoredLocalBooks.hasMapping(saved))
+            appDb.bookDao.delete(conflicts)
+            appDb.bookDao.insert(saved)
+            appDb.bookChapterDao.insert(BookChapter(bookUrl = saved.bookUrl, url = "stale", title = "stale"))
+            for (other in listOf(
+                saved.copy(name = "other-$id"),
+                saved.copy(author = "other-$id"),
+                saved.copy(type = BookType.text, origin = "https://example.invalid")
+            )) {
+                appDb.bookDao.update(other)
+                assertTrue(runCatching { Restore.restoreLocked(directory.path) }.isFailure)
+                val preserved = checkNotNull(appDb.bookDao.getBook(saved.bookUrl))
+                assertEquals(other.name, preserved.name)
+                assertEquals(other.author, preserved.author)
+                assertEquals(other.origin, preserved.origin)
+                assertEquals(1, appDb.bookChapterDao.getChapterCount(saved.bookUrl))
+                assertFalse(RestoredLocalBooks.hasMapping(saved))
+            }
+            appDb.bookDao.update(saved)
+            Restore.restoreLocked(directory.path)
+            assertEquals(0, appDb.bookChapterDao.getChapterCount(saved.bookUrl))
+            val restored = checkNotNull(appDb.bookDao.getBook(saved.bookUrl))
+            val copy = checkNotNull(RestoredLocalBooks.verifiedFile(restored)).also(copies::add)
+            assertFalse(restored.isLocalModified())
+            val chapters = LocalBook.getChapterList(restored)
+            assertEquals(saved.tocUrl, restored.tocUrl)
+            assertEquals(saved.charset, restored.charset)
+            assertEquals(listOf("PART 1", "PART 2"), chapters.map { it.title })
+            assertTrue(LocalBook.getContent(restored, chapters.first()).orEmpty().contains("Café"))
+            AppConfig.defaultBookTreeUri = directory.toUri().toString()
+            directory.resolve("other.zip").writeText("unrelated")
+            val archived = restored.copy(type = restored.type or BookType.archive,
+                origin = "${BookType.localTag}::other.zip")
+            assertNull(archived.getArchiveUri())
+            appDb.bookDao.delete(restored)
+            LocalBook.deleteBook(restored, false)
+            val direct = LocalBook.importFile(copy.toUri())
+            retained = direct
+            assertEquals(copy.path, direct.bookUrl)
+            Restore.restoreLocked(directory.path)
+            val second = checkNotNull(RestoredLocalBooks.verifiedFile(saved)).also(copies::add)
+            assertNotEquals(copy, second)
+            assertEquals(copy.path, direct.getLocalUri().path)
+            appDb.bookDao.delete(saved)
+            LocalBook.deleteBook(saved, true)
+            assertTrue(copy.exists())
+            assertFalse(second.exists())
+            Restore.restoreLocked(directory.path)
+            val third = checkNotNull(RestoredLocalBooks.verifiedFile(saved)).also(copies::add)
+            assertTrue(RestoredLocalBooks.hasMapping(saved))
+            val reimport = LocalBook.importFile(original.toUri())
+            assertTrue(third.isFile)
+            assertEquals(original.path, reimport.getLocalUri().path)
+            assertFalse(RestoredLocalBooks.hasMapping(reimport))
+            reimport.removeLocalUriCache()
+            assertEquals("new direct import", LocalBook.getBookInputStream(reimport).bufferedReader().use { it.readText() })
+        } finally {
+            appDb.bookChapterDao.delByBook(saved.bookUrl)
+            appDb.bookDao.delete(saved, conflicts)
+            retained?.let { appDb.bookDao.delete(it) }
+            saved.removeLocalUriCache()
+            copies.forEach { it.delete() }
+        }
+    }
+
+    @Test fun invalidBookPayloadCleansExtractionAndDoesNotChangeTheShelf() = runBlocking(Dispatchers.IO) {
+        val saved = Book(bookUrl = "/old/${UUID.randomUUID()}.txt", originName = "unavailable.txt",
+            name = UUID.randomUUID().toString(), type = BookType.local or BookType.text)
+        val input = directory.resolve("broken.zip")
+        ZipOutputStream(input.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("bookshelf.json"))
+            zip.write(GSON.toJson(listOf(saved)).toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("localBooks/${RestoredLocalBooks.id(saved)}.bin"))
+            zip.closeEntry()
+        }
+        BackupConfig.ignoreConfig["localBook"] = false
+        assertTrue(runCatching { Restore.restoreOrThrow(context, input.toUri()) }.isFailure)
+        assertFalse(File(Backup.backupPath, "localBooks").exists())
+        assertFalse(RestoredLocalBooks.hasMapping(saved))
+        assertFalse(appDb.bookDao.has(saved.bookUrl))
+    }
+
     @Test fun backupContentDialogRestoresCheckedAndUncheckedItemsFromSettings() {
         BackupConfig.ignoreConfig["localBook"] = false
         BackupConfig.ignoreConfig[BackupConfig.readRecordCoverContentKey] = false
         launchSettings()
         clickPreference(PreferKey.backupContent)
+        onView(withText(R.string.backup_content_local_books)).inRoot(isDialog()).perform(click())
         onView(withText(R.string.backup_content_bookshelf)).inRoot(isDialog()).perform(click())
         onView(withText(R.string.backup_content_annotations)).inRoot(isDialog()).perform(click())
         pressBack()
@@ -647,17 +963,20 @@ class BackupOptionsTest {
                 val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
                 assertFalse(config.contains(BackupConfig.cookieContentKey))
                 assertFalse(config.contains(BackupConfig.runtimeSourceCacheContentKey))
+                assertFalse(config.contains(BackupConfig.localBookContentKey))
             }
             BackupConfig.ignoreConfig[BackupConfig.bookshelfContentKey] = false
             BackupConfig.ignoreConfig[BackupConfig.annotationContentKey] = true
             BackupConfig.ignoreConfig.remove(BackupConfig.readRecordCoverContentKey)
             BackupConfig.ignoreConfig[BackupConfig.cookieContentKey] = false
+            BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = true
             BackupConfig.ignoreConfig["localBook"] = true
             BackupConfig.saveIgnoreConfig()
             Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
         }
         assertTrue(BackupConfig.ignoreLocalBook)
         assertTrue(BackupConfig.contentIsEnabled(BackupConfig.cookieContentKey))
+        assertFalse(BackupConfig.contentIsEnabled(BackupConfig.localBookContentKey))
         assertTrue(BackupConfig.contentIsEnabled(BackupConfig.readRecordCoverContentKey))
         assertEquals(BackupConfig.ignoreConfig, GSON.fromJsonObject<Map<String, Boolean>>(ignoreFile.readText()).getOrThrow())
         launchSettings()
@@ -686,6 +1005,7 @@ class BackupOptionsTest {
             putBoolean("backupContent.backupSourceVariables", true)
             putBoolean("backupContent.backupReadingFonts", true)
             putBoolean("backupContent.localBook", true)
+            putBoolean("backupContent.backupLocalBooks", true)
             putBoolean("backupContent.unknown", true)
         }
         Restore.restoreLocked(directory.path)

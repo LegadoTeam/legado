@@ -38,7 +38,7 @@ internal const val LAN_BACKUP_MAX_ENTRIES = 10_000
 
 private const val CONNECT_TIMEOUT_MS = 15_000
 private const val READ_TIMEOUT_MS = 60_000
-private const val MIN_FREE_SPACE_BYTES = 32L * 1024L * 1024L
+internal const val MIN_FREE_SPACE_BYTES = 32L * 1024L * 1024L
 private const val CLOCK_SKEW_MS = 5 * 60_000L
 private const val AES_TRANSFORMATION = "AES/GCM/NoPadding"
 private val HEX_PATTERN = Regex("^[0-9a-f]+$")
@@ -115,6 +115,7 @@ internal object LanBackupTransfer {
             require(backupFile.length() in 1L..(LAN_BACKUP_MAX_ENCRYPTED_BYTES - 16)) {
                 "备份文件超过局域网传输上限"
             }
+            validateBackupArchive(backupFile)
             require(
                 directory.usableSpace >= backupFile.length() + 16 + MIN_FREE_SPACE_BYTES
             ) { "存储空间不足" }
@@ -304,6 +305,7 @@ internal object LanBackupTransfer {
         context: Context,
         backupRoot: File,
         includeBackgrounds: Boolean,
+        extraBytes: Long = 0,
     ) {
         val directoryNames = if (includeBackgrounds) {
             backupMediaDirectoryNames
@@ -316,7 +318,7 @@ internal object LanBackupTransfer {
         )
         require(
             context.externalFiles.usableSpace >=
-                Math.addExact(requiredBytes, MIN_FREE_SPACE_BYTES)
+                Math.addExact(Math.addExact(requiredBytes, extraBytes), MIN_FREE_SPACE_BYTES)
         ) { "媒体恢复空间不足" }
     }
 

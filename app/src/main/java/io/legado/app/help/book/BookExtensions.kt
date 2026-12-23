@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.script.buildScriptBindings
 import com.script.rhino.RhinoScriptEngine
+import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookSourceType
@@ -21,6 +22,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
+import io.legado.app.model.localBook.RestoredLocalBooks
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
@@ -120,9 +122,14 @@ fun Book.getLocalUri(): Uri {
         throw NoStackTraceException("不是本地书籍")
     }
     var uri = localUriCache[bookUrl]
-    if (uri != null) {
-        return uri
+    if (RestoredLocalBooks.hasMapping(this)) {
+        RestoredLocalBooks.selectedUri(this)?.let { return it }
+        if (uri != null && RestoredLocalBooks.matchesMapping(this, uri)) return uri
+        val file = RestoredLocalBooks.verifiedFile(this)
+            ?: throw NoStackTraceException(appCtx.getString(R.string.restored_local_book_unavailable))
+        return Uri.fromFile(file).also { cacheLocalUri(it) }
     }
+    if (uri != null) return uri
     uri = if (bookUrl.isUri()) {
         bookUrl.toUri()
     } else {
@@ -181,6 +188,8 @@ fun Book.getLocalUri(): Uri {
 
 
 fun Book.getArchiveUri(): Uri? {
+    // A book payload contains the extracted file only. It cannot establish ownership of an archive.
+    if (RestoredLocalBooks.hasMapping(this)) return null
     if (isArchive && LocalBookStorage.legacyFile(this) != null) {
         val source = File(LocalBookStorage.legacyDir, archiveName)
         if (LocalBookStorage.wasMoved(source)) {
