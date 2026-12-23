@@ -21,6 +21,41 @@ import java.util.concurrent.TimeUnit
 class AnalyzeUrlNetworkOptionsTest {
 
     @Test
+    fun proxyIsAnInternalOptionAndDoesNotChangeTheCallersHeaders() {
+        val endpoint = "http://127.0.0.1:8080"
+        val headers = linkedMapOf(
+            " Proxy\t" to " $endpoint ", "PROXY" to endpoint,
+            "X-Proxy" to "unchanged", "X-Label" to "initial"
+        )
+        val original = headers.toMap()
+        val request = AnalyzeUrl(
+            """http://127.0.0.1/chapter,{"headers":{"X-Label":"override"}}""",
+            headerMapF = headers,
+        )
+        assertEquals(endpoint, proxyOption(request))
+        assertEquals(mapOf("X-Proxy" to "unchanged", "X-Label" to "override"), request.headerMap)
+        assertEquals(original, headers)
+        val blank = AnalyzeUrl("http://127.0.0.1/", headerMapF = mapOf("proxy" to "", "Proxy" to "  "))
+        assertNull(proxyOption(blank))
+        assertTrue(blank.headerMap.isEmpty())
+    }
+
+    @Test
+    fun conflictingProxyOptionsAreRejectedWithoutEchoingEitherValue() {
+        for (second in listOf("http://127.0.0.1:8081", " ")) {
+            val failure = assertThrows(IllegalArgumentException::class.java) {
+                AnalyzeUrl("http://127.0.0.1/", headerMapF = mapOf(
+                    "proxy" to "http://127.0.0.1:8080", " pRoXy " to second,
+                ))
+            }
+            assertEquals("Conflicting proxy options", failure.message)
+        }
+    }
+
+    private fun proxyOption(request: AnalyzeUrl): String? =
+        AnalyzeUrl::class.java.getDeclaredField("proxy").apply { isAccessible = true }.get(request) as String?
+
+    @Test
     fun cookieDomainFollowsResolvedRequestUrl() {
         val requestUrl = "https://images.assets.net/cover.jpg"
         val source = BookSource(bookSourceUrl = "https://source.example.com")

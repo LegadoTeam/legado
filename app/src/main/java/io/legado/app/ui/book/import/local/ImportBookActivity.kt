@@ -26,6 +26,7 @@ import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.ui.book.import.BaseImportBookActivity
 import io.legado.app.ui.book.import.showBookSaveFolderDialog
 import io.legado.app.ui.file.HandleFileContract
@@ -373,7 +374,9 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
             startReadJob = lifecycleScope.launch(IO) {
                 val filePath = fileDoc.toString()
                 val book = appDb.bookDao.getBook(filePath)
+                    ?: LocalBookStorage.movedBookAt(filePath)
                     ?: appDb.bookDao.getBookByFileName(fileDoc.name)
+                        ?.takeUnless { LocalBookStorage.legacyFile(it) != null }
                     ?: return@launch
                 LocalBook.withParserCacheInvalidated(
                     book.bookUrl,

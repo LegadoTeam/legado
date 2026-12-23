@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="local_book_save_path">本地导入保存路径</string>
-    <string name="shared_local_books_storage">书籍将复制到所选目录。也可使用应用私有目录，原文件保持不变。</string>
+    <string name="shared_local_books_storage">书籍将复制到所选目录，原文件保持不变。使用应用默认路径后，可在应用的文件管理中查看副本。</string>
+    <string name="move_legacy_books">迁移旧版私有目录中的书籍</string>
+    <string name="move_legacy_books_confirm">将旧目录中的文件（包括已从书架移除的书籍）移至以下目录。每份副本校验成功后才会删除旧文件。同名冲突或失败时保留旧文件。当前保存位置设置不变。\n\n%1$s</string>
+    <string name="move_legacy_books_result">已迁移 %1$d 个文件，%2$d 个保留在旧目录。</string>
+    <string name="move_legacy_books_unavailable">无法访问迁移目录，请稍后重试。</string>
     <string name="shared_local_books_private">应用默认路径</string>
     <string name="shared_local_books_mixed_types">待导入文件包含不同类型的数据，请按类型分别导入。</string>
     <string name="shared_local_books_copied">已复制并加入书架 %1$d 本，失败 %2$d 本。原文件已保留。</string>

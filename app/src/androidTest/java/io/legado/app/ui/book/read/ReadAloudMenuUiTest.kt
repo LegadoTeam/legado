@@ -651,12 +651,9 @@ class ReadAloudMenuUiTest {
                 val session = (field("playbackSessionId").get(service) as AtomicLong).get()
                 val stops = recorder.stops
                 val staleInit = field("ttsInitGeneration").getLong(service) - 1
-                val initCallback = TTSReadAloudService::class.java.getDeclaredMethod(
-                    "onTtsInitialized", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType
-                ).apply { isAccessible = true }
                 scenario!!.onActivity {
-                    initCallback.invoke(service, staleInit, TextToSpeech.SUCCESS)
-                    initCallback.invoke(service, staleInit, TextToSpeech.ERROR)
+                    dispatchTtsInit(service, staleInit, TextToSpeech.SUCCESS)
+                    dispatchTtsInit(service, staleInit, TextToSpeech.ERROR)
                 }
                 assertEquals("A cleared engine's late initialization cannot requeue active speech",
                     session, (field("playbackSessionId").get(service) as AtomicLong).get())
@@ -1377,6 +1374,12 @@ class ReadAloudMenuUiTest {
         }
     }
 
+    private fun dispatchTtsInit(service: TTSReadAloudService, generation: Long, status: Int) {
+        TTSReadAloudService::class.java.getDeclaredMethod(
+            "onTtsInitialized", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType
+        ).apply { isAccessible = true }.invoke(service, generation, status)
+    }
+
     private fun speechSession(service: TTSReadAloudService): List<Any> {
         fun generation(type: Class<*>, field: String) =
             (type.getDeclaredField(field).apply { isAccessible = true }.get(service) as AtomicLong).get()
@@ -1385,13 +1388,49 @@ class ReadAloudMenuUiTest {
             service.nowSpeak, service.readAloudNumber, service.paragraphStartPos, service.lifecycle.currentState)
     }
 
+    private fun preparePausedPage(service: TTSReadAloudService, pageIndex: Int) {
+        // A previous command can already have the same chapter and cursor. Wait for the new queue.
+        val previousQueue = service.contentList
+        scenario!!.onActivity { ReadBook.readAloud(play = false) }
+        await("paused at the displayed page start") {
+            val chapter = ReadBook.curTextChapter ?: return@await false
+            val page = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
+            service.pageChanged && service.contentList !== previousQueue &&
+                page === chapter.getPage(pageIndex) && service.textChapter === chapter &&
+                BaseReadAloudService.pause && ReadAloud.followReadAloudPosition &&
+                ReadAloud.readAloudChapterIndex == 0 && service.readAloudNumber == page.chapterPosition
+        }
+    }
+
+    @Test fun delayedPausedPageCommandKeepsManualScrollDetached() {
+        openScrollReader()
+        val service = startReadAloudService(paused = true)
+        val previousQueue = service.contentList
+        scenario!!.onActivity {
+            // Dispatch the service intent and scroll in one UI turn, before onStartCommand runs.
+            ReadBook.readAloud(play = false)
+            val page = it.findViewById<ReadView>(R.id.read_view).curPage
+            page.scroll(-(page.textPage.height / 2).toInt())
+            assertFalse(ReadAloud.followReadAloudPosition)
+        }
+        await("paused command reaches the service after scrolling") {
+            service.pageChanged && service.contentList !== previousQueue &&
+                service.textChapter === ReadBook.curTextChapter
+        }
+        assertFalse(ReadAloud.followReadAloudPosition)
+        assertTrue(BaseReadAloudService.pause)
+        await("floating action stays available after paused preparation") {
+            it.findViewById<View>(R.id.ll_read_from_here).isShown
+        }
+    }
+
     @Test fun floatingReadFromHereStartsAtTheVisibleLineInsideASentence() =
-        verifyFloatingReadFromHere(nextChapter = false)
+        verifyFloatingReadFromHere(nextChapter = false, engineReadyBeforeClick = false)
 
     @Test fun floatingReadFromHereUsesTheFirstVisibleLineOfTheNextChapter() =
-        verifyFloatingReadFromHere(nextChapter = true)
+        verifyFloatingReadFromHere(nextChapter = true, engineReadyBeforeClick = true)
 
-    private fun verifyFloatingReadFromHere(nextChapter: Boolean) {
+    private fun verifyFloatingReadFromHere(nextChapter: Boolean, engineReadyBeforeClick: Boolean) {
         val body = if (nextChapter) "这一章很短。" else (1..300).joinToString("") { "第${it}处继续朗读" }
         openSpeechChapters(body, AtomicInteger(), startIndex = 0, pageAnim = PageAnim.scrollPageAnim)
         prefs.edit().putString(PreferKey.readAloudStart, "sentence")
@@ -1408,23 +1447,25 @@ class ReadAloudMenuUiTest {
         val service = startReadAloudService(paused = true)
         val recorder = RecordingSpeech(context)
         fun field(name: String) = TTSReadAloudService::class.java.getDeclaredField(name).apply { isAccessible = true }
+        fun finishEngineInit() {
+            dispatchTtsInit(service, field("ttsInitGeneration").getLong(service), TextToSpeech.SUCCESS)
+            assertTrue(field("ttsInitFinish").getBoolean(service))
+        }
         val expectedChapter = if (nextChapter) 1 else 0
         var expectedPosition = 0
         var expectedText = ""
         try {
             scenario!!.onActivity {
                 field("textToSpeech").set(service, recorder)
-                field("ttsInitFinish").setBoolean(service, true)
-                ReadBook.readAloud(play = false)
+                if (engineReadyBeforeClick) {
+                    val pausedSession = speechSession(service)
+                    finishEngineInit()
+                    assertEquals("Engine readiness must not start playback after pause",
+                        pausedSession, speechSession(service))
+                    assertTrue(BaseReadAloudService.pause)
+                }
             }
-            await("paused at the displayed page start") {
-                val chapter = ReadBook.curTextChapter ?: return@await false
-                val page = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
-                page === chapter.getPage(if (nextChapter) 0 else 1) &&
-                    service.textChapter === chapter && BaseReadAloudService.pause &&
-                    ReadAloud.followReadAloudPosition && ReadAloud.readAloudChapterIndex == 0 &&
-                    service.readAloudNumber == page.chapterPosition
-            }
+            preparePausedPage(service, if (nextChapter) 0 else 1)
             scenario!!.onActivity {
                 val view = it.findViewById<ReadView>(R.id.read_view)
                 val page = view.curPage.textPage
@@ -1452,6 +1493,15 @@ class ReadAloudMenuUiTest {
             }
             assertTrue(recorder.calls.isEmpty())
             onView(withId(R.id.ll_read_from_here)).perform(click())
+            if (!engineReadyBeforeClick) {
+                await("explicit play prepares the visible line while the engine is starting") {
+                    ReadAloud.followReadAloudPosition && service.readAloudNumber == expectedPosition
+                }
+                scenario!!.onActivity {
+                    assertTrue(recorder.calls.isEmpty())
+                    finishEngineInit()
+                }
+            }
             await("floating action starts a new queue at the visible chapter") {
                 BaseReadAloudService.isPlay() && ReadAloud.followReadAloudPosition && recorder.calls.isNotEmpty()
             }
@@ -1471,12 +1521,7 @@ class ReadAloudMenuUiTest {
         prefs.edit().putBoolean(PreferKey.twoFingerReplacePreview, false).commit()
         openScrollReader()
         val service = startReadAloudService(paused = true)
-        scenario!!.onActivity { ReadBook.readAloud(play = false) }
-        await("paused speech prepared for scrolling") {
-            service.textChapter != null && service.textChapter === ReadBook.curTextChapter &&
-                BaseReadAloudService.pause &&
-                ReadAloud.followReadAloudPosition
-        }
+        preparePausedPage(service, pageIndex = 0)
         val session = speechSession(service)
         scenario!!.onActivity { activity ->
             val view = activity.findViewById<ReadView>(R.id.read_view)

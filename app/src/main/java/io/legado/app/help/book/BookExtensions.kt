@@ -20,6 +20,7 @@ import io.legado.app.help.RuleBigDataHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
@@ -127,6 +128,12 @@ fun Book.getLocalUri(): Uri {
     } else {
         Uri.fromFile(File(bookUrl))
     }
+    LocalBookStorage.legacyFile(this)?.let { source ->
+        if (LocalBookStorage.wasMoved(source)) {
+            val moved = LocalBookStorage.resolveMovedFile(source) ?: return uri
+            return Uri.fromFile(moved).also { cacheLocalUri(it) }
+        }
+    }
     //先检测uri是否有效,这个比较快
     uri.inputStream(appCtx).getOrNull()?.use {
         cacheLocalUri(uri)
@@ -174,6 +181,13 @@ fun Book.getLocalUri(): Uri {
 
 
 fun Book.getArchiveUri(): Uri? {
+    if (isArchive && LocalBookStorage.legacyFile(this) != null) {
+        val source = File(LocalBookStorage.legacyDir, archiveName)
+        if (LocalBookStorage.wasMoved(source)) {
+            return LocalBookStorage.resolveMovedFile(source)?.let(Uri::fromFile)
+        }
+        if (source.isFile) return Uri.fromFile(source)
+    }
     val defaultBookDir = AppConfig.defaultBookTreeUri
     return if (isArchive && !defaultBookDir.isNullOrBlank()) {
         FileDoc.fromUri(defaultBookDir.toUri(), true)
