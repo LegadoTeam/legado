@@ -5,6 +5,7 @@ package io.legado.app.ui.rss.article
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -125,7 +126,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             background = createTabBackground(accentColor, context)
             setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
             tag = position
-            setTextColor(context.getCompatColor( R.color.primaryText))
+            setTextColor(createTabTextColors())
             // 宽度自适应内容
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -134,11 +135,20 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 marginEnd = 6.dpToPx()
             }
             setOnClickListener {
-                setTextColor(context.getCompatColor(R.color.secondaryText)) //点击变色
                 binding.viewPager.currentItem = position
                 updateTabSelection(position)
             }
         }
+    }
+
+    private fun createTabTextColors(): ColorStateList {
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_selected),
+                intArrayOf(),
+            ),
+            intArrayOf(accentColor, context.getCompatColor(R.color.primaryText)),
+        )
     }
 
     private fun createTabBackground(accentColor: Int, context: Context): Drawable {

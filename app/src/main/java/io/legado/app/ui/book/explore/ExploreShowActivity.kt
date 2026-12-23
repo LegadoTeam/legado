@@ -267,14 +267,16 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private fun scrollTabIntoView(tab: TextView) {
         val rowLayout = tab.parent as? ViewGroup ?: return
         val scrollView = rowLayout.parent as? HorizontalScrollView ?: return
-        if (!tab.isLaidOut) return
-        val tabLeft = tab.left
-        val tabRight = tab.right
-        val viewLeft = scrollView.scrollX
-        val viewRight = viewLeft + scrollView.width
-        when {
-            tabLeft < viewLeft -> scrollView.smoothScrollTo(tabLeft, 0)
-            tabRight > viewRight -> scrollView.smoothScrollTo(tabRight - scrollView.width, 0)
+        // 布局尚未完成时先 post 到下一帧再计算坐标，避免选中项仍落在屏幕外。
+        scrollView.post {
+            val tabLeft = tab.left
+            val tabRight = tab.right
+            val viewLeft = scrollView.scrollX
+            val viewRight = viewLeft + scrollView.width
+            when {
+                tabLeft < viewLeft -> scrollView.smoothScrollTo(tabLeft, 0)
+                tabRight > viewRight -> scrollView.smoothScrollTo(tabRight - scrollView.width, 0)
+            }
         }
     }
 
