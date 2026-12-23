@@ -422,6 +422,33 @@ class BackupOptionsTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun failedZipGenerationAndSavingElsewhereKeepTheLastDefaultBackup() = runBlocking(Dispatchers.IO) {
+        Backup.backupLocked(context, null, uploadWebDav = false)
+        assertArchive(defaultArchive)
+        val previous = defaultArchive.readBytes()
+        val working = File(Backup.zipFilePath)
+        assertTrue(working.mkdir())
+        val sentinel = File(working, "keep.txt").apply { writeText("unrelated") }
+        try {
+            LocalConfig.lastBackup = 123
+            assertTrue(runCatching { Backup.backupLocked(context, null, uploadWebDav = false) }.isFailure)
+            assertEquals(123L, LocalConfig.lastBackup)
+            assertArrayEquals(previous, defaultArchive.readBytes())
+            assertEquals("unrelated", sentinel.readText())
+        } finally {
+            sentinel.delete()
+            working.delete()
+        }
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        assertArrayEquals(previous, defaultArchive.readBytes())
+        assertArchive(File(directory, "backup.zip"))
+        book.durChapterIndex = 8
+        appDb.bookDao.update(book)
+        Backup.backupLocked(context, null, uploadWebDav = false)
+        assertArchive(defaultArchive, expectedChapter = 8)
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun automaticLocalBackupRespectsIntervalAndFailuresDoNotAdvanceSuccessTime() = runBlocking(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         LocalConfig.lastBackup = now - TimeUnit.DAYS.toMillis(7) + 1
@@ -696,13 +723,13 @@ class BackupOptionsTest {
         onView(withText(title)).perform(click())
     }
 
-    private fun assertArchive(file: File) {
+    private fun assertArchive(file: File, expectedChapter: Int = 7) {
         assertTrue("Actual archive missing: $file", file.isFile && file.length() > 0)
         ZipFile(file).use { zip ->
             val books = zip.getInputStream(checkNotNull(zip.getEntry("bookshelf.json"))).bufferedReader().use {
                 GSON.fromJsonArray<Book>(it.readText()).getOrThrow()
             }
-            assertEquals(7, books.single { it.bookUrl == book.bookUrl }.durChapterIndex)
+            assertEquals(expectedChapter, books.single { it.bookUrl == book.bookUrl }.durChapterIndex)
             assertNotNull(zip.getEntry("config.xml"))
         }
     }
