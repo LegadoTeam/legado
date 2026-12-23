@@ -42,6 +42,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.model.AudioPlay
+import io.legado.app.model.ReadAloud
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.getMediaItem
 import io.legado.app.receiver.MediaButtonReceiver
@@ -209,6 +210,8 @@ class AudioPlayService : BaseService(),
                         requestUrl = AudioPlay.durMediaUrl
                     }
                     if (!current) return@let
+                    // 听书与正文朗读互斥：听书开始时暂停朗读并记住进度，不自动恢复
+                    if (BaseReadAloudService.isPlay()) ReadAloud.pause(this)
                     exoPlayer.stop()
                     upPlayProgressJob?.cancel()
                     pause = false
@@ -295,6 +298,7 @@ class AudioPlayService : BaseService(),
         preservePosition: Boolean = false,
         generation: Long = AudioPlay.currentPlaybackGeneration(),
     ) {
+        if (BaseReadAloudService.isPlay()) ReadAloud.pause(this)
         val requestUrl = url
         val requestPosition = position
         execute(context = Main) {
@@ -407,6 +411,7 @@ class AudioPlayService : BaseService(),
                 currentPosition = AudioPlay.book?.durChapterPos ?: position
             }
             if (!current) return
+            if (BaseReadAloudService.isPlay()) ReadAloud.pause(this)
             pause = false
             if (currentUrl.isEmpty()) {
                 AudioPlay.loadOrUpPlayUrl()

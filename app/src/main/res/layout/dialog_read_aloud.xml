@@ -30,8 +30,8 @@
             android:gravity="center_vertical"
             android:minHeight="48dp"
             android:orientation="horizontal"
-            android:paddingStart="8dp"
-            android:paddingEnd="12dp">
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
 
             <androidx.appcompat.widget.AppCompatImageView
                 android:id="@+id/iv_engine"
@@ -48,11 +48,21 @@
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:gravity="center"
                 android:importantForAccessibility="no"
                 android:singleLine="true"
                 android:textColor="@color/primaryText"
                 android:textSize="14sp"
+                app:autoSizeMaxTextSize="14sp"
+                app:autoSizeMinTextSize="10sp"
+                app:autoSizeStepGranularity="1sp"
+                app:autoSizeTextType="uniform"
                 tools:text="系统默认" />
+
+            <View
+                android:layout_width="28dp"
+                android:layout_height="1dp"
+                android:importantForAccessibility="no" />
 
         </LinearLayout>
 

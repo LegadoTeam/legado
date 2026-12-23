@@ -3,6 +3,7 @@ package io.legado.app.ui.book.audio
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
@@ -13,12 +14,14 @@ import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
+import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
 import com.dirror.lyricviewx.OnPlayClickListener
+import com.dirror.lyricviewx.R as LyricR
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.BookType
@@ -35,10 +38,12 @@ import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
+import io.legado.app.model.AudioPlay
 import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
+import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
@@ -129,6 +134,9 @@ class ImmersiveListenActivity :
             return
         }
         BaseReadAloudService.immersiveListenActive = true
+        if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
+            AudioPlay.pause(this)
+        }
         initView()
         initListener()
         upBookInfo()
@@ -212,16 +220,21 @@ class ImmersiveListenActivity :
         binding.lyricViewX.setTimeTextColor(Color.TRANSPARENT)
         val overlay = TextView(this).apply {
             id = View.generateViewId()
-            setTextColor(Color.WHITE)
-            textSize = 14f
+            setTextColor(ContextCompat.getColor(this@ImmersiveListenActivity, LyricR.color.lrc_time_text_color))
+            setTextSize(
+                TypedValue.COMPLEX_UNIT_PX,
+                resources.getDimension(LyricR.dimen.lrc_time_text_size),
+            )
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
         dragPercentView = overlay
         binding.root.addView(
             overlay,
-            ConstraintLayout.LayoutParams(64.dpToPx(), ConstraintLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = 8.dpToPx()
+            ConstraintLayout.LayoutParams(
+                resources.getDimensionPixelSize(LyricR.dimen.lrc_time_width),
+                ConstraintLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
                 horizontalBias = 1f
             }
         )
@@ -250,7 +263,6 @@ class ImmersiveListenActivity :
                         val percent = (index + 1) * 100 / currentParagraphs.size
                         overlay.text = "$percent%"
                         overlay.visible()
-                        binding.tvDurTime.text = "$percent%"
                     }
                 }
 

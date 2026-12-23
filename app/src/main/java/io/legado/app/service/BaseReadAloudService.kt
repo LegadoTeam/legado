@@ -698,6 +698,10 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
+        // 听书与正文朗读互斥：朗读开始时暂停音频听书并记住其进度，不自动恢复
+        if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
+            AudioPlay.pause(this)
+        }
         if (useWakeLock) {
             wakeLock.acquire()
             wifiLock?.acquire()
