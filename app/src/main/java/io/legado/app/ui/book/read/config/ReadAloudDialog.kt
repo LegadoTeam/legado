@@ -85,7 +85,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             cbTtsFollowSys.setTextColor(textColor)
             ivEngine.setColorFilter(textColor)
             tvEngineName.setTextColor(textColor)
-            ivEngineArrow.setColorFilter(textColor)
+            ivImmersiveListen.setColorFilter(textColor)
+            tvImmersiveListen.setTextColor(textColor)
         }
         initData()
         initEvent()
@@ -110,6 +111,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         }
         llEngine.setOnClickListener {
             SpeakEngineDialog().show(childFragmentManager, "speakEngineDialog")
+        }
+        llImmersiveListen.setOnClickListener {
+            callBack?.openImmersiveListen()
+            dismissAllowingStateLoss()
         }
         tvPre.setOnClickListener {
             if (ReadAloud.followReadAloudPosition) {
@@ -296,6 +301,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         fun openChapterList()
         fun onClickReadAloud()
         fun backToSpeakingPosition()
+        fun openImmersiveListen()
         fun finish()
     }
 }

@@ -43,6 +43,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
+import io.legado.app.model.AudioPlay
 import io.legado.app.model.CacheBook
 import io.legado.app.model.ChapterLoadResult
 import io.legado.app.model.ReadAloud
@@ -50,6 +51,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.ParagraphTtsStart
 import io.legado.app.model.ParagraphTtsStopped
 import io.legado.app.receiver.MediaButtonReceiver
+import io.legado.app.ui.book.audio.ImmersiveListenState
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
@@ -189,6 +191,22 @@ abstract class BaseReadAloudService : BaseService(),
         @JvmStatic
         val followReadAloudPosition: Boolean
             get() = speechFollowState.followReadAloudPosition
+
+        /** 沉浸听书界面是否处于前台；仅在其激活时启用沉浸听书的附加行为，避免影响普通朗读 */
+        @JvmStatic
+        @Volatile
+        var immersiveListenActive = false
+
+        /** 状态栏播放控件点击后应打开的界面，保证“从哪进从哪出” */
+        @JvmStatic
+        @Volatile
+        var readAloudUiActivity: Class<*>? = null
+
+        @JvmStatic
+        fun onReadAloudUiChanged(activity: Class<*>) {
+            readAloudUiActivity = activity
+            currentService?.refreshNotification()
+        }
 
         @JvmStatic
         fun detachReadAloudFollow() {
@@ -627,7 +645,9 @@ abstract class BaseReadAloudService : BaseService(),
         // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
         if (play) restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
-            val readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
+            // 沉浸听书要求正文连续朗读，跨页词句不因分页被截断；普通朗读仍遵守用户设置
+            val readAloudByPage = !immersiveListenActive &&
+                    getPrefBoolean(PreferKey.readAloudByPage)
             val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
                 .split("\n")
                 .filter { it.isNotEmpty() }
@@ -729,6 +749,12 @@ abstract class BaseReadAloudService : BaseService(),
 
     fun upTtsProgress(progress: Int) {
         readAloudChapterStart = progress
+        // 沉浸听书前台时阅读界面处于暂停状态，此处同步朗读游标到小说阅读进度
+        if (immersiveListenActive && followReadAloudPosition &&
+            textChapter?.chapter?.index == ReadBook.durChapterIndex
+        ) {
+            ReadBook.durChapterPos = progress
+        }
         postEvent(EventBus.TTS_PROGRESS, progress)
     }
 
@@ -1006,6 +1032,10 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    fun refreshNotification() {
+        if (isRun) upReadAloudNotification()
+    }
+
     private fun upReadAloudNotification() {
         upNotificationJob = execute {
             try {
@@ -1045,7 +1075,10 @@ abstract class BaseReadAloudService : BaseService(),
             .setContentTitle(nTitle)
             .setContentText(nSubtitle)
             .setContentIntent(
-                activityPendingIntent<ReadBookActivity>("activity")
+                activityPendingIntent(
+                    Intent(this, readAloudUiActivity ?: ReadBookActivity::class.java),
+                    "activity",
+                )
             )
             .setVibrate(null)
             .setSound(null)
@@ -1136,6 +1169,34 @@ abstract class BaseReadAloudService : BaseService(),
                     return
                 }
                 upReadAloudNotification()
+            }
+        }
+        // 沉浸听书使用自己的循环设置；普通朗读和音频听书完全不受影响
+        if (immersiveListenActive && auto) {
+            when (ImmersiveListenState.playMode) {
+                AudioPlay.PlayMode.SINGLE_LOOP -> {
+                    resumeReadAloudInternal()
+                    loadSpeechChapterOnly(speechChapterIndex())
+                    return
+                }
+
+                AudioPlay.PlayMode.LIST_LOOP,
+                AudioPlay.PlayMode.RANDOM -> {
+                    val chapterCount = ReadBook.simulatedChapterSize
+                    if (chapterCount > 0 && speechChapterIndex() >= chapterCount - 1) {
+                        val target = if (ImmersiveListenState.playMode == AudioPlay.PlayMode.RANDOM) {
+                            (0 until chapterCount).random()
+                        } else {
+                            0
+                        }
+                        ReadBook.openChapter(target, 0, navigation = true)
+                        ReadAloud.restoreReadAloudFollow()
+                        loadSpeechChapterOnly(target)
+                        return
+                    }
+                }
+
+                else -> Unit
             }
         }
         if (paragraphMode) {
