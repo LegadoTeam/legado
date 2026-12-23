@@ -21,6 +21,9 @@ internal fun paragraphIndexAtPercent(percent: Int, count: Int): Int {
     if (count <= 0) return 0
     val target = percent.coerceIn(0, 100)
     if (target <= 0) return 0
+    // 末端必须落在最后一段：取整会让多段都显示 100%(如 200 段时第 199、200 段)，
+    // 逐个比对会停在较早的那一段，从中间拉到最右端就选不到最后一段
+    if (target >= 100) return count - 1
     var best = 0
     var bestDiff = Int.MAX_VALUE
     for (index in 0 until count) {

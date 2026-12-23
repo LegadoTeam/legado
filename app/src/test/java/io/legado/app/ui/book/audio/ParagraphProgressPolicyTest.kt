@@ -64,6 +64,16 @@ class ParagraphProgressPolicyTest {
     fun percentBeyondChapterEndClampsToLastParagraph() {
         assertEquals(3, paragraphIndexAtPercent(100, 4))
         assertEquals(3, paragraphIndexAtPercent(140, 4))
+        // 200 段时第 199、200 段都显示 100%，拉到最右端必须落到最后一段
+        assertEquals(100, paragraphProgressPercent(198, 200))
+        assertEquals(100, paragraphProgressPercent(199, 200))
+        assertEquals(199, paragraphIndexAtPercent(100, 200))
+        assertEquals(199, paragraphIndexAtPercent(100, 1000))
+        // 1000 段时 100% 附近的取样仍要回显 100，而不是退回到较早的段
+        assertEquals(
+            100,
+            paragraphProgressPercent(paragraphIndexAtPercent(100, 1000), 1000)
+        )
     }
 
     @Test
