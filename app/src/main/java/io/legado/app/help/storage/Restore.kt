@@ -628,6 +628,7 @@ object Restore {
         if (!restoredAutoTasks.isNullOrEmpty()) {
             appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
         }
+        restoredPreferences?.let(BackupConfig::restoreContentSelection)
         AutoTaskScheduler.refresh(appCtx)
         appCtx.toastOnUi(R.string.restore_success)
         withContext(Main) {

@@ -57,6 +57,12 @@ object BackupConfig {
         runtimeSourceCacheContentKey,
     )
 
+    // Only the user on this device can opt in to backing up cookies and source variables.
+    private const val selectionPrefix = "${PreferKey.backupContent}."
+    internal val contentSelectionPrefKeys = contentKeys
+        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey }
+        .associateWith { "$selectionPrefix$it" }
+
     val contentTitles = arrayOf(
         appCtx.getString(R.string.backup_content_bookshelf),
         appCtx.getString(R.string.backup_content_annotations),
@@ -193,6 +199,7 @@ object BackupConfig {
 
     fun keyIsNotIgnore(key: String): Boolean {
         return when {
+            key.startsWith(selectionPrefix) -> false
             ignorePrefKeys.contains(key) -> false
             ignoreReadConfig && readPrefKeys.contains(key) -> false
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
@@ -238,6 +245,17 @@ object BackupConfig {
             return ignoreConfig[key] == false
         }
         return ignoreConfig[key] != true
+    }
+
+    internal fun restoreContentSelection(preferences: Map<String, *>) {
+        var changed = false
+        for ((key, prefKey) in contentSelectionPrefKeys) {
+            val enabled = preferences[prefKey] as? Boolean ?: continue
+            if (enabled == contentIsEnabled(key)) continue
+            ignoreConfig[key] = !enabled
+            changed = true
+        }
+        if (changed) saveIgnoreConfig()
     }
 
     fun saveIgnoreConfig() {
