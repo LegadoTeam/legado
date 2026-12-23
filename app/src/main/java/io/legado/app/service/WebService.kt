@@ -197,7 +197,7 @@ class WebService : BaseService() {
     }
 
     private fun listenAddress(): String {
-        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, false)) return LOOPBACK
+        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, true)) return LOOPBACK
         val network = connectivityManager.activeNetwork ?: return LOOPBACK
         val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return LOOPBACK
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
@@ -213,7 +213,13 @@ class WebService : BaseService() {
     private fun upWebServer() {
         if (stopping) return
         stopServers()
-        val guard = WebAccess(listenAddress(), getPort(), AppConfig.webSessionMinutes * 60)
+        val loginEnabled = ServiceAutoStart.preferences(this).getBoolean(PreferKey.webAuthEnabled, false)
+        val guard = WebAccess(
+            listenAddress(), getPort(),
+            lifetimeSeconds = if (loginEnabled) AppConfig.webSessionMinutes * 60 else 0,
+            loginEnabled = loginEnabled,
+            sourceProtection = { AppConfig.jsSourceApiTokenRequired },
+        )
         access = guard
         httpServer = HttpServer(guard)
         webSocketServer = WebSocketServer(guard)

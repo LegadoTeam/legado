@@ -37,6 +37,7 @@ import androidx.test.runner.lifecycle.Stage
 import io.legado.app.R
 import io.legado.app.constant.AppConst.appInfo
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.storage.Restore
 import io.legado.app.help.storage.writePreferenceSnapshot
@@ -338,6 +339,73 @@ class MyPageCustomizationTest {
         } finally { instrumentation.removeMonitor(monitor) }
         scenario!!.recreate()
         awaitMain { it.isResumed && !it.findPreference<Preference>("autoTaskManage")!!.isVisible }
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    @Test fun webSignInAndLanAccessHaveIndependentDefaultsAndNeverStartWeb() {
+        val authKey = PreferKey.webAuthEnabled
+        val lanKey = PreferKey.webLanAccess
+        val device = ServiceAutoStart.preferences(context)
+        val saved = device.all
+        val tokenRequired = AppConfig.jsSourceApiTokenRequired
+        scenario?.close()
+        scenario = null
+        assertFalse("Web must be stopped before changing access settings", WebService.isRun)
+        try {
+            device.edit().remove(authKey).remove(lanKey).commit()
+            // Old values in ordinary preferences must not override the device settings.
+            prefs.edit().putBoolean(authKey, true).putBoolean(lanKey, false).commit()
+            val intent = Intent(context, ConfigActivity::class.java)
+                .putExtra("configTag", ConfigTag.OTHER_CONFIG)
+            ActivityScenario.launch<ConfigActivity>(intent).use { settings ->
+                fun checkOptions(auth: Boolean, lan: Boolean) {
+                    instrumentation.waitForIdleSync()
+                    settings.onActivity {
+                        val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                            as OtherConfigFragment
+                        assertEquals(auth, fragment.findPreference<SwitchPreference>(authKey)!!.isChecked)
+                        assertEquals(lan, fragment.findPreference<SwitchPreference>(lanKey)!!.isChecked)
+                        val list = fragment.listView
+                        val adapter = list.adapter as PreferenceGroupAdapter
+                        assertEquals(auth, adapter.getPreferenceAdapterPosition(PreferKey.webSessionMinutes) >= 0)
+                        val position = adapter.getPreferenceAdapterPosition(lanKey)
+                        assertTrue(position >= 0)
+                        (list.layoutManager as LinearLayoutManager)
+                            .scrollToPositionWithOffset(position, list.height / 8)
+                    }
+                    onView(withText(R.string.web_lan_access)).check(matches(isCompletelyDisplayed()))
+                    onView(withText(R.string.web_auth_enabled)).check(matches(isCompletelyDisplayed()))
+                    if (auth) onView(withText(R.string.web_session_minutes)).check(matches(isCompletelyDisplayed()))
+                    assertEquals(auth, device.getBoolean(authKey, false))
+                    assertEquals(lan, device.getBoolean(lanKey, true))
+                    assertEquals(tokenRequired, AppConfig.jsSourceApiTokenRequired)
+                    assertFalse(WebService.isRun)
+                }
+                checkOptions(auth = false, lan = true)
+                if (AppConfig.jsSourceApiToken.isNullOrBlank()) screenshot("web-access-default")
+                onView(withText(R.string.web_lan_access)).perform(click())
+                checkOptions(auth = false, lan = false)
+                settings.recreate()
+                checkOptions(auth = false, lan = false)
+                onView(withText(R.string.web_auth_enabled)).perform(click())
+                checkOptions(auth = true, lan = false)
+                settings.recreate()
+                checkOptions(auth = true, lan = false)
+                if (AppConfig.jsSourceApiToken.isNullOrBlank()) screenshot("web-sign-in-only")
+                onView(withText(R.string.web_lan_access)).perform(click())
+                checkOptions(auth = true, lan = true)
+                onView(withText(R.string.web_auth_enabled)).perform(click())
+                checkOptions(auth = false, lan = true)
+                settings.recreate()
+                checkOptions(auth = false, lan = true)
+                assertTrue(prefs.getBoolean(authKey, false))
+                assertFalse(prefs.getBoolean(lanKey, true))
+            }
+        } finally {
+            device.edit().remove(authKey).remove(lanKey).apply {
+                for (key in listOf(authKey, lanKey)) if (key in saved) putValue(key, saved[key])
+            }.commit()
+        }
     }
 
     @android.annotation.SuppressLint("RestrictedApi")
