@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
@@ -317,6 +316,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private val nextPageDebounce by lazy { Debounce { keyPage(PageDirection.NEXT) } }
     private val prevPageDebounce by lazy { Debounce { keyPage(PageDirection.PREV) } }
     private var bookChanged = false
+    private var readerLaidOut = false
     private var pageChanged = false
     private val aloudControls by lazy {
         ReadAloudControls(binding.readAloudFloatBarContainer) { updateReadAloudFloatBar() }
@@ -743,9 +743,10 @@ class ReadBookActivity : BaseReadBookActivity(),
         viewModel.initReadBookConfig(intent)
         ChapterProvider.clearReviewProviders()
         binding.readView.doOnLayout {
-            Looper.myQueue().addIdleHandler {
+            // 首次滚动定位依赖布局尺寸，书架刷新时不能再等待主队列空闲。
+            readerLaidOut = true
+            if (!isFinishing && !isDestroyed && ReadBook.callBack === this) {
                 viewModel.initData(intent)
-                false
             }
         }
         justInitData = true
@@ -761,7 +762,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         editingHighlight = null
         resetBookmarkObserver()
         resetReviewSummaryState()
-        viewModel.initData(intent)
+        // 首次布局前只替换目标，布局回调会读取最新的 intent。
+        if (readerLaidOut) viewModel.initData(intent) else viewModel.initReadBookConfig(intent)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -794,7 +796,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (bookChanged) {
             bookChanged = false
             ReadBook.callBack = this
-            viewModel.initData(intent)
+            if (readerLaidOut) viewModel.initData(intent)
             justInitData = true
         } else {
             //web端阅读时，app处于阅读界面，本地记录会覆盖web保存的进度，在此处恢复
