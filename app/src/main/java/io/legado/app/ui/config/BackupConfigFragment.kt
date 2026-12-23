@@ -523,9 +523,9 @@ class BackupConfigFragment : PreferenceFragment(),
 
     fun backup() {
         requireContext().selector(R.string.backup, listOf(
-            getString(R.string.backup_local_only), getString(R.string.backup_local_webdav),
+            getString(R.string.backup_local_webdav), getString(R.string.backup_local_only),
         )) { _, index ->
-            manualBackupUploadWebDav = index == 1
+            manualBackupUploadWebDav = index == 0
             startBackup(manualBackupUploadWebDav)
         }
     }
