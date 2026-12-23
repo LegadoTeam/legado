@@ -341,6 +341,12 @@ class ReadAloudMenuUiTest {
                 BaseReadAloudService.readAloudUiActivity == ReadBookActivity::class.java &&
                 readAloudService() === service && BaseReadAloudService.pause && it.bottomDialog == 0
         }
+        await("reader displays the spoken page while still paused") {
+            val chapter = ReadBook.curTextChapter ?: return@await false
+            val visible = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
+            ReadBook.durPageIndex == 1 && visible === chapter.getPage(1) &&
+                ReadBook.durChapterPos == visible.chapterPosition && BaseReadAloudService.pause
+        }
         screenshot("aloud-immersive-return")
     }
 

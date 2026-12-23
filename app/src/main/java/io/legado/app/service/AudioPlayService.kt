@@ -298,7 +298,6 @@ class AudioPlayService : BaseService(),
         preservePosition: Boolean = false,
         generation: Long = AudioPlay.currentPlaybackGeneration(),
     ) {
-        if (BaseReadAloudService.isPlay()) ReadAloud.pause(this)
         val requestUrl = url
         val requestPosition = position
         execute(context = Main) {
