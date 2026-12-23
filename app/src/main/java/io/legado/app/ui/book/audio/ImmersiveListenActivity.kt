@@ -154,7 +154,7 @@ class ImmersiveListenActivity :
             }
             if (dragPercentView?.isVisible == true) {
                 binding.lyricViewX.removeCallbacks(this)
-                binding.lyricViewX.postDelayed(this, 32L)
+                binding.lyricViewX.postOnAnimation(this)
             }
         }
     }
@@ -369,6 +369,8 @@ class ImmersiveListenActivity :
         var bestField: Field? = null
         var bestDistance = Float.MAX_VALUE
         var bestDelta = 0f
+        var fallbackField: Field? = null
+        var fallbackDelta = 1f
         floatFields().forEach { field ->
             val current = runCatching {
                 field.isAccessible = true
@@ -376,9 +378,13 @@ class ImmersiveListenActivity :
             }.getOrNull() ?: return@forEach
             if (current !in (minOffset - 2f)..(maxOffset + 2f)) return@forEach
             val delta = abs(current - (floatFieldSnapshot[field.name] ?: current))
+            if (delta > fallbackDelta) {
+                fallbackDelta = delta
+                fallbackField = field
+            }
             if (delta <= 0f) return@forEach
             val distance = offsets.minOf { abs(current - it) }
-            if (distance < 2f && (distance < bestDistance - 0.1f ||
+            if (distance < 8f && (distance < bestDistance - 0.1f ||
                         (abs(distance - bestDistance) <= 0.1f && delta > bestDelta))
             ) {
                 bestDistance = distance
@@ -386,8 +392,9 @@ class ImmersiveListenActivity :
                 bestField = field
             }
         }
-        scrollOffsetField = bestField
-        return bestField?.let { field ->
+        val chosen = bestField ?: fallbackField
+        scrollOffsetField = chosen
+        return chosen?.let { field ->
             runCatching {
                 field.isAccessible = true
                 field.get(binding.lyricViewX) as Float
@@ -430,8 +437,14 @@ class ImmersiveListenActivity :
             ReadAloud.stop(this)
             finish()
         }
-        binding.ivSkipNext.setOnClickListener { ReadAloud.nextChapter(this) }
-        binding.ivSkipPrevious.setOnClickListener { ReadAloud.prevChapter(this) }
+        binding.ivSkipNext.setOnClickListener {
+            hideDragPercentImmediately()
+            ReadAloud.nextChapter(this)
+        }
+        binding.ivSkipPrevious.setOnClickListener {
+            hideDragPercentImmediately()
+            ReadAloud.prevChapter(this)
+        }
         binding.ivChapter.setOnClickListener {
             ReadBook.book?.let { tocActivityResult.launch(it.bookUrl) }
         }
@@ -556,6 +569,7 @@ class ImmersiveListenActivity :
             lyricPositioned = false
             dragLineIndex = -1
             dragBoundary = 0
+            hideDragPercentImmediately()
             loadSubtitles(cleaned, key)
         } else if (lyricOn && currentSpeechParagraph >= 0) {
             if (lyricSnapPending) {
@@ -586,8 +600,17 @@ class ImmersiveListenActivity :
         binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
     }
 
+    private fun hideDragPercentImmediately() {
+        binding.lyricViewX.removeCallbacks(hideDragPercent)
+        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        dragPercentView?.gone()
+        scrollOffsetField = null
+        floatFieldSnapshot = emptyMap()
+    }
+
     private fun loadSubtitles(paragraphs: List<String>, key: String) {
         if (paragraphs.isEmpty()) {
+            hideDragPercentImmediately()
             binding.lyricViewX.gone()
             return
         }
