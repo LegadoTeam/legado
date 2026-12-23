@@ -119,15 +119,8 @@ class ImmersiveListenActivity :
             val center = lyricCenterLine()
             val index = if (center >= 0) {
                 val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
-                val entryIndex = entry?.let { (it.time / 1000L).toInt() } ?: center
-                // 横线停在正在朗读的段落且没有实际拖动位移时，与下方实时进度对齐
-                if (entryIndex == currentSpeechParagraph - 1 &&
-                    abs(dragStartY - lastDragY) < 12.dpToPx()
-                ) {
-                    currentSpeechParagraph
-                } else {
-                    entryIndex.coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
-                }
+                (entry?.let { (it.time / 1000L).toInt() } ?: center)
+                    .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
             } else {
                 estimateDragLine()
             }
@@ -320,32 +313,42 @@ class ImmersiveListenActivity :
             .filter { it.type == Float::class.javaPrimitiveType }
 
     /**
-     * R8 会混淆 LyricViewX 的私有字段名，按拖动期间变化幅度定位真正的滚动偏移字段。
+     * R8 会混淆 LyricViewX 的私有字段名；按“落在字幕行 offset 范围内且最接近某个行 offset”
+     * 定位真正的滚动偏移字段，并每帧校验，避免越界后被其它 float 字段带偏。
      */
-    private fun findScrollOffset(): Float? {
-        val populated = binding.lyricViewX.getLyricEntryList()
-            .mapNotNull { it.offset.takeIf { offset -> offset != Float.MIN_VALUE } }
-        val minOffset = populated.minOrNull()
-        val maxOffset = populated.maxOrNull()
-        if (scrollOffsetField == null) {
-            var bestDelta = 0f
-            floatFields().forEach { field ->
-                val initial = floatFieldSnapshot[field.name] ?: return@forEach
-                val current = runCatching {
-                    field.isAccessible = true
-                    field.get(binding.lyricViewX) as Float
-                }.getOrNull() ?: return@forEach
-                if (minOffset != null && maxOffset != null &&
-                    (current < minOffset - 100f || current > maxOffset + 100f)
-                ) return@forEach
-                val delta = abs(current - initial)
-                if (delta > bestDelta) {
-                    bestDelta = delta
-                    scrollOffsetField = field
-                }
+    private fun findScrollOffset(offsets: List<Float>): Float? {
+        val minOffset = offsets.min()
+        val maxOffset = offsets.max()
+        scrollOffsetField?.let { field ->
+            val cached = runCatching {
+                field.isAccessible = true
+                field.get(binding.lyricViewX) as Float
+            }.getOrNull()
+            if (cached != null && cached in (minOffset - 2f)..(maxOffset + 2f)) return cached
+            scrollOffsetField = null
+        }
+        var bestField: Field? = null
+        var bestDistance = Float.MAX_VALUE
+        var bestDelta = 0f
+        floatFields().forEach { field ->
+            val current = runCatching {
+                field.isAccessible = true
+                field.get(binding.lyricViewX) as Float
+            }.getOrNull() ?: return@forEach
+            if (current !in (minOffset - 2f)..(maxOffset + 2f)) return@forEach
+            val delta = abs(current - (floatFieldSnapshot[field.name] ?: current))
+            if (delta <= 0f) return@forEach
+            val distance = offsets.minOf { abs(current - it) }
+            if (distance < 2f && (distance < bestDistance - 0.1f ||
+                        (abs(distance - bestDistance) <= 0.1f && delta > bestDelta))
+            ) {
+                bestDistance = distance
+                bestDelta = delta
+                bestField = field
             }
         }
-        return scrollOffsetField?.let { field ->
+        scrollOffsetField = bestField
+        return bestField?.let { field ->
             runCatching {
                 field.isAccessible = true
                 field.get(binding.lyricViewX) as Float
@@ -354,13 +357,19 @@ class ImmersiveListenActivity :
     }
 
     /**
-     * 与听书时间线一致：横线所在中心行即距当前滚动偏移最近的字幕行。
+     * 与听书时间线一致：横线所在中心行；顶部/底部边界硬钳制为首行/末行。
      */
     private fun lyricCenterLine(): Int {
         val entries = binding.lyricViewX.getLyricEntryList()
         if (entries.isEmpty()) return -1
-        val scrollOffset = findScrollOffset() ?: return -1
-        var center = -1
+        val offsets = entries.mapNotNull { it.offset.takeIf { offset -> offset != Float.MIN_VALUE } }
+        if (offsets.isEmpty()) return -1
+        val scrollOffset = findScrollOffset(offsets) ?: return -1
+        val maxOffset = offsets.max()
+        val minOffset = offsets.min()
+        if (scrollOffset >= maxOffset - 1f) return 0
+        if (scrollOffset <= minOffset + 1f) return entries.lastIndex
+        var center = 0
         var minDistance = Float.MAX_VALUE
         entries.forEachIndexed { index, entry ->
             if (entry.offset == Float.MIN_VALUE) return@forEachIndexed
