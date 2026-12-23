@@ -819,6 +819,7 @@
     <string name="backup_content_persisted_covers">書籍固化封面</string>
     <string name="backup_content_other_covers">其他封面檔案</string>
     <string name="backup_content_backgrounds">閱讀背景</string>
+    <string name="backup_content_reading_fonts">本機閱讀字型</string>
     <string name="backup_content_source_variables">來源變數</string>
     <string name="read_config">閱讀介面設定</string>
     <string name="group_name">分組名稱</string>

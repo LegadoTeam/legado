@@ -16,6 +16,7 @@ import io.legado.app.utils.externalFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
@@ -105,6 +106,43 @@ class ReadPaddingLinkBackupRestoreTest {
             if (saved != null) check(saved.copyRecursively(file))
         }
         directory.deleteRecursively()
+    }
+
+    @Test
+    fun readingFontConflictsKeepLocalFilesAndRemapOnlyArchivedStylePaths() = runBlocking(Dispatchers.IO) {
+        val id = UUID.randomUUID()
+        val source = File("/system/fonts").listFiles().orEmpty().first { it.extension == "ttf" }
+        val font = File(context.externalFiles, "font/$id.ttf")
+        val installed = File(font.parentFile, "$id (1).ttf")
+        val externalPath = "/other/font/$id.ttf"
+        try {
+            source.copyTo(font)
+            ReadBookConfig.configList[0].textFont = font.path
+            ReadBookConfig.configList[1].titleFont = font.path
+            ReadBookConfig.configList[2].textFont = externalPath
+            ReadBookConfig.shareConfig.titleFont = font.path
+            BackupConfig.ignoreConfig[BackupConfig.readingFontContentKey] = false
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            val archive = File(directory, "backup.zip")
+            ZipFile(archive).use { zip ->
+                val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+                assertFalse(config.contains(BackupConfig.readingFontContentKey))
+            }
+            BackupConfig.ignoreConfig[BackupConfig.readingFontContentKey] = true
+            font.writeText("keep local file")
+            repeat(2) { Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true) }
+            assertEquals("keep local file", font.readText())
+            assertArrayEquals(source.readBytes(), installed.readBytes())
+            assertFalse(File(font.parentFile, "$id (2).ttf").exists())
+            assertFalse(BackupConfig.contentIsEnabled(BackupConfig.readingFontContentKey))
+            assertEquals(installed.path, ReadBookConfig.configList[0].textFont)
+            assertEquals(installed.path, ReadBookConfig.configList[1].titleFont)
+            assertEquals(externalPath, ReadBookConfig.configList[2].textFont)
+            assertEquals(installed.path, ReadBookConfig.shareConfig.titleFont)
+        } finally {
+            font.delete()
+            installed.delete()
+        }
     }
 
     @Test

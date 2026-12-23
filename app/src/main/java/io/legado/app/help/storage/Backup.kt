@@ -83,6 +83,9 @@ internal fun selectedBackupFileNames(isEnabled: (String) -> Boolean): List<Strin
         if (isEnabled(BackupConfig.historyContentKey)) {
             addAll(listOf("readRecord.json", "searchHistory.json"))
         }
+        if (isEnabled(BackupConfig.readingFontContentKey)) {
+            add(readingFontManifest)
+        }
         if (isEnabled(BackupConfig.settingContentKey)) {
             addAll(
                 listOf(
@@ -222,6 +225,9 @@ object Backup {
             BackupConfig.contentIsEnabled(it)
         }
         val enabledContentKeys = (contentKeys ?: selectedContentKeys).toMutableSet()
+        if (BackupConfig.readingFontContentKey !in selectedContentKeys) {
+            enabledContentKeys.remove(BackupConfig.readingFontContentKey)
+        }
         if (lanTransfer) {
             enabledContentKeys.remove(BackupConfig.cookieContentKey)
             enabledContentKeys.remove(BackupConfig.runtimeSourceCacheContentKey)
@@ -418,6 +424,9 @@ object Backup {
         }
         for (i in 0 until paths.size) {
             paths[i] = backupPath + File.separator + paths[i]
+        }
+        if (BackupConfig.readingFontContentKey in enabledContentKeys) {
+            prepareReadingFonts(appCtx.externalFiles, File(backupPath))?.let { paths.add(it.absolutePath) }
         }
         paths.addAll(
             prepareBackupMediaDirectories(
