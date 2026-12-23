@@ -444,6 +444,7 @@ class MouseWheelScrollTest {
             assertEquals(keys.distinct(), keys)
             val sections = mapOf(
                 PreferKey.screenOrientation to R.string.reader_settings_display,
+                "paragraphReadConfig" to R.string.reader_settings_accessibility,
                 PreferKey.doublePageHorizontal to R.string.reader_settings_layout,
                 PreferKey.mouseWheelPage to R.string.reader_settings_page_turn,
                 PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,

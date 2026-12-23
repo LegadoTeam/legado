@@ -547,7 +547,6 @@ class BackupConfigFragment : PreferenceFragment(),
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val view = baseAdapter.getView(position, convertView, parent)
                 view.isEnabled = isEnabled(position)
-                view.alpha = if (view.isEnabled) 1f else 0.38f
                 return view
             }
         }
