@@ -12,6 +12,8 @@ import android.graphics.Region
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.entities.PageDirection
@@ -25,6 +27,10 @@ import kotlin.math.sin
 
 @Suppress("DEPRECATION")
 class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readView) {
+    private val reverseSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var cancelOnReverse = false
+    private var furthestX = 0f
+
     //不让x,y为0,否则在点计算时会有问题
     private var mTouchX = 0.1f
     private var mTouchY = 0.1f
@@ -163,9 +169,17 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
     }
 
     override fun onTouch(event: MotionEvent) {
+        if (cancelOnReverse && isMoved) {
+            when (event.action) {
+                MotionEvent.ACTION_UP -> checkReverse(event.x)
+                MotionEvent.ACTION_CANCEL -> isCancel = true
+            }
+        }
         super.onTouch(event)
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
+                cancelOnReverse = AppConfig.simulationCancelOnReverse
+                furthestX = event.x
                 calcCornerXY(event.x, event.y)
             }
 
@@ -183,6 +197,21 @@ class SimulationPageDelegate(readView: ReadView) : HorizontalPageDelegate(readVi
                 }
             }
         }
+    }
+
+    override fun onPageDrag(focusX: Float, focusY: Float) {
+        if (!cancelOnReverse) return super.onPageDrag(focusX, focusY)
+        if (mDirection == PageDirection.NONE) return
+        checkReverse(focusX)
+        isRunning = true
+        readView.setTouchPoint(focusX, focusY)
+    }
+
+    // 从卷页最远处累计回滑距离，避免慢速回滑被逐帧忽略或松手时的轻微抖动误取消。
+    private fun checkReverse(x: Float) {
+        if (isCancel || mDirection == PageDirection.NONE) return
+        furthestX = if (mDirection == PageDirection.NEXT) minOf(furthestX, x) else maxOf(furthestX, x)
+        if (abs(x - furthestX) >= reverseSlop) isCancel = true
     }
 
     override fun setDirection(direction: PageDirection) {

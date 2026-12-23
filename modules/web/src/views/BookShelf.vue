@@ -49,11 +49,13 @@
               :type="connectType"
               size="large"
               class="setting-connect"
-              :class="{ 'no-point': newConnect }"
               @click="setLegadoRetmoteUrl"
             >
               {{ connectStatus }}
             </el-tag>
+            <form method="post" action="/logout">
+              <el-button native-type="submit" text>退出登录</el-button>
+            </form>
           </div>
         </div>
       </div>
@@ -85,28 +87,12 @@ import { useBookStore } from '@/store'
 import githubUrl from '@/assets/imgs/github.png'
 import { useLoading } from '@/hooks/loading'
 import { Search as SearchIcon } from '@element-plus/icons-vue'
-import { baseURL_localStorage_key } from '@/api/axios'
-import { requestSourceApiToken } from '@/api/sourceToken'
-import API, {
-  legado_http_entry_point,
-  parseLeagdoHttpUrlWithDefault,
-  setApiEntryPoint,
-} from '@api'
+import API, { legado_http_entry_point } from '@api'
 import { validatorHttpUrl } from '@/utils/utils'
 import type { Book, SeachBook } from '@/book'
-import type { webReadConfig } from '@/web'
 
 const store = useBookStore()
 const isNight = computed(() => store.isNight)
-
-/** shortcuts of `store.setConfig` */
-const applyReadConfig = (config?: webReadConfig) => {
-  try {
-    if (config !== undefined) store.setConfig(config)
-  } catch {
-    ElMessage.info('阅读界面配置解析错误')
-  }
-}
 
 const readingRecent = ref<typeof store.readingBook>({
   name: '尚无阅读记录',
@@ -145,22 +131,14 @@ watchEffect(() => {
   })
 })
 //搜索在线书籍
-let searchToken: string | undefined
 const searchBook = async () => {
   if (searchWord.value == '') return
-  try {
-    searchToken ||= await requestSourceApiToken({ remember: false })
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    throw error
-  }
   books.value = []
   store.clearSearchBooks()
   showLoading()
   isSearching.value = true
   API.search(
     searchWord.value,
-    searchToken,
     searcBooks => {
       if (isLoading) {
         closeLoading()
@@ -180,21 +158,17 @@ const searchBook = async () => {
         ElMessage.info('搜索结果为空')
       }
     },
-    () => {
-      searchToken = undefined
-      ElMessage.error('WebSocket 访问被拒绝，请重新输入访问令牌')
-    },
   )
 }
 
 //连接状态
 const connectionStore = useConnectionStore()
-const { connectStatus, connectType, newConnect } = storeToRefs(connectionStore)
+const { connectStatus, connectType } = storeToRefs(connectionStore)
 
 const setLegadoRetmoteUrl = async () => {
   try {
     const { value: inputUrl } = await ElMessageBox.prompt(
-      '请输入 后端地址 ( 如：http://127.0.0.1:9527 或者通过内网穿透的地址)',
+      '请输入另一台设备的 Web 服务地址，将在该地址重新登录',
       '提示',
       {
         confirmButtonText: '确定',
@@ -205,27 +179,11 @@ const setLegadoRetmoteUrl = async () => {
         inputErrorMessage: '输入的格式不对',
       },
     )
-    const url = new URL(inputUrl).toString()
-    const [httpEntryPoint, webSocketEntryPoint] =
-      parseLeagdoHttpUrlWithDefault(url)
-    connectionStore.setNewConnect(true)
-    const config = await API.getReadConfig(httpEntryPoint)
-    applyReadConfig(config)
-    store.clearSearchBooks()
-    searchToken = undefined
-    setApiEntryPoint(httpEntryPoint, webSocketEntryPoint)
-    if (httpEntryPoint === new URL(`${location.origin}/`).toString()) {
-      localStorage.removeItem(baseURL_localStorage_key)
-    } else {
-      localStorage.setItem(baseURL_localStorage_key, httpEntryPoint)
-    }
-    store.loadBookShelf()
+    const url = new URL(inputUrl)
+    if (['http:', 'https:'].includes(url.protocol)) location.assign(`${url.origin}/login`)
   } catch (error) {
-    connectionStore.setNewConnect(false)
     if (error === 'cancel' || error === 'close') return
     throw error
-  } finally {
-    connectionStore.setNewConnect(false)
   }
 }
 
