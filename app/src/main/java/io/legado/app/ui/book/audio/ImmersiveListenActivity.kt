@@ -49,7 +49,6 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.widget.dialog.SleepTimerDialog
-import io.legado.app.ui.widget.popupActionMenu
 import io.legado.app.ui.widget.seekbar.SeekBarChangeListener
 import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.applyNavigationBarPadding
@@ -87,6 +86,7 @@ class ImmersiveListenActivity :
     SleepTimerDialog.CallBack {
 
     override val binding by viewBinding(ActivityAudioPlayBinding::inflate)
+    private val speedControlPopup by lazy { ImmersiveSpeedPopup(this) { upSpeedDisplay() } }
     private var adjustProgress = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
@@ -205,24 +205,7 @@ class ImmersiveListenActivity :
             toastOnUi(R.string.immersive_speed_follow_sys)
             return
         }
-        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
-        popupActionMenu(this) {
-            speeds.forEach { speed ->
-                val label = String.format(Locale.ROOT, "%.2fX", speed)
-                    .let { if (speed * 100 % 100 == 0f) String.format(Locale.ROOT, "%.1fX", speed) else it }
-                item(label, speed.toString())
-            }
-        }.show(binding.tvSpeed) { value ->
-            val speed = value.toFloatOrNull() ?: return@show
-            val rate = (speed * 10f - 5f).roundToInt().coerceIn(0, 45)
-            AppConfig.ttsSpeechRate = rate
-            upSpeedDisplay()
-            ReadAloud.upTtsSpeechRate(this)
-            if (BaseReadAloudService.isPlay()) {
-                ReadAloud.pause(this)
-                ReadAloud.resume(this)
-            }
-        }
+        speedControlPopup.showAsDropDown(binding.tvSpeed, 0, (-100).dpToPx(), Gravity.TOP)
     }
 
     private fun initDragPercentOverlay() {
