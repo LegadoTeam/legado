@@ -15,6 +15,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.ui.autoTask.ImportAutoTaskDialog
+import io.legado.app.ui.book.import.showBookSaveFolderDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.buildMainHandler
 import io.legado.app.utils.isContentScheme
@@ -24,7 +25,6 @@ import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import splitties.init.appCtx
-import java.io.File
 
 class FileAssociationActivity :
     VMBaseActivity<ActivityTranslucenceBinding, FileAssociationViewModel>() {
@@ -188,8 +188,6 @@ class FileAssociationActivity :
         }
     }
 
-    private fun privateBookDirectory(): Uri = Uri.fromFile(File(filesDir, "books"))
-
     private fun chooseBookDirectory() {
         val configured = AppConfig.defaultBookTreeUri
         if (!configured.isNullOrBlank() && viewModel.importAfterDirectorySelection) {
@@ -197,23 +195,10 @@ class FileAssociationActivity :
             return
         }
         binding.rotateLoading.gone()
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(R.string.select_book_folder)
-            .setMessage(getString(R.string.shared_local_books_storage) +
-                if (viewModel.importAfterDirectorySelection) "" else "\n\n${configured ?: privateBookDirectory().path}")
-            .setPositiveButton(R.string.select_folder) { _, _ ->
-                viewModel.choosingLocalBookDirectory = true
-                localBookTreeSelect.launch {
-                    title = getString(R.string.select_book_folder)
-                    mode = HandleFileContract.DIR_SYS
-                }
-            }
-            .setNegativeButton(R.string.shared_local_books_private) { _, _ ->
-                AppConfig.defaultBookTreeUri = privateBookDirectory().toString()
-                viewModel.selectLocalBookDirectory(privateBookDirectory())
-            }
-            .setOnCancelListener { viewModel.selectLocalBookDirectory(null) }
-            .show()
+        showBookSaveFolderDialog(R.string.select_book_folder, viewModel::selectLocalBookDirectory) {
+            viewModel.choosingLocalBookDirectory = true
+            localBookTreeSelect.launch(it)
+        }
     }
 }
 

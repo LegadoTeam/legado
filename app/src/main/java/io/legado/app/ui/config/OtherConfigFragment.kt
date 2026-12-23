@@ -35,6 +35,7 @@ import io.legado.app.receiver.SharedReceiverActivity
 import io.legado.app.service.McpService
 import io.legado.app.service.ServiceAutoStart
 import io.legado.app.service.WebService
+import io.legado.app.ui.book.import.showBookSaveFolderDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.video.config.SettingsDialog
 import io.legado.app.ui.widget.code.addJsonPattern
@@ -162,9 +163,8 @@ class OtherConfigFragment : PreferenceFragment(),
             PreferKey.userAgent -> showUserAgentDialog()
             PreferKey.customHosts -> showCustomHostsDialog()
             PreferKey.videoSetting -> showDialogFragment(SettingsDialog(requireActivity()))
-            PreferKey.defaultBookTreeUri -> localBookTreeSelect.launch {
-                title = getString(R.string.select_book_folder)
-                mode = HandleFileContract.DIR_SYS
+            PreferKey.defaultBookTreeUri -> requireContext().showBookSaveFolderDialog(R.string.select_book_folder) {
+                localBookTreeSelect.launch(it)
             }
 
             PreferKey.preDownloadNum -> NumberPickerDialog(requireContext())
