@@ -116,10 +116,23 @@ class ImmersiveListenActivity :
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
-            val center = lyricCenterLine().takeIf { it >= 0 } ?: estimateDragLine()
-            if (center >= 0 && currentParagraphs.isNotEmpty()) {
-                val percent = (center + 1) * 100 / currentParagraphs.size
-                dragPercentView?.text = "$percent%"
+            val center = lyricCenterLine()
+            val index = if (center >= 0) {
+                val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
+                val entryIndex = entry?.let { (it.time / 1000L).toInt() } ?: center
+                // 横线停在正在朗读的段落且没有实际拖动位移时，与下方实时进度对齐
+                if (entryIndex == currentSpeechParagraph - 1 &&
+                    abs(dragStartY - lastDragY) < 12.dpToPx()
+                ) {
+                    currentSpeechParagraph
+                } else {
+                    entryIndex.coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
+                }
+            } else {
+                estimateDragLine()
+            }
+            if (index >= 0 && currentParagraphs.isNotEmpty()) {
+                dragPercentView?.text = "${paragraphPercent(index)}%"
             }
             if (dragPercentView?.isVisible == true) {
                 binding.lyricViewX.removeCallbacks(this)
@@ -493,11 +506,7 @@ class ImmersiveListenActivity :
                 .takeIf { it >= 0 }
                 ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
         }
-        val percent = if (paragraphs.isNotEmpty()) {
-            (currentSpeechParagraph + 1) * 100 / paragraphs.size
-        } else {
-            0
-        }
+        val percent = paragraphPercent(currentSpeechParagraph)
         if (!adjustProgress) binding.playerProgress.progress = percent
         binding.tvDurTime.text = "$percent%"
         binding.tvAllTime.text = "100%"
@@ -516,6 +525,11 @@ class ImmersiveListenActivity :
                 binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
             }
         }
+    }
+
+    private fun paragraphPercent(index: Int): Int {
+        if (index < 0 || currentParagraphs.isEmpty()) return 0
+        return (index + 1) * 100 / currentParagraphs.size
     }
 
     private fun positionLyric() {
@@ -589,6 +603,9 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
+        binding.lyricViewX.removeCallbacks(hideDragPercent)
+        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        dragPercentView?.gone()
         lyricSnapPending = true
         pendingSeekParagraph = index
         binding.lyricViewX.removeCallbacks(clearLyricSnap)
