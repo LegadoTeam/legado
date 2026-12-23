@@ -68,7 +68,7 @@ class ParagraphProgressPolicyTest {
         assertEquals(100, paragraphProgressPercent(198, 200))
         assertEquals(100, paragraphProgressPercent(199, 200))
         assertEquals(199, paragraphIndexAtPercent(100, 200))
-        assertEquals(199, paragraphIndexAtPercent(100, 1000))
+        assertEquals(999, paragraphIndexAtPercent(100, 1000))
         // 1000 段时 100% 附近的取样仍要回显 100，而不是退回到较早的段
         assertEquals(
             100,
