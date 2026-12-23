@@ -1298,9 +1298,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
 
             R.id.menu_get_progress -> ReadBook.book?.let {
-                viewModel.syncBookProgress(it) { progress ->
-                    sureSyncProgress(progress)
-                }
+                viewModel.syncBookProgress(it, ::sureSyncProgress)
             }
 
             R.id.menu_cover_progress -> ReadBook.book?.let {
@@ -3091,11 +3089,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    private fun sureSyncProgress(progress: BookProgress) {
+    private fun sureSyncProgress(target: ReadBook.ProgressTarget, progress: BookProgress) {
         alert(R.string.get_book_progress) {
             setMessage(R.string.current_progress_exceeds_cloud)
             okButton {
-                ReadBook.setProgress(progress)
+                target.applyIfCurrent(progress)
             }
             noButton()
         }

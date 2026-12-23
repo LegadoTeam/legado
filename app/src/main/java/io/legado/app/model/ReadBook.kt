@@ -885,6 +885,24 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    /** A WebDAV response and any later confirmation belong to the reader that requested it. */
+    internal class ProgressTarget(private val book: Book) {
+        private val url = book.bookUrl
+        private val reader = ReadBook.callBack
+
+        fun isCurrent() = ReadBook.book === book && book.bookUrl == url && ReadBook.callBack === reader
+
+        fun applyIfCurrent(progress: BookProgress): Boolean {
+            if (!isCurrent()) return false
+            // resetData and upData can replace the active book on an IO thread.
+            synchronized(ReadBook.readRecordLock) {
+                if (!isCurrent()) return false
+                ReadBook.setProgress(progress)
+            }
+            return true
+        }
+    }
+
     /**
      * 同步阅读进度
      * 增强模式只推送实际阅读移动，普通手动同步保留原来的进度比较。
@@ -907,17 +925,20 @@ object ReadBook : CoroutineScope by MainScope() {
             }
             return
         }
+        val target = ProgressTarget(book)
         Coroutine.async {
             AppWebDav.getBookProgress(book)
         }.onError {
             AppLog.put("拉取阅读进度失败", it)
         }.onSuccess { progress ->
+            if (!target.isCurrent()) return@onSuccess
             if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
                 (progress.durChapterIndex == book.durChapterIndex
                         && progress.durChapterPos < book.durChapterPos)
             ) {
                 // 服务器没有进度或者进度比服务器快，上传现有进度
                 Coroutine.async {
+                    if (!target.isCurrent()) return@async
                     AppWebDav.uploadBookProgress(BookProgress(book), uploadSuccessAction)
                     book.update()
                 }

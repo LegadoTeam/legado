@@ -6,7 +6,10 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.widget.Checkable
 import cn.hutool.crypto.digest.DigestUtil
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.net.toUri
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.preference.Preference
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onData
@@ -42,9 +45,12 @@ import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.removeLocalUriCache
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.localBook.RestoredLocalBooks
+import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.ui.book.read.ReadBookViewModel
 import io.legado.app.ui.config.BackupConfigFragment
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
@@ -54,7 +60,9 @@ import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.hamcrest.Matchers.containsString
 import org.hamcrest.Matchers.equalTo
 import org.junit.After
@@ -304,6 +312,117 @@ class BackupOptionsTest {
         AppWebDav.downloadAllBookProgress()
         assertEquals(1, requests.count { it.startsWith("GET ") })
         assertEquals(BookProgress(local), BookProgress(checkNotNull(appDb.bookDao.getBook(local.bookUrl))))
+    }
+
+    @Test fun ordinaryReaderSyncRejectsLateResponsesAndConfirmationsAfterChangingBooks() {
+        preferences.edit().putBoolean(PreferKey.syncBookProgress, true)
+            .putBoolean(PreferKey.syncBookProgressPlus, false)
+            .putBoolean(PreferKey.paragraphReadMode, false).commit()
+        LocalConfig.edit().putInt("readMenuHelpVersion", 1).putInt("readHelpVersion", 1).commit()
+        fun localBook(name: String): Book {
+            val file = File.createTempFile(name, ".txt", directory)
+            val text = "A paragraph for $name.\n"
+            file.writeText(text.repeat(3))
+            val length = text.toByteArray().size.toLong()
+            val local = Book(bookUrl = file.path, originName = file.name, name = file.name,
+                type = BookType.local or BookType.text, charset = "UTF-8",
+                totalChapterNum = 3, durChapterIndex = 1)
+            appDb.bookDao.insert(local)
+            appDb.bookChapterDao.insert(*(0..2).map {
+                BookChapter(bookUrl = local.bookUrl, url = "chapter-$it", title = "Chapter $it",
+                    index = it, start = it * length, end = (it + 1) * length)
+            }.toTypedArray())
+            return local
+        }
+        val first = localBook("dav-first")
+        val second = localBook("dav-second")
+        fun readerIntent(target: Book) = Intent(context, ReadBookActivity::class.java)
+            .putExtra("bookUrl", target.bookUrl).putExtra("chapterChanged", true)
+        val started = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        val reader = ActivityScenario.launch<ReadBookActivity>(readerIntent(first))
+        try {
+            fun awaitChapter(target: Book, index: Int) = await {
+                val chapter = ReadBook.curTextChapter
+                ReadBook.book?.bookUrl == target.bookUrl && ReadBook.durChapterIndex == index &&
+                    chapter?.chapter?.bookUrl == target.bookUrl && chapter.chapter.index == index &&
+                    chapter.isCompleted
+            }
+            fun requestProgress(): Job {
+                lateinit var request: Job
+                reader.onActivity { activity ->
+                    val model = ViewModelProvider(activity)[ReadBookViewModel::class.java]
+                    val scope = checkNotNull(model.viewModelScope.coroutineContext[Job])
+                    val before = scope.children.toSet()
+                    val menu = PopupMenu(activity, activity.window.decorView).menu
+                    activity.onCompatOptionsItemSelected(menu.add(0, R.id.menu_get_progress, 0, "Sync"))
+                    // Join the actual GET and main-thread result callback before asserting no change.
+                    request = scope.children.single { it !in before }
+                }
+                return request
+            }
+            fun finish(request: Job) {
+                runBlocking { withTimeout(10_000) { request.join() } }
+                assertFalse(request.isCancelled)
+            }
+            fun cloud(target: Book, index: Int) =
+                NanoHTTPD.newFixedLengthResponse(GSON.toJson(BookProgress(target).copy(durChapterIndex = index)))
+
+            awaitChapter(first, 1)
+            progressResponse = {
+                started.countDown()
+                check(reply.await(10, TimeUnit.SECONDS))
+                cloud(first, 2)
+            }
+            val delayed = requestProgress()
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            reader.onActivity { instrumentation.callActivityOnNewIntent(it, readerIntent(second)) }
+            awaitChapter(second, 1)
+            reply.countDown()
+            finish(delayed)
+            assertEquals(1, ReadBook.durChapterIndex)
+
+            progressResponse = { cloud(second, 0) }
+            finish(requestProgress())
+            onView(withText(R.string.current_progress_exceeds_cloud)).inRoot(isDialog()).check(matches(isDisplayed()))
+            reader.onActivity { instrumentation.callActivityOnNewIntent(it, readerIntent(first)) }
+            awaitChapter(first, 1)
+            onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
+            assertEquals(1, ReadBook.durChapterIndex)
+
+            // The reader shortcut uses the separate two-way sync dialog.
+            val prompted = CountDownLatch(1)
+            progressResponse = { cloud(first, 2) }
+            reader.onActivity { activity ->
+                ReadBook.syncProgress(newProgressAction = {
+                    activity.sureNewProgress(it)
+                    prompted.countDown()
+                })
+            }
+            assertTrue(prompted.await(10, TimeUnit.SECONDS))
+            onView(withText(R.string.cloud_progress_exceeds_current)).inRoot(isDialog()).check(matches(isDisplayed()))
+            reader.onActivity { instrumentation.callActivityOnNewIntent(it, readerIntent(second)) }
+            awaitChapter(second, 1)
+            onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
+            assertEquals(1, ReadBook.durChapterIndex)
+
+            // A confirmed earlier chapter and a newer automatic position must still work.
+            progressResponse = { cloud(second, 0) }
+            finish(requestProgress())
+            onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
+            awaitChapter(second, 0)
+            progressResponse = { cloud(second, 2) }
+            finish(requestProgress())
+            awaitChapter(second, 2)
+            assertEquals(5, requests.count { it.startsWith("GET ") && it.contains("/bookProgress/") })
+        } finally {
+            reply.countDown()
+            reader.close()
+            listOf(first, second).forEach {
+                appDb.bookChapterDao.delByBook(it.bookUrl)
+                appDb.bookDao.delete(it)
+            }
+        }
     }
 
     @Test fun enhancedSyncRejectsObsoleteLayoutCallbacks() {
