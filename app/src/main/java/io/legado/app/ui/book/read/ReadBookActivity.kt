@@ -1881,7 +1881,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         binding.readView.cancelTouchGestures()
         binding.readView.cancelSelect()
-        binding.readView.pageDelegate?.isCancel = false
         binding.readView.pageDelegate?.keyTurnPage(direction)
     }
 
