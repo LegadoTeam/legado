@@ -1,11 +1,16 @@
 package io.legado.app.ui.widget.dialog
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.graphics.Rect
 import android.view.View
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -70,6 +75,139 @@ class BottomWebViewDialogShowTest {
             scenario?.close()
         } finally {
             appDb.bookSourceDao.delete(source.bookSourceUrl)
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun heicIllustrationKeepsNativeSizeAndReusesTheConvertedPng() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        val requests = AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri != "/stripes.HEIC") {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }
+                requests.incrementAndGet()
+                return newFixedLengthResponse(Response.Status.OK, "image/heic",
+                    heic.inputStream(), heic.size.toLong())
+            }
+        }
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val previousCronet = preferences.all[PreferKey.cronet] as Boolean?
+        server.start()
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val image = "$base/stripes.HEIC?v=${UUID.randomUUID()}"
+            val browser = BottomWebViewDialog(source.bookSourceUrl, 0, "$base/page",
+                """<html><head><title>stripes</title>
+                    <meta name="viewport" content="width=device-width,initial-scale=1">
+                    </head><body style="margin:0"></body></html>""")
+            scenario!!.onActivity { browser.show(it.supportFragmentManager, "heic") }
+            lateinit var web: WebView
+            lateinit var client: WebViewClient
+            assertTrue(awaitCondition {
+                val group = browser.view?.findViewById<android.view.ViewGroup>(
+                    io.legado.app.R.id.web_view_container) ?: return@awaitCondition false
+                web = group.getChildAt(0) as? WebView ?: return@awaitCondition false
+                client = web.webViewClient
+                web.title == "stripes" && web.progress == 100 && web.width > 0
+            })
+            val request = object : WebResourceRequest {
+                override fun getUrl(): Uri = Uri.parse(image)
+                override fun isForMainFrame() = false
+                override fun isRedirect() = false
+                override fun hasGesture() = false
+                override fun getMethod() = "GET"
+                override fun getRequestHeaders() = mutableMapOf<String, String>()
+            }
+            // Exercise the real client off the main thread, independent of Chromium's HTTP cache.
+            val timings = mutableListOf<Long>()
+            fun readPng(): ByteArray {
+                val start = SystemClock.elapsedRealtimeNanos()
+                val response = checkNotNull(client.shouldInterceptRequest(web, request))
+                assertEquals("image/png", response.mimeType)
+                val bytes = response.data.use { it.readBytes() }
+                timings += (SystemClock.elapsedRealtimeNanos() - start) / 1000
+                return bytes
+            }
+            val first = readPng()
+            repeat(3) { assertTrue(first.contentEquals(readPng())) }
+            val bitmap = checkNotNull(BitmapFactory.decodeByteArray(first, 0, first.size))
+            try {
+                assertEquals(1024, bitmap.width)
+                assertEquals(512, bitmap.height)
+                assertTrue(Color.red(bitmap.getPixel(170, 200)) > 160)
+                assertTrue(Color.green(bitmap.getPixel(512, 200)) > 130)
+                assertTrue(Color.blue(bitmap.getPixel(850, 200)) > 160)
+            } finally {
+                bitmap.recycle()
+            }
+            scenario!!.onActivity {
+                web.evaluateJavascript("""
+                    var img = new Image();
+                    img.style.width = '100%';
+                    img.onload = function() { document.title = img.naturalWidth + 'x' + img.naturalHeight; };
+                    document.body.appendChild(img);
+                    img.src = '$image';
+                """.trimIndent(), null)
+            }
+            assertTrue(awaitCondition { web.title == "1024x512" })
+            val drawn = CountDownLatch(1)
+            scenario!!.onActivity {
+                web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        web.postOnAnimation { web.postOnAnimation { drawn.countDown() } }
+                    }
+                })
+            }
+            assertTrue(drawn.await(5, TimeUnit.SECONDS))
+            assertEquals(1, requests.get())
+            val dir = instrumentation.targetContext.getExternalFilesDir("ui-regression")
+            File(dir, "dialog-heic.txt").writeText(
+                "1024x512 http=${requests.get()} pngBytes=${first.size} coldUs=${timings.first()} cachedUs=${timings.drop(1)}"
+            )
+            // A visual state callback can precede the compositor frame in a moving bottom sheet.
+            // Verify all three color bands on the device and save the very frame that passed.
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (true) {
+                val bounds = Rect()
+                scenario!!.onActivity {
+                    val xy = IntArray(2)
+                    web.getLocationOnScreen(xy)
+                    bounds.set(xy[0], xy[1], xy[0] + web.width, xy[1] + web.height)
+                }
+                val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    val visible = bounds.intersect(0, 0, frame.width, frame.height) &&
+                        (bounds.top until bounds.bottom step 8).any { y ->
+                            fun pixel(part: Int) = frame.getPixel(bounds.left + bounds.width() * part / 6, y)
+                            val red = pixel(1)
+                            val green = pixel(3)
+                            val blue = pixel(5)
+                            Color.red(red) - Color.blue(red) > 60 &&
+                                Color.green(green) - Color.red(green) > 60 &&
+                                Color.blue(blue) - Color.green(blue) > 60
+                        }
+                    if (visible || SystemClock.uptimeMillis() >= deadline) {
+                        File(dir, "dialog-heic.png").outputStream().use {
+                            assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                        assertTrue("HEIC stripes not visible in $bounds", visible)
+                        break
+                    }
+                } finally {
+                    frame.recycle()
+                }
+                SystemClock.sleep(100)
+            }
+        } finally {
+            server.stop()
+            preferences.edit().apply {
+                if (previousCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, previousCronet)
+            }.commit()
         }
     }
 
