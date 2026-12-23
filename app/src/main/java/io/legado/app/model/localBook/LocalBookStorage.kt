@@ -2,6 +2,7 @@ package io.legado.app.model.localBook
 
 import android.net.Uri
 import cn.hutool.crypto.digest.DigestUtil
+import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -13,6 +14,7 @@ import io.legado.app.utils.parseToUri
 import splitties.init.appCtx
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 internal object LocalBookStorage {
     // A choice of the app folder should follow the currently mounted app volume.
@@ -34,6 +36,30 @@ internal object LocalBookStorage {
         val uri = book.bookUrl.parseToUri()
         if (uri.scheme != "file") return null
         return uri.path?.let(::File)?.takeIf { it.parentFile == legacyDir }
+    }
+
+    // Backup must never invoke the reader's cross-directory or remote recovery paths.
+    fun managedCopy(book: Book): File? {
+        if (!book.isLocal || book.bookUrl.isBlank()) return null
+        if (RestoredLocalBooks.hasMapping(book)) {
+            return checkNotNull(RestoredLocalBooks.verifiedFile(book)) {
+                appCtx.getString(R.string.restored_local_book_unavailable)
+            }
+        }
+        val uri = book.bookUrl.parseToUri()
+        if (uri.scheme != "file") return null
+        val file = uri.path?.let(::File) ?: return null
+        if (file.parentFile == legacyDir && wasMoved(file)) {
+            return checkNotNull(movedFile(file)) { "迁移后的文件缺失或已更改：${book.originName}" }
+        }
+        if (file.name != book.originName) return null
+        if (file.parentFile != legacyDir && file.parentFile != externalDir) return null
+        // Older bookshelf-only backups may refer to a path absent on this device.
+        if (Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+        check(file.isRegularBookFile() && file.canRead() && file.length() > 0) {
+            "本地书籍文件无效或无法读取：${book.originName}"
+        }
+        return file
     }
 
     // Deletion cannot trust the reader's URI cache or its cross-device filename search.
@@ -75,6 +101,7 @@ internal object LocalBookStorage {
     fun movedBookAt(path: String): Book? {
         val file = File(path)
         if (!file.isAbsolute || file.parentFile != externalDir) return null
+        RestoredLocalBooks.owner(file)?.let { return it }
         val source = legacyDir.resolve(file.name)
         return owner(source)?.takeIf { movedFile(source) == file }
     }
@@ -104,11 +131,11 @@ internal object LocalBookStorage {
     }
 }
 
-private fun File.digest() = inputStream().use { DigestUtil.digester("SHA-256").digestHex(it) }
+internal fun File.digest() = inputStream().use { DigestUtil.digester("SHA-256").digestHex(it) }
 
-private fun File.isDirectChild() = canonicalFile == File(parentFile!!.canonicalFile, name)
+internal fun File.isDirectChild() = canonicalFile == File(parentFile!!.canonicalFile, name)
 
-private fun File.isRegularBookFile() = isFile && isDirectChild() && parentFile!!.isDirectChild()
+internal fun File.isRegularBookFile() = isFile && isDirectChild() && parentFile!!.isDirectChild()
 
 internal fun movePrivateBook(source: File, destination: File, record: (String) -> Boolean): Boolean {
     if (!source.isRegularBookFile() || source.length() == 0L) return false

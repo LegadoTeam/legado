@@ -27,6 +27,7 @@ import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
+import io.legado.app.model.localBook.RestoredLocalBooks
 import io.legado.app.ui.book.import.BaseImportBookActivity
 import io.legado.app.ui.book.import.showBookSaveFolderDialog
 import io.legado.app.ui.file.HandleFileContract
@@ -376,14 +377,16 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
                 val book = appDb.bookDao.getBook(filePath)
                     ?: LocalBookStorage.movedBookAt(filePath)
                     ?: appDb.bookDao.getBookByFileName(fileDoc.name)
-                        ?.takeUnless { LocalBookStorage.legacyFile(it) != null }
+                        ?.takeUnless { LocalBookStorage.legacyFile(it) != null || RestoredLocalBooks.hasMapping(it) }
                     ?: return@launch
-                LocalBook.withParserCacheInvalidated(
-                    book.bookUrl,
-                    book.originName,
-                ) {
-                    book.removeLocalUriCache()
-                    book.cacheLocalUri(fileDoc.uri)
+                if (!RestoredLocalBooks.hasMapping(book)) {
+                    LocalBook.withParserCacheInvalidated(
+                        book.bookUrl,
+                        book.originName,
+                    ) {
+                        book.removeLocalUriCache()
+                        book.cacheLocalUri(fileDoc.uri)
+                    }
                 }
                 withContext(Main) {
                     if (!isFinishing && !isDestroyed) {
