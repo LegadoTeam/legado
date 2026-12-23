@@ -29,6 +29,10 @@ class CrossPageAloudHighlightRegressionTest {
             .substringBefore("private fun utterancePosition")
 
         assertTrue(pageMove.contains("ReadBook.moveToNextPage(syncReadAloudFollow = true)"))
+        assertTrue(pageMove.contains("pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)"))
+        assertTrue(pageMove.contains("!ReadAloud.followReadAloudPosition"))
+        assertTrue(pageMove.contains("speech.chapter.bookUrl != visible.chapter.bookUrl"))
+        assertTrue(pageMove.contains("speech.chapter.url != visible.chapter.url"))
         assertFalse(pageMove.contains("playStop()"))
         assertFalse(pageMove.contains("QUEUE_FLUSH"))
         assertFalse(

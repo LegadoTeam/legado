@@ -24,8 +24,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
-internal fun pendingSpeechPageMoves(currentPageIndex: Int, targetPageIndex: Int): Int =
-    (targetPageIndex - currentPageIndex).coerceAtLeast(0)
+internal fun pendingSpeechPageMoves(visiblePageIndex: Int, targetPageIndex: Int): Int =
+    if (visiblePageIndex < 0) 0 else (targetPageIndex - visiblePageIndex).coerceAtLeast(0)
+
+/** The queue can skip a punctuation-only suffix even when the full paragraph is speakable. */
+internal fun speechCallbackIndex(id: String, currentIndex: Int, unitCount: Int): Int? =
+    id.split(':', limit = 4).getOrNull(2)?.toIntOrNull()?.takeIf { it in currentIndex until unitCount }
 
 /** OPPO / OnePlus / realme ColorOS system speech engines. */
 internal fun isColorOsSpeechEngine(engine: String?): Boolean {
@@ -293,9 +297,6 @@ class TTSReadAloudService : BaseReadAloudService() {
                     AppLog.putDebug("$TAG $msg")
                 }
                 if (textChapter != null) {
-                    if (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex)) {
-                        nextParagraph()
-                    }
                     val position = utterancePosition(s)
                     // Resume from the current chunk without changing previous/next paragraph semantics.
                     val unit = readAloudUnits.getOrNull(nowSpeak) ?: return@dispatchCurrentCallback
@@ -385,17 +386,24 @@ class TTSReadAloudService : BaseReadAloudService() {
             }
         }
 
-        private fun moveToSpeechPage(position: Int): Boolean {
-            val targetPageIndex = textChapter?.getPageIndexByCharIndex(position) ?: return false
-            val moves = pendingSpeechPageMoves(pageIndex, targetPageIndex)
+        private fun moveToSpeechPage(position: Int) {
+            val speech = textChapter ?: return
+            val visible = ReadBook.curTextChapter ?: return
+            if (!ReadAloud.followReadAloudPosition || speech.chapter.bookUrl != visible.chapter.bookUrl ||
+                speech.chapter.url != visible.chapter.url || speech.chapter.index != visible.chapter.index ||
+                speech.chapter.index != ReadBook.durChapterIndex
+            ) return
+            // Returning to the speech position can already have moved the reader several pages.
+            val targetPageIndex = visible.getPageIndexByCharIndex(position)
+            val moves = pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)
             for (move in 1..moves) {
                 if (!ReadBook.moveToNextPage(syncReadAloudFollow = true)) break
-                pageIndex++
                 if (AppConfig.recordLog) {
-                    AppLog.putDebug("$TAG moveToSpeechPage $position -> page $pageIndex")
+                    AppLog.putDebug("$TAG moveToSpeechPage $position -> page ${ReadBook.durPageIndex}")
                 }
             }
-            return moves > 0
+            val speechPage = if (speech === visible) targetPageIndex else speech.getPageIndexByCharIndex(position)
+            if (speechPage >= 0) pageIndex = speechPage
         }
 
     }
@@ -454,16 +462,20 @@ class TTSReadAloudService : BaseReadAloudService() {
 
     private fun dispatchCurrentCallback(utteranceId: String?, block: () -> Unit) {
         val prefix = "${AppConst.APP_TAG}:"
-        val sessionId = utteranceId
-            ?.takeIf { it.startsWith(prefix) }
-            ?.substringAfter(prefix)
-            ?.substringBefore(':')
-            ?.toLongOrNull()
-            ?: return
+        val id = utteranceId?.takeIf { it.startsWith(prefix) } ?: return
+        val sessionId = id.substringAfter(prefix).substringBefore(':').toLongOrNull() ?: return
         if (sessionId != playbackSessionId.get()) return
         callbackHandler.post {
             synchronized(this) {
-                if (sessionId == playbackSessionId.get()) block()
+                if (sessionId != playbackSessionId.get()) return@post
+                if (!paragraphMode) {
+                    val index = speechCallbackIndex(id, nowSpeak, readAloudUnits.size) ?: return@post
+                    if (index != nowSpeak) {
+                        paragraphStartPos = 0
+                        nowSpeak = index
+                    }
+                }
+                block()
             }
         }
     }
