@@ -169,7 +169,40 @@ class BottomWebViewDialogShowTest {
             File(dir, "dialog-heic.txt").writeText(
                 "1024x512 http=${requests.get()} pngBytes=${first.size} coldUs=${timings.first()} cachedUs=${timings.drop(1)}"
             )
-            screenshot("dialog-heic")
+            // A visual state callback can precede the compositor frame in a moving bottom sheet.
+            // Verify all three color bands on the device and save the very frame that passed.
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (true) {
+                val bounds = Rect()
+                scenario!!.onActivity {
+                    val xy = IntArray(2)
+                    web.getLocationOnScreen(xy)
+                    bounds.set(xy[0], xy[1], xy[0] + web.width, xy[1] + web.height)
+                }
+                val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    val visible = bounds.intersect(0, 0, frame.width, frame.height) &&
+                        (bounds.top until bounds.bottom step 8).any { y ->
+                            fun pixel(part: Int) = frame.getPixel(bounds.left + bounds.width() * part / 6, y)
+                            val red = pixel(1)
+                            val green = pixel(3)
+                            val blue = pixel(5)
+                            Color.red(red) - Color.blue(red) > 60 &&
+                                Color.green(green) - Color.red(green) > 60 &&
+                                Color.blue(blue) - Color.green(blue) > 60
+                        }
+                    if (visible || SystemClock.uptimeMillis() >= deadline) {
+                        File(dir, "dialog-heic.png").outputStream().use {
+                            assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                        assertTrue("HEIC stripes not visible in $bounds", visible)
+                        break
+                    }
+                } finally {
+                    frame.recycle()
+                }
+                SystemClock.sleep(100)
+            }
         } finally {
             server.stop()
             preferences.edit().apply {
