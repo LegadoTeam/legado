@@ -107,6 +107,7 @@ class ImmersiveListenActivity :
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
     private var dragPercentView: TextView? = null
+    private var dragStartProgress = -1
     private var dragStartY = 0f
     private var lastDragY = 0f
     private var dragLineIndex = -1
@@ -236,10 +237,18 @@ class ImmersiveListenActivity :
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
                 adjustProgress = true
+                dragStartProgress = seekBar.progress
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
                 adjustProgress = false
+                // 段落数超过 100 时多个段落回显同一百分比，没移动滑块就松手要保留原段
+                if (seekBar.progress == dragStartProgress) {
+                    val percent = paragraphPercent(currentSpeechParagraph)
+                    binding.playerProgress.progress = percent
+                    binding.tvDurTime.text = "$percent%"
+                    return
+                }
                 seekToParagraph(seekBar.progress)
             }
         })
@@ -587,10 +596,8 @@ class ImmersiveListenActivity :
     }
 
     private fun paragraphPercent(index: Int): Int {
-        if (index < 0 || currentParagraphs.isEmpty()) return 0
-        return ((index + 1) * 100f / currentParagraphs.size)
-            .roundToInt()
-            .coerceIn(1, 100)
+        if (currentParagraphs.isEmpty()) return 0
+        return paragraphProgressPercent(index, currentParagraphs.size)
     }
 
     private fun positionLyric() {
@@ -667,9 +674,8 @@ class ImmersiveListenActivity :
 
     private fun seekToParagraph(percent: Int) {
         if (currentParagraphs.isEmpty()) return
-        val index = (percent / 100f * currentParagraphs.size).toInt()
-            .coerceIn(0, currentParagraphs.lastIndex)
-        seekToParagraphIndex(index)
+        // 与回显百分比共用同一套换算，避免拖到 50% 却选中回显 75% 的那一段
+        seekToParagraphIndex(paragraphIndexAtPercent(percent, currentParagraphs.size))
     }
 
     private fun seekToParagraphIndex(index: Int) {
