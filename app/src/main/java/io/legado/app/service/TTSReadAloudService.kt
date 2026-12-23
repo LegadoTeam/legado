@@ -385,27 +385,6 @@ class TTSReadAloudService : BaseReadAloudService() {
                 if (utteranceIsLastPart(s)) nextParagraph()
             }
         }
-
-        private fun moveToSpeechPage(position: Int) {
-            val speech = textChapter ?: return
-            val visible = ReadBook.curTextChapter ?: return
-            if (!ReadAloud.followReadAloudPosition || speech.chapter.bookUrl != visible.chapter.bookUrl ||
-                speech.chapter.url != visible.chapter.url || speech.chapter.index != visible.chapter.index ||
-                speech.chapter.index != ReadBook.durChapterIndex
-            ) return
-            // Returning to the speech position can already have moved the reader several pages.
-            val targetPageIndex = visible.getPageIndexByCharIndex(position)
-            val moves = pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)
-            for (move in 1..moves) {
-                if (!ReadBook.moveToNextPage(syncReadAloudFollow = true)) break
-                if (AppConfig.recordLog) {
-                    AppLog.putDebug("$TAG moveToSpeechPage $position -> page ${ReadBook.durPageIndex}")
-                }
-            }
-            val speechPage = if (speech === visible) targetPageIndex else speech.getPageIndexByCharIndex(position)
-            if (speechPage >= 0) pageIndex = speechPage
-        }
-
     }
 
     private fun utterancePosition(id: String?): Int =

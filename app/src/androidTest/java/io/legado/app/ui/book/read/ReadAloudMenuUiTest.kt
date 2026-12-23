@@ -64,6 +64,7 @@ import io.legado.app.model.localBook.TextFile
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.TTSReadAloudService
 import io.legado.app.service.HttpReadAloudService
+import io.legado.app.ui.book.audio.ImmersiveListenActivity
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudControlsDialog
 import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
@@ -297,6 +298,56 @@ class ReadAloudMenuUiTest {
 
     private fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use {
         FileInputStream(it.fileDescriptor).bufferedReader().use { reader -> reader.readText() }
+    }
+
+    @Test fun immersiveMenuPreservesPausedSessionAndDoesNotAdvancePastTheSpokenPage() {
+        val service = startReadAloudService(paused = true)
+        preparePausedPage(service, 0)
+        val session = speechSession(service)
+        scenario!!.onActivity { it.showReadAloudDialog() }
+        await("aloud dialog visible") { it.bottomDialog == 1 }
+        onView(withId(R.id.ll_immersive_listen)).inRoot(isDialog()).perform(click())
+        try {
+            onView(withId(R.id.fab_play_stop)).check(matches(isDisplayed()))
+            onView(withId(R.id.player_progress)).check(matches(isDisplayed()))
+            instrumentation.runOnMainSync {
+                assertTrue(BaseReadAloudService.immersiveListenActive)
+                assertEquals(ImmersiveListenActivity::class.java, BaseReadAloudService.readAloudUiActivity)
+                assertTrue(readAloudService() === service)
+                assertTrue(BaseReadAloudService.pause)
+                assertEquals(session, speechSession(service))
+                val chapter = checkNotNull(service.textChapter)
+                assertTrue(chapter.pageSize >= 3)
+                val secondPage = checkNotNull(chapter.getPage(1)).chapterPosition
+                // A progress callback can already have moved the reader before the next page tick.
+                service.upTtsProgress(secondPage)
+                assertEquals(1, ReadBook.durPageIndex)
+                service.moveToSpeechPage(secondPage + 1)
+                assertEquals(1, service.pageIndex)
+                assertEquals(1, ReadBook.durPageIndex)
+                assertEquals(secondPage, ReadBook.durChapterPos)
+            }
+            val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                File(context.getExternalFilesDir("ui-regression"), "aloud-immersive-paused.png").outputStream().use {
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { bitmap.recycle() }
+        } finally {
+            pressBack()
+        }
+        await("reader resumed with the same paused service") {
+            !BaseReadAloudService.immersiveListenActive &&
+                BaseReadAloudService.readAloudUiActivity == ReadBookActivity::class.java &&
+                readAloudService() === service && BaseReadAloudService.pause && it.bottomDialog == 0
+        }
+        await("reader displays the spoken page while still paused") {
+            val chapter = ReadBook.curTextChapter ?: return@await false
+            val visible = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
+            ReadBook.durPageIndex == 1 && visible === chapter.getPage(1) &&
+                ReadBook.durChapterPos == visible.chapterPosition && BaseReadAloudService.pause
+        }
+        screenshot("aloud-immersive-return")
     }
 
     @Test fun returningFromAloudDialogKeepsControlsHiddenUntilMainMenuCloses() {
@@ -1045,6 +1096,21 @@ class ReadAloudMenuUiTest {
                     val service = checkNotNull(readAloudService(HttpReadAloudService::class.java))
                     val paragraph = service.textChapter!!.getParagraphs(false)[service.nowSpeak]
                     assertEquals(selected.position, paragraph.chapterPosition + service.paragraphStartPos)
+                    if (streaming) {
+                        // Simulate consecutive HTTP media callbacks at the first character of page 2.
+                        val secondPage = checkNotNull(service.textChapter!!.getPage(1)).chapterPosition
+                        val previous = BaseReadAloudService.immersiveListenActive
+                        try {
+                            BaseReadAloudService.immersiveListenActive = true
+                            service.updateSpeechPage(secondPage)
+                            service.updateSpeechPage(secondPage + 1)
+                            assertEquals(1, ReadBook.durPageIndex)
+                            assertEquals(1, service.pageIndex)
+                            assertEquals(secondPage + 1, ReadBook.durChapterPos)
+                        } finally {
+                            BaseReadAloudService.immersiveListenActive = previous
+                        }
+                    }
                 }
                 context.stopService(Intent(context, HttpReadAloudService::class.java))
                 await("HTTP service stopped before next playback mode") {

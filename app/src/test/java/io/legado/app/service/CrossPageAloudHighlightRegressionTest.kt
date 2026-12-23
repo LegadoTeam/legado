@@ -24,9 +24,9 @@ class CrossPageAloudHighlightRegressionTest {
 
     @Test
     fun `speech driven page turn neither interrupts speech nor restarts from new page`() {
-        val tts = projectFile("src/main/java/io/legado/app/service/TTSReadAloudService.kt")
-        val pageMove = tts.substringAfter("private fun moveToSpeechPage(position: Int)")
-            .substringBefore("private fun utterancePosition")
+        val base = projectFile("src/main/java/io/legado/app/service/BaseReadAloudService.kt")
+        val pageMove = base.substringAfter("internal fun moveToSpeechPage(position: Int)")
+            .substringBefore("fun upTtsProgress(")
 
         assertTrue(pageMove.contains("ReadBook.moveToNextPage(syncReadAloudFollow = true)"))
         assertTrue(pageMove.contains("pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)"))

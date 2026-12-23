@@ -175,6 +175,10 @@
         <activity
             android:name="io.legado.app.ui.book.audio.AudioPlayActivity"
             android:launchMode="singleTask" />
+        <!-- 正文朗读沉浸听书界面 -->
+        <activity
+            android:name="io.legado.app.ui.book.audio.ImmersiveListenActivity"
+            android:launchMode="singleTask" />
         <!-- 视频播放器界面 -->
         <activity
             android:name="io.legado.app.ui.video.VideoPlayerActivity"
