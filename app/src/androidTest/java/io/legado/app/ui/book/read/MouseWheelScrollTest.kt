@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.SeekBar
+import android.widget.TextView
 import androidx.core.view.doOnLayout
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -45,6 +46,9 @@ import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.delegate.CoverPageDelegate
+import io.legado.app.ui.book.read.page.delegate.SimulationPageDelegate
+import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
 import org.junit.After
@@ -71,7 +75,8 @@ class MouseWheelScrollTest {
         PreferKey.textSelectAble to PreferKey.longPressSelectParagraph,
         PreferKey.showReadTitleAddition to PreferKey.showReadTitleChapterNameOnly
     )
-    private val savedPreferences = dependencies.flatMap { (parent, child) -> listOf(parent, child) }
+    private val savedPreferences = (dependencies.flatMap { (parent, child) -> listOf(parent, child) } +
+        listOf(PreferKey.simulationCancelOnReverse, PreferKey.pageTouchSlop))
         .associateWith { preferences.all[it] }
     private lateinit var file: File
     private lateinit var book: Book
@@ -335,6 +340,85 @@ class MouseWheelScrollTest {
         awaitReader { it.readerView.curPage.textPage.index == before - 1 }
     }
 
+    @Test
+    fun simulationCanCancelReversedSwipesWithoutChangingOtherPageTurns() {
+        val key = PreferKey.simulationCancelOnReverse
+        assertTrue(preferences.edit().remove(key).remove(PreferKey.pageTouchSlop).commit())
+        launchReader(PageAnim.simulationPageAnim)
+        scenario!!.onActivity { assertTrue(it.readerView.pageDelegate is SimulationPageDelegate) }
+        assertFalse(AppConfig.simulationCancelOnReverse)
+        val first = currentPage()
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f)
+        // By default a reversal past the start of the curl switches to the opposite page.
+        swipePage(first, PageDirection.PREV, .8f, .6f, .3f, .85f)
+
+        scenario!!.onActivity {
+            MoreConfigDialog().showNow(it.supportFragmentManager, "mouse-wheel-settings")
+        }
+        awaitReader { preferenceFragment(it)?.isResumed == true }
+        scenario!!.onActivity {
+            val fragment = checkNotNull(preferenceFragment(it))
+            fragment.scrollToPreference(key)
+        }
+        awaitReader { settingRow(it, key)?.isShown == true }
+        scenario!!.onActivity {
+            assertTrue(checkNotNull(settingRow(it, key)).performClick())
+            assertTrue(AppConfig.simulationCancelOnReverse)
+        }
+        screenshot("simulation-cancel-on-reverse") { settingRow(it, key) }
+        scenario!!.onActivity {
+            val row = checkNotNull(settingRow(it, key))
+            val title = checkNotNull(row.findViewById<TextView>(R.id.preference_title))
+            assertEquals(it.getString(R.string.simulation_cancel_on_reverse), title.text.toString())
+            assertEquals("Show the complete setting name", 0, title.layout.getEllipsisCount(0))
+            (it.supportFragmentManager.findFragmentByTag("mouse-wheel-settings")
+                as MoreConfigDialog).dismissNow()
+        }
+        awaitReader { it.bottomDialog == 0 && !it.readerView.curPage.textPage.isMsgPage }
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f, .301f)
+        val position = ReadBook.durChapterPos
+        // Reverse across the origin, then reverse short of it. Neither may turn a page.
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f, .85f)
+        swipePage(first + 1, PageDirection.PREV, .2f, .4f, .7f, .15f)
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f, .48f, .48f, .48f)
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f, finish = MotionEvent.ACTION_CANCEL)
+        assertEquals(position, ReadBook.durChapterPos)
+        swipePage(first, PageDirection.PREV, .2f, .4f, .7f)
+        scenario!!.onActivity {
+            checkNotNull(ReadBook.book).setPageAnim(PageAnim.coverPageAnim)
+            it.readerView.upPageAnim()
+            assertTrue(it.readerView.pageDelegate is CoverPageDelegate)
+        }
+        swipePage(first + 1, PageDirection.NEXT, .8f, .6f, .3f)
+        swipePage(first, PageDirection.PREV, .8f, .6f, .3f, .85f)
+    }
+
+    private fun swipePage(
+        expectedPage: Int, direction: PageDirection,
+        vararg fractions: Float, finish: Int = MotionEvent.ACTION_UP
+    ) {
+        scenario!!.onActivity { activity ->
+            val view = activity.readerView
+            val delegate = checkNotNull(view.pageDelegate)
+            val down = SystemClock.uptimeMillis()
+            fun send(action: Int, fraction: Float) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    view.width * fraction, view.height * .55f, 0)
+                try { assertTrue(view.dispatchTouchEvent(event)) } finally { event.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN, fractions.first())
+            for (fraction in fractions.drop(1)) send(MotionEvent.ACTION_MOVE, fraction)
+            assertTrue(delegate.isMoved)
+            assertEquals(direction, delegate.mDirection)
+            send(finish, fractions.last())
+            assertTrue(delegate.isStarted)
+        }
+        awaitReader { it.readerView.pageDelegate?.isRunning == false }
+        assertEquals(book.bookUrl, ReadBook.book?.bookUrl)
+        assertEquals(0, ReadBook.durChapterIndex)
+        assertEquals(expectedPage, currentPage())
+    }
+
     @SuppressLint("RestrictedApi")
     @Test
     fun readerSettingsGroupControlsAndKeepDependentValuesWhenDisabled() {
@@ -356,19 +440,20 @@ class MouseWheelScrollTest {
             val screen = fragment.preferenceScreen
             val rows = (0 until screen.preferenceCount).map { screen.getPreference(it) }
             val keys = rows.mapNotNull { it.key }
-            assertEquals(if (CanvasRecorderFactory.isSupport) 42 else 41, keys.size)
+            assertEquals(if (CanvasRecorderFactory.isSupport) 43 else 42, keys.size)
             assertEquals(keys.distinct(), keys)
             val sections = mapOf(
                 PreferKey.screenOrientation to R.string.reader_settings_display,
                 PreferKey.doublePageHorizontal to R.string.reader_settings_layout,
                 PreferKey.mouseWheelPage to R.string.reader_settings_page_turn,
                 PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,
+                PreferKey.simulationCancelOnReverse to R.string.reader_settings_gestures,
                 "customReaderMenu" to R.string.reader_settings_menus,
                 PreferKey.autoChangeSource to R.string.other
             )
             val headings = rows.filterIsInstance<PreferenceCategory>()
             assertEquals(
-                sections.values.map { activity.getString(it) },
+                sections.values.distinct().map { activity.getString(it) },
                 headings.map { it.title.toString() }
             )
             for ((key, title) in sections) {
@@ -523,14 +608,16 @@ class MouseWheelScrollTest {
             as? MoreConfigDialog.ReadPreferenceFragment
 
     @SuppressLint("RestrictedApi")
-    private fun speedSeekBar(activity: ReadBookActivity): SeekBar? {
+    private fun settingRow(activity: ReadBookActivity, key: String): View? {
         val fragment = preferenceFragment(activity) ?: return null
         val recycler = fragment.listView
         val adapter = recycler.adapter as? PreferenceGroupAdapter ?: return null
-        val position = adapter.getPreferenceAdapterPosition(PreferKey.mouseWheelScrollSpeed)
+        val position = adapter.getPreferenceAdapterPosition(key)
         return recycler.findViewHolderForAdapterPosition(position)?.itemView
-            ?.findViewById(androidx.preference.R.id.seekbar)
     }
+
+    private fun speedSeekBar(activity: ReadBookActivity): SeekBar? =
+        settingRow(activity, PreferKey.mouseWheelScrollSpeed)?.findViewById(androidx.preference.R.id.seekbar)
 
     private fun awaitReader(condition: (ReadBookActivity) -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 30_000
@@ -543,25 +630,28 @@ class MouseWheelScrollTest {
         throw AssertionError("Reader did not reach the expected wheel test state")
     }
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, anchor: (ReadBookActivity) -> View? = ::speedSeekBar) {
         // Changing dependent preferences animates their rows. isShown can be true
         // while RecyclerView is still binding or the new row has zero alpha.
         awaitReader { activity ->
             val list = preferenceFragment(activity)?.listView ?: return@awaitReader false
-            val bar = speedSeekBar(activity) ?: return@awaitReader false
+            val bar = anchor(activity) ?: return@awaitReader false
             val row = list.findContainingItemView(bar) ?: return@awaitReader false
             val visible = Rect()
             list.hasWindowFocus() && !list.isLayoutRequested && !list.hasPendingAdapterUpdates() &&
                 !list.isAnimating && row.alpha == 1f && bar.getGlobalVisibleRect(visible) &&
                 visible.height() == bar.height
         }
-        captureFrame(name, settings = true)
+        captureFrame(name, anchor)
     }
 
-    private fun captureFrame(name: String, settings: Boolean = false) {
+    private fun captureFrame(
+        name: String,
+        anchor: (ReadBookActivity) -> View? = { it.readerView }
+    ) {
         val rendered = CountDownLatch(1)
         scenario!!.onActivity { activity ->
-            val target = if (settings) checkNotNull(speedSeekBar(activity)) else activity.readerView
+            val target = checkNotNull(anchor(activity))
             val root = target.rootView
             if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
                 root.viewTreeObserver.registerFrameCommitCallback { rendered.countDown() }
