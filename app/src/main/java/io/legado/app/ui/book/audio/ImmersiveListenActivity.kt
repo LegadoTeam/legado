@@ -107,7 +107,9 @@ class ImmersiveListenActivity :
     private var dragPercentView: TextView? = null
     private var dragStartY = 0f
     private var lastDragY = 0f
-    private var dragStartIndex = 0
+    private var dragLineIndex = -1
+    private var dragStartLine = 0
+    private var dragBoundary = 0
     private var floatFieldSnapshot: Map<String, Float> = emptyMap()
     private var scrollOffsetField: Field? = null
     private val hideDragPercent = Runnable {
@@ -116,16 +118,39 @@ class ImmersiveListenActivity :
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
-            val center = lyricCenterLine()
-            val index = if (center >= 0) {
-                val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
-                (entry?.let { (it.time / 1000L).toInt() } ?: center)
-                    .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
-            } else {
-                estimateDragLine()
-            }
-            if (index >= 0 && currentParagraphs.isNotEmpty()) {
-                dragPercentView?.text = "${paragraphPercent(index)}%"
+            val last = currentParagraphs.lastIndex.coerceAtLeast(0)
+            if (currentParagraphs.isNotEmpty()) {
+                val center = lyricCenterLine()
+                val dy = dragStartY - lastDragY
+                val trustCenter = center >= 0 && when (dragBoundary) {
+                    -1 -> dy >= 0 || center <= 1
+                    1 -> dy <= 0 || center >= last - 1
+                    else -> true
+                }
+                if (trustCenter) {
+                    val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
+                    dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
+                        .coerceIn(0, last)
+                    dragBoundary = when (dragLineIndex) {
+                        0 -> -1
+                        last -> 1
+                        else -> 0
+                    }
+                } else {
+                    // 手势估算只以横线自身起始位置为基准，不关联实时朗读进度
+                    val lineHeight = 50f + 24f.dpToPx()
+                    val linesMoved = ((dragStartY - lastDragY) / lineHeight)
+                        .roundToInt()
+                        .coerceIn(-last, last)
+                    val target = dragStartLine + linesMoved
+                    dragLineIndex = target.coerceIn(0, last)
+                    dragBoundary = when {
+                        target <= 0 -> -1
+                        target >= last -> 1
+                        else -> 0
+                    }
+                }
+                dragPercentView?.text = "${paragraphPercent(dragLineIndex)}%"
             }
             if (dragPercentView?.isVisible == true) {
                 binding.lyricViewX.removeCallbacks(this)
@@ -281,7 +306,21 @@ class ImmersiveListenActivity :
                     binding.lyricViewX.removeCallbacks(updateDragPercent)
                     dragStartY = event.y
                     lastDragY = event.y
-                    dragStartIndex = currentSpeechParagraph.coerceAtLeast(0)
+                    val center = lyricCenterLine()
+                    if (center >= 0) {
+                        val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
+                        dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
+                            .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
+                        dragBoundary = when (dragLineIndex) {
+                            0 -> -1
+                            currentParagraphs.lastIndex.coerceAtLeast(0) -> 1
+                            else -> 0
+                        }
+                    } else if (dragLineIndex < 0) {
+                        dragLineIndex = 0
+                        dragBoundary = -1
+                    }
+                    dragStartLine = dragLineIndex
                     scrollOffsetField = null
                     floatFieldSnapshot = floatFields().mapNotNull { field ->
                         runCatching {
@@ -380,13 +419,6 @@ class ImmersiveListenActivity :
             }
         }
         return center
-    }
-
-    private fun estimateDragLine(): Int {
-        if (currentParagraphs.isEmpty()) return -1
-        val lineHeight = 50f + 24f.dpToPx()
-        val delta = (dragStartY - lastDragY) / lineHeight
-        return (dragStartIndex + delta.roundToInt()).coerceIn(0, currentParagraphs.lastIndex)
     }
 
     private fun initListener() {
@@ -522,6 +554,8 @@ class ImmersiveListenActivity :
         if (key != subtitleKey) {
             subtitleKey = key
             lyricPositioned = false
+            dragLineIndex = -1
+            dragBoundary = 0
             loadSubtitles(cleaned, key)
         } else if (lyricOn && currentSpeechParagraph >= 0) {
             if (lyricSnapPending) {
