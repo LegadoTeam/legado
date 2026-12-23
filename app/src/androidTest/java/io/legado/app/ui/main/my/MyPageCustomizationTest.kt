@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.ListView
 import android.widget.TextView
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceGroupAdapter
@@ -190,6 +191,55 @@ class MyPageCustomizationTest {
             SystemClock.sleep(30)
         } while (SystemClock.uptimeMillis() < deadline)
         fail("Settings did not reach $tag, split=$split, landscape=$landscape, narrow=$narrow")
+    }
+
+    @Test fun exitStaysOnMyPageByDefaultAndClosesMain() {
+        assertEquals(defaults, prefs.getStringSet(PreferKey.myMoreItems, null))
+        scenario!!.onActivity { main(it).scrollToPreference("exit") }
+        val exit = onView(allOf(withText(R.string.exit), isDescendantOfA(withId(R.id.pre_fragment))))
+        exit.check(matches(isCompletelyDisplayed()))
+        screenshot("my-exit-default")
+        exit.perform(click())
+        awaitMainExit()
+    }
+
+    @Test fun exitAloneKeepsMoreVisibleAndOnlyExplicitExitClosesMain() {
+        openPicker()
+        defaults.forEach(::choose)
+        choose("exit")
+        screenshot("my-exit-picker")
+        onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
+        awaitMain { it.isResumed && it.requireActivity().hasWindowFocus() &&
+            !it.findPreference<Preference>("exit")!!.isVisible }
+        assertEquals(setOf("exit"), prefs.getStringSet(PreferKey.myMoreItems, null))
+        scenario!!.recreate()
+        awaitMain { it.isResumed && it.requireActivity().hasWindowFocus() &&
+            it.findPreference<Preference>("myMore")!!.isVisible &&
+            !it.findPreference<Preference>("exit")!!.isVisible }
+        val moreRow = allOf(withText(R.string.reader_menu_more), isDescendantOfA(withId(R.id.pre_fragment)))
+        val exitRow = allOf(withText(R.string.exit), isDescendantOfA(withId(R.id.configFrameLayout)))
+        scenario!!.onActivity { main(it).scrollToPreference("myMore") }
+        onView(moreRow).check(matches(isCompletelyDisplayed()))
+        onView(withText(R.string.exit)).check(doesNotExist())
+        screenshot("my-exit-moved")
+        onView(moreRow).perform(click())
+        onView(exitRow).check(matches(isCompletelyDisplayed()))
+        screenshot("my-more-exit")
+        pressBack()
+        awaitMain { it.isResumed && it.requireActivity().hasWindowFocus() &&
+            !it.requireActivity().isFinishing && !it.findPreference<Preference>("exit")!!.isVisible }
+        assertEquals(setOf("exit"), prefs.getStringSet(PreferKey.myMoreItems, null))
+        onView(moreRow).perform(click())
+        onView(exitRow).perform(click())
+        awaitMainExit()
+    }
+
+    private fun awaitMainExit() {
+        val deadline = SystemClock.uptimeMillis() + 10000
+        while (scenario!!.state != Lifecycle.State.DESTROYED && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(30)
+        }
+        assertEquals("Exit must close MainActivity", Lifecycle.State.DESTROYED, scenario!!.state)
     }
 
     @Test fun emptyMoreDisappearsAndTheToolbarCanRestoreIt() {
