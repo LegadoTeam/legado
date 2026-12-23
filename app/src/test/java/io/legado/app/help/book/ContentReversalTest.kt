@@ -32,10 +32,20 @@ class ContentReversalTest {
         assertEquals(original, reverseContentText(reversed))
     }
 
-    @Test fun `plain text keeps Unicode code points and is reversible`() {
+    @Test fun `plain text keeps Unicode code points and keeps line order`() {
         val content = " \r\n甲😀e\u0301𠀀乙\n "
-        assertEquals(" \n乙𠀀\u0301e😀甲\n\r ", reverseContentText(content))
+        assertEquals(" \r\n乙𠀀\u0301e😀甲\n ", reverseContentText(content))
         assertEquals(content, reverseContentText(reverseContentText(content)))
+    }
+
+    @Test fun `plain text mirrors each line without swapping lines`() {
+        val content = "甲乙丙\n丁戊己\n庚辛壬"
+        assertEquals("丙乙甲\n己戊丁\n壬辛庚", reverseContentText(content))
+        assertEquals(content, reverseContentText(reverseContentText(content)))
+        // CRLF and LF keep their original positions; lines never move up or down.
+        val mixed = "甲乙\r\n丙丁\n戊己"
+        assertEquals("乙甲\r\n丁丙\n己戊", reverseContentText(mixed))
+        assertEquals(mixed, reverseContentText(reverseContentText(mixed)))
     }
 
     @Test fun `reader images and their nonstandard JSON stay byte for byte unchanged`() {

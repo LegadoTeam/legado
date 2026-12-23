@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.View
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -185,8 +186,11 @@ class ParagraphReadSettingsUiTest {
             val entry = (0 until screen.preferenceCount).first {
                 screen.getPreference(it).key == "paragraphReadConfig"
             }
-            assertEquals(activity.getString(R.string.reader_settings_accessibility),
-                screen.getPreference(entry - 1).title)
+            val heading = (0 until entry).last {
+                screen.getPreference(it) is PreferenceCategory
+            }
+            assertEquals(activity.getString(R.string.other),
+                screen.getPreference(heading).title)
             fragment.scrollToPreference("paragraphReadConfig")
         }
         onView(withText(R.string.paragraph_read_settings)).inRoot(isDialog()).perform(click())

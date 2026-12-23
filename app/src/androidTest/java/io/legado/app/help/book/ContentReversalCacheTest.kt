@@ -547,6 +547,11 @@ class ContentReversalCacheTest {
             BookHelp.saveContent(BookSource(), book, chapter, "pending content", pendingDownload))
     }
 
+    @Test fun plainTextReversalMirrorsEachLineWithoutReversingLineOrder() {
+        val content = "甲乙丙\n丁戊己\n庚辛壬"
+        assertEquals("丙乙甲\n己戊丁\n壬辛庚", reverseContentText(content))
+    }
+
     @Test fun failedWriteDoesNotToggleStateOrReplaceTheOriginalCache() = withChapter { book, chapter ->
         val original = "甲乙😀"
         BookHelp.saveText(book, chapter, original)
