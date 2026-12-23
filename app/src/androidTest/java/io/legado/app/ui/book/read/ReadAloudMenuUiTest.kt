@@ -64,6 +64,7 @@ import io.legado.app.model.localBook.TextFile
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.TTSReadAloudService
 import io.legado.app.service.HttpReadAloudService
+import io.legado.app.ui.book.audio.ImmersiveListenActivity
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudControlsDialog
 import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
@@ -297,6 +298,50 @@ class ReadAloudMenuUiTest {
 
     private fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use {
         FileInputStream(it.fileDescriptor).bufferedReader().use { reader -> reader.readText() }
+    }
+
+    @Test fun immersiveMenuPreservesPausedSessionAndDoesNotAdvancePastTheSpokenPage() {
+        val service = startReadAloudService(paused = true)
+        preparePausedPage(service, 0)
+        val session = speechSession(service)
+        scenario!!.onActivity { it.showReadAloudDialog() }
+        await("aloud dialog visible") { it.bottomDialog == 1 }
+        onView(withId(R.id.ll_immersive_listen)).inRoot(isDialog()).perform(click())
+        try {
+            onView(withId(R.id.fab_play_stop)).check(matches(isDisplayed()))
+            onView(withId(R.id.player_progress)).check(matches(isDisplayed()))
+            instrumentation.runOnMainSync {
+                assertTrue(BaseReadAloudService.immersiveListenActive)
+                assertEquals(ImmersiveListenActivity::class.java, BaseReadAloudService.readAloudUiActivity)
+                assertTrue(readAloudService() === service)
+                assertTrue(BaseReadAloudService.pause)
+                assertEquals(session, speechSession(service))
+                val chapter = checkNotNull(service.textChapter)
+                assertTrue(chapter.pageSize >= 3)
+                val secondPage = checkNotNull(chapter.getPage(1)).chapterPosition
+                // A progress callback can already have moved the reader before the next page tick.
+                service.upTtsProgress(secondPage)
+                assertEquals(1, ReadBook.durPageIndex)
+                service.moveToSpeechPage(secondPage + 1)
+                assertEquals(1, service.pageIndex)
+                assertEquals(1, ReadBook.durPageIndex)
+                assertEquals(secondPage, ReadBook.durChapterPos)
+            }
+            val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                File(context.getExternalFilesDir("ui-regression"), "aloud-immersive-paused.png").outputStream().use {
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { bitmap.recycle() }
+        } finally {
+            pressBack()
+        }
+        await("reader resumed with the same paused service") {
+            !BaseReadAloudService.immersiveListenActive &&
+                BaseReadAloudService.readAloudUiActivity == ReadBookActivity::class.java &&
+                readAloudService() === service && BaseReadAloudService.pause && it.bottomDialog == 0
+        }
+        screenshot("aloud-immersive-return")
     }
 
     @Test fun returningFromAloudDialogKeepsControlsHiddenUntilMainMenuCloses() {
@@ -561,7 +606,7 @@ class ReadAloudMenuUiTest {
     @Test fun wholeParagraphQueueAndActualRangesPreserveExactHighlightsWithoutRestart() {
         val file = checkNotNull(textFile)
         var firstParagraph = "先读完的句子。" + "当前句子需要连续阅读并且跨过多个页面".repeat(180) + "。"
-        val secondParagraph = "下一段也要保持原来的朗读顺序。".repeat(60)
+        val secondParagraph = "下一段也要保持原来的朗读顺序。".repeat(160)
         file.writeText("$firstParagraph\n$secondParagraph")
         val fixture = checkNotNull(book)
         appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
@@ -646,8 +691,18 @@ class ReadAloudMenuUiTest {
                 assertEquals("Paragraph queuing neither repeats nor drops spoken characters", expectedQueued,
                     calls.joinToString("") { it.text })
                 assertTrue(calls.all { it.text.length <= TextToSpeech.getMaxSpeechInputLength() })
-                assertEquals("Paragraphs below the engine limit must each use one speak call",
-                    service.contentList.size - service.nowSpeak, calls.size)
+                val byParagraph = calls.groupBy { it.id.split(':')[2].toInt() }
+                assertEquals((service.nowSpeak..service.contentList.lastIndex).toList(), byParagraph.keys.toList())
+                byParagraph.forEach { (index, parts) ->
+                    val offset = if (index == service.nowSpeak) service.paragraphStartPos else 0
+                    assertEquals(service.contentList[index].substring(offset), parts.joinToString("") { it.text })
+                    assertTrue(parts.last().last)
+                    assertTrue(parts.dropLast(1).none { it.last })
+                    parts.zipWithNext().forEach { (left, right) ->
+                        assertEquals(left.position + left.text.length, right.position)
+                    }
+                    if (splitByPage || index == service.nowSpeak) assertEquals(1, parts.size)
+                }
                 val session = (field("playbackSessionId").get(service) as AtomicLong).get()
                 val stops = recorder.stops
                 val staleInit = field("ttsInitGeneration").getLong(service) - 1
@@ -681,7 +736,7 @@ class ReadAloudMenuUiTest {
                     }
                     assertEquals("Range following never requeues the paragraph", calls.size, recorder.calls.size)
                 }
-                val next = calls[1]
+                var next = calls[1]
                 assertTrue("A complete paragraph finishes with one final callback", calls.first().last)
                 val paragraphBefore = service.nowSpeak
                 listener.onDone(calls.first().id)
@@ -698,6 +753,27 @@ class ReadAloudMenuUiTest {
                 assertEquals("Page following does not stop the audio endpoint", stops, recorder.stops)
                 assertEquals("Page following preserves the queued speech session", session,
                     (field("playbackSessionId").get(service) as AtomicLong).get())
+                if (!splitByPage) {
+                    val chapter = ReadBook.curTextChapter!!
+                    val page = chapter.getPageIndexByCharIndex(next.position)
+                    val boundary = chapter.getReadLength(page + 1)
+                    val firstStop = chapter.getContent().indexOf('。', boundary - 1) + 1
+                    assertFalse("The first stop is inside the second paragraph", next.last)
+                    assertEquals(firstStop, next.position + next.text.length)
+                    listener.onDone(next.id)
+                    next = calls[2]
+                    assertEquals(firstStop, next.position)
+                    listener.onStart(next.id)
+                    await("without ranges the next chunk turns the page and keeps the natural paragraph") {
+                        ReadBook.durPageIndex == page + 1 && ReadBook.durChapterPos == firstStop &&
+                            service.nowSpeak == paragraphBefore + 1 && aloudHighlightMatchesPosition(firstStop)
+                    }
+                    assertEquals(firstStop, service.readAloudNumber)
+                    assertEquals(calls[1].text.length, service.paragraphStartPos)
+                    assertEquals(stops, recorder.stops)
+                    assertEquals(calls.size, recorder.calls.size)
+                    assertEquals(session, (field("playbackSessionId").get(service) as AtomicLong).get())
+                }
                 assertFalse(BaseReadAloudService.pause)
                 screenshot("aloud-start-$mode-split-$splitByPage-next-page")
                 File(context.getExternalFilesDir("ui-regression"), "aloud-start-$mode-split-$splitByPage-queue.txt").writeText(
@@ -1014,6 +1090,21 @@ class ReadAloudMenuUiTest {
                     val service = checkNotNull(readAloudService(HttpReadAloudService::class.java))
                     val paragraph = service.textChapter!!.getParagraphs(false)[service.nowSpeak]
                     assertEquals(selected.position, paragraph.chapterPosition + service.paragraphStartPos)
+                    if (streaming) {
+                        // Simulate consecutive HTTP media callbacks at the first character of page 2.
+                        val secondPage = checkNotNull(service.textChapter!!.getPage(1)).chapterPosition
+                        val previous = BaseReadAloudService.immersiveListenActive
+                        try {
+                            BaseReadAloudService.immersiveListenActive = true
+                            service.updateSpeechPage(secondPage)
+                            service.updateSpeechPage(secondPage + 1)
+                            assertEquals(1, ReadBook.durPageIndex)
+                            assertEquals(1, service.pageIndex)
+                            assertEquals(secondPage + 1, ReadBook.durChapterPos)
+                        } finally {
+                            BaseReadAloudService.immersiveListenActive = previous
+                        }
+                    }
                 }
                 context.stopService(Intent(context, HttpReadAloudService::class.java))
                 await("HTTP service stopped before next playback mode") {

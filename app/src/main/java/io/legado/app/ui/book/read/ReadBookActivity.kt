@@ -845,7 +845,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         networkChangedListener.onNetworkChanged = {
             // 当网络是可用状态且无需初始化时同步进度（初始化中已有同步进度逻辑）
             if (AppConfig.syncBookProgressPlus && NetworkUtils.isAvailable() && !justInitData && ReadBook.inBookshelf) {
-                ReadBook.syncProgress({ progress -> sureNewProgress(progress) })
+                ReadBook.syncProgress(::sureNewProgress)
             }
         }
     }
@@ -1303,9 +1303,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
 
             R.id.menu_get_progress -> ReadBook.book?.let {
-                viewModel.syncBookProgress(it) { progress ->
-                    sureSyncProgress(progress)
-                }
+                viewModel.syncBookProgress(it, ::sureSyncProgress)
             }
 
             R.id.menu_cover_progress -> ReadBook.book?.let {
@@ -3103,11 +3101,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    private fun sureSyncProgress(progress: BookProgress) {
+    private fun sureSyncProgress(target: ReadBook.ProgressTarget, progress: BookProgress) {
         alert(R.string.get_book_progress) {
             setMessage(R.string.current_progress_exceeds_cloud)
             okButton {
-                ReadBook.setProgress(progress)
+                target.applyIfCurrent(progress)
             }
             noButton()
         }
@@ -3395,18 +3393,18 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
-    override fun sureNewProgress(progress: BookProgress) {
-        val target = ReadBook.book ?: return
+    override fun sureNewProgress(target: ReadBook.ProgressTarget, progress: BookProgress) {
+        if (ReadBook.callBack !== this || !target.isCurrent()) return
         syncDialog?.dismiss()
         syncDialog = alert(R.string.get_book_progress) {
             setMessage(if (AppConfig.syncBookProgressPlus) R.string.cloud_progress_differs
                 else R.string.cloud_progress_exceeds_current)
             okButton {
-                if (ReadBook.book !== target) return@okButton
+                if (!target.isCurrent()) return@okButton
                 cancelParagraphChapterNavigation()
                 scrolledBook = null
                 ReadAloud.detachReadAloudFollow()
-                ReadBook.setProgress(progress)
+                target.applyIfCurrent(progress)
             }
             noButton()
         }

@@ -885,7 +885,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
             12 -> {
                 if (AppConfig.syncBookProgressPlus) updateScrollReadPosition()
                 ReadBook.syncProgress(
-                    { progress -> callBack.sureNewProgress(progress) },
+                    callBack::sureNewProgress,
                     { context.longToastOnUi(context.getString(R.string.upload_book_success)) },
                     { context.longToastOnUi(context.getString(R.string.sync_book_progress_success)) })
             }
@@ -1380,6 +1380,6 @@ class ReadView(context: Context, attrs: AttributeSet) :
         fun setReplacePreview(enabled: Boolean)
         fun openSearchActivity(searchWord: String?)
         fun upSystemUiVisibility()
-        fun sureNewProgress(progress: BookProgress)
+        fun sureNewProgress(target: ReadBook.ProgressTarget, progress: BookProgress)
     }
 }

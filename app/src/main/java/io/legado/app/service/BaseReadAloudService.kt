@@ -271,6 +271,8 @@ abstract class BaseReadAloudService : BaseService(),
         ReadAloudPhoneStateListener()
     }
     internal var contentList = emptyList<String>()
+    internal var readAloudUnits = emptyList<ReadAloudSpeechUnit>()
+        private set
     internal var nowSpeak: Int = 0
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
@@ -450,7 +452,7 @@ abstract class BaseReadAloudService : BaseService(),
         val pageIndex: Int,
         val readAloudNumber: Int,
         val readAloudByPage: Boolean,
-        val contentList: List<String>,
+        val units: List<ReadAloudSpeechUnit>,
         val nowSpeak: Int,
         val readAloudChapterStart: Int,
         val paragraphStartPos: Int,
@@ -655,30 +657,40 @@ abstract class BaseReadAloudService : BaseService(),
         // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
         if (play) restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
-            // 沉浸听书要求正文连续朗读，跨页词句不因分页被截断；普通朗读仍遵守用户设置
-            val readAloudByPage = !immersiveListenActive &&
-                    getPrefBoolean(PreferKey.readAloudByPage)
-            val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
-                .split("\n")
-                .filter { it.isNotEmpty() }
+            val readAloudByPage = shouldReadByPage()
+            val units = buildReadAloudSpeechUnits(textChapter, readAloudByPage)
+            if (units.isEmpty()) {
+                withContext(Main.immediate) {
+                    if (generation == readAloudGeneration.get()) {
+                        this@BaseReadAloudService.textChapter = textChapter
+                        this@BaseReadAloudService.readAloudByPage = readAloudByPage
+                        this@BaseReadAloudService.setSpeechContent(emptyList())
+                        this@BaseReadAloudService.nowSpeak = 0
+                    }
+                }
+                return@execute
+            }
             var readAloudNumber = textChapter.getReadLength(pageIndex) + startPos
             if (shouldRewindReadAloudToSentenceStart(rewindToSentenceStart, toLast)) {
                 val paragraphIndex = textChapter.getParagraphNum(readAloudNumber + 1, false) - 1
-                val paragraph = textChapter.paragraphs[paragraphIndex]
-                val sentenceStart = findReadAloudSentenceStart(
-                    paragraph.text, readAloudNumber - paragraph.chapterPosition
-                )
-                readAloudNumber = paragraph.chapterPosition + sentenceStart
+                textChapter.paragraphs.getOrNull(paragraphIndex)?.let { paragraph ->
+                    val sentenceStart = findReadAloudSentenceStart(
+                        paragraph.text, readAloudNumber - paragraph.chapterPosition
+                    )
+                    readAloudNumber = paragraph.chapterPosition + sentenceStart
+                }
             }
             if (toLast) readAloudNumber = textChapter.getLastParagraphPosition()
-            val nowSpeak = textChapter.getParagraphNum(readAloudNumber + 1, readAloudByPage) - 1
-            val pos = readAloudNumber - textChapter.getParagraphs(readAloudByPage)[nowSpeak].chapterPosition
+            val nowSpeak = units.speechUnitIndexAt(readAloudNumber)
+            val unit = units[nowSpeak]
+            val pos = (readAloudNumber - unit.chapterPosition).coerceIn(0, unit.text.length)
+            readAloudNumber = unit.chapterPosition + pos
             val prepared = PreparedReadAloud(
                 textChapter = textChapter,
                 pageIndex = textChapter.getPageIndexByCharIndex(readAloudNumber),
                 readAloudNumber = readAloudNumber,
                 readAloudByPage = readAloudByPage,
-                contentList = contentList,
+                units = units,
                 nowSpeak = nowSpeak,
                 readAloudChapterStart = readAloudNumber,
                 paragraphStartPos = pos,
@@ -691,7 +703,7 @@ abstract class BaseReadAloudService : BaseService(),
                 this@BaseReadAloudService.textChapter = prepared.textChapter
                 this@BaseReadAloudService.readAloudNumber = prepared.readAloudNumber
                 this@BaseReadAloudService.readAloudByPage = prepared.readAloudByPage
-                this@BaseReadAloudService.contentList = prepared.contentList
+                this@BaseReadAloudService.setSpeechContent(prepared.units)
                 this@BaseReadAloudService.nowSpeak = prepared.nowSpeak
                 updateReadAloudChapterIndex(prepared.textChapter.chapter.index)
                 BaseReadAloudService.readAloudChapterStart = prepared.readAloudChapterStart
@@ -773,6 +785,29 @@ abstract class BaseReadAloudService : BaseService(),
 
     abstract fun upSpeechRate(reset: Boolean = false)
 
+    private fun shouldReadByPage() =
+        !immersiveListenActive && getPrefBoolean(PreferKey.readAloudByPage)
+
+    internal fun moveToSpeechPage(position: Int) {
+        val speech = textChapter ?: return
+        val speechPage = speech.getPageIndexByCharIndex(position)
+        if (speechPage >= 0) pageIndex = speechPage
+        val visible = ReadBook.curTextChapter ?: return
+        if (!ReadAloud.followReadAloudPosition || speech.chapter.bookUrl != visible.chapter.bookUrl ||
+            speech.chapter.url != visible.chapter.url || speech.chapter.index != visible.chapter.index ||
+            speech.chapter.index != ReadBook.durChapterIndex
+        ) return
+        // Returning to the speech position can already have moved the reader several pages.
+        val targetPageIndex = if (speech === visible) speechPage else visible.getPageIndexByCharIndex(position)
+        val moves = pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)
+        for (move in 1..moves) {
+            if (!ReadBook.moveToNextPage(syncReadAloudFollow = true)) break
+            if (AppConfig.recordLog) {
+                AppLog.putDebug("$TAG moveToSpeechPage $position -> page ${ReadBook.durPageIndex}")
+            }
+        }
+    }
+
     fun upTtsProgress(progress: Int) {
         readAloudChapterStart = progress
         // 沉浸听书前台时阅读界面处于暂停状态，此处同步朗读游标到小说阅读进度
@@ -788,6 +823,9 @@ abstract class BaseReadAloudService : BaseService(),
      */
     private fun isProgressTargetCurrent(): Boolean {
         val speechChapter = textChapter?.chapter ?: return false
+        if (speechChapter.index != ReadBook.durChapterIndex || speechChapter.bookUrl != ReadBook.book?.bookUrl) {
+            return false
+        }
         val readerChapter = ReadBook.curTextChapter?.chapter
         return canSyncSpeechProgressToReader(
             speechBookUrl = speechChapter.bookUrl,
@@ -799,6 +837,12 @@ abstract class BaseReadAloudService : BaseService(),
         )
     }
 
+    /** Keep spoken text and its chapter anchors aligned for every read-aloud engine. */
+    internal fun setSpeechContent(units: List<ReadAloudSpeechUnit>) {
+        readAloudUnits = units
+        contentList = units.map { it.text }
+    }
+
     private fun prevP() {
         if (paragraphMode) {
             seekParagraphItem(false)
@@ -808,14 +852,11 @@ abstract class BaseReadAloudService : BaseService(),
             playStop()
             do {
                 nowSpeak--
-                readAloudNumber -= contentList[nowSpeak].length + 1 + paragraphStartPos
                 paragraphStartPos = 0
-            } while (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+            } while (nowSpeak > 0 && contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+            readAloudNumber = readAloudUnits.getOrNull(nowSpeak)?.chapterPosition
+                ?: readAloudNumber
             textChapter?.let {
-                if (readAloudByPage) {
-                    val paragraphs = it.getParagraphs(true)
-                    if (!paragraphs[nowSpeak].isParagraphEnd) readAloudNumber++
-                }
                 if (readAloudNumber < it.getReadLength(pageIndex)) {
                     pageIndex--
                     ReadBook.moveToPrevPage(syncReadAloudFollow = true)
@@ -836,14 +877,15 @@ abstract class BaseReadAloudService : BaseService(),
         }
         if (nowSpeak < contentList.size - 1) {
             playStop()
-            readAloudNumber += contentList[nowSpeak].length.plus(1) - paragraphStartPos
             paragraphStartPos = 0
-            nowSpeak++
+            do {
+                nowSpeak++
+            } while (nowSpeak < contentList.lastIndex &&
+                contentList[nowSpeak].matches(AppPattern.notReadAloudRegex)
+            )
+            readAloudNumber = readAloudUnits.getOrNull(nowSpeak)?.chapterPosition
+                ?: readAloudNumber
             textChapter?.let {
-                if (readAloudByPage) {
-                    val paragraphs = it.getParagraphs(true)
-                    if (!paragraphs[nowSpeak].isParagraphEnd) readAloudNumber--
-                }
                 if (pageIndex + 1 < it.pageSize
                     && readAloudNumber >= it.getReadLength(pageIndex + 1)
                 ) {
@@ -1346,16 +1388,15 @@ abstract class BaseReadAloudService : BaseService(),
             }
             textChapter = nextTextChapter
             updateReadAloudChapterIndex(chapterIndex)
-            readAloudChapterStart = 0
-            pageIndex = 0
-            readAloudNumber = 0
+            readAloudByPage = shouldReadByPage()
+            setSpeechContent(buildReadAloudSpeechUnits(nextTextChapter, readAloudByPage))
+            readAloudNumber = readAloudUnits.firstOrNull()?.chapterPosition ?: 0
+            readAloudChapterStart = readAloudNumber
+            pageIndex = nextTextChapter.getPageIndexByCharIndex(readAloudNumber)
             nowSpeak = 0
             paragraphStartPos = 0
-            contentList = nextTextChapter.getNeedReadAloud(0, readAloudByPage, 0)
-                .split("\n")
-                .filter { it.isNotEmpty() }
             if (contentList.isNotEmpty()) {
-                upTtsProgress(0)
+                upTtsProgress(readAloudNumber)
                 play()
             } else {
                 stopSelf()

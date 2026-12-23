@@ -87,7 +87,7 @@ class ReadBookCallbackLifecycleTest {
         override fun contentLoadFinish() = Unit
         override fun upPageAnim(upRecorder: Boolean) = Unit
         override fun notifyBookChanged() = Unit
-        override fun sureNewProgress(progress: BookProgress) = Unit
+        override fun sureNewProgress(target: ReadBook.ProgressTarget, progress: BookProgress) = Unit
         override fun cancelSelect() = Unit
     }
 }

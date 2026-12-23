@@ -11,6 +11,8 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -25,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.filters.SdkSuppress
 import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.R as MaterialR
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.constant.PreferKey
@@ -657,18 +660,108 @@ class BottomWebViewDialogShowTest {
         }
     }
 
+    private fun backHistoryServer() = object : NanoHTTPD("127.0.0.1", 0) {
+        override fun serve(session: IHTTPSession): Response = newFixedLengthResponse(
+            Response.Status.OK, "text/html",
+            "<html><head><title>Second</title></head><body>${session.uri}</body></html>"
+        )
+    }
+
+    // Pause midway through a real dialog preview so the WebView can change its back target.
+    private fun OnBackPressedDispatcher.startPreview() {
+        dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT))
+        dispatchOnBackProgressed(BackEventCompat(240f, 300f, .75f, BackEventCompat.EDGE_LEFT))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 34)
+    fun predictiveBackRechecksFullscreenHistoryAndHideabilityBeforeDismissal() {
+        val server = backHistoryServer()
+        try {
+            server.start()
+            val firstUrl = "http://127.0.0.1:${server.listeningPort}/preview"
+            val browser = BottomWebViewDialog(source.bookSourceUrl, 0, firstUrl,
+                "<html><head><title>First</title></head><body>First</body></html>",
+                config = """{"heightPercentage":0.6,"isHideable":true}""")
+            lateinit var sheet: View
+            lateinit var web: WebView
+            lateinit var back: OnBackPressedDispatcher
+            scenario!!.onActivity { activity ->
+                browser.show(activity.supportFragmentManager, "preview")
+                val dialog = browser.requireDialog() as BottomSheetDialog
+                back = dialog.onBackPressedDispatcher
+                sheet = checkNotNull(dialog.findViewById<View>(MaterialR.id.design_bottom_sheet))
+                val container = checkNotNull(browser.requireView().findViewById<android.view.ViewGroup>(
+                    io.legado.app.R.id.web_view_container))
+                web = container.getChildAt(0) as WebView
+            }
+            assertTrue(awaitCondition {
+                web.url == firstUrl && web.title == "First" && web.progress == 100 &&
+                    web.copyBackForwardList().size == 1 && sheet.hasWindowFocus() &&
+                    sheet.height > 0 && sheet.width > 0
+            })
+            fun preview() = scenario!!.onActivity {
+                back.startPreview()
+                assertTrue("The actual sheet must shrink", sheet.scaleX < 1f && sheet.scaleY < 1f)
+            }
+            fun restored() = browser.dialog?.isShowing == true &&
+                sheet.scaleX == 1f && sheet.scaleY == 1f
+            fun capture(name: String) {
+                val frame = CountDownLatch(1)
+                scenario!!.onActivity {
+                    sheet.postOnAnimation { sheet.postOnAnimation { frame.countDown() } }
+                }
+                assertTrue(frame.await(5, TimeUnit.SECONDS))
+                screenshot(name)
+            }
+            preview()
+            capture("paragraph-back-preview")
+            scenario!!.onActivity { back.dispatchOnBackCancelled() }
+            assertTrue("Cancelling must restore the sheet", awaitCondition { restored() })
+            capture("paragraph-back-preview-cancelled")
+
+            preview()
+            var hidden = false
+            scenario!!.onActivity { activity ->
+                val chrome = browser.CustomWebChromeClient()
+                chrome.onShowCustomView(View(activity), object : WebChromeClient.CustomViewCallback {
+                    override fun onCustomViewHidden() {
+                        hidden = true
+                        chrome.onHideCustomView()
+                    }
+                })
+                back.onBackPressed()
+            }
+            assertTrue("New fullscreen content takes priority", awaitCondition { hidden && restored() })
+
+            preview()
+            scenario!!.onActivity { web.loadUrl("$firstUrl/second") }
+            assertTrue(awaitCondition { web.canGoBack() && web.title == "Second" && web.progress == 100 })
+            scenario!!.onActivity { back.onBackPressed() }
+            assertTrue("New history takes priority", awaitCondition {
+                restored() && !web.canGoBack() && web.url == firstUrl && web.title == "First"
+            })
+
+            preview()
+            applyConfig("""{"isHideable":false}""")
+            scenario!!.onActivity {
+                assertFalse(BottomSheetBehavior.from(sheet).isHideable)
+                back.onBackPressed()
+            }
+            assertTrue("Back still dismisses after hiding is disabled",
+                awaitCondition { browser.dialog?.isShowing != true })
+        } finally {
+            server.stop()
+        }
+    }
+
     @Test
     @SdkSuppress(minSdkVersion = 29)
     fun edgeBackExitsFullscreenThenHistoryThenOnlyTheTopBrowser() {
         val overlay = shell("cmd overlay list --user current").lineSequence()
             .map(String::trim).first { it.startsWith("[x] com.android.internal.systemui.navbar.") }
             .removePrefix("[x] ")
-        val server = object : NanoHTTPD("127.0.0.1", 0) {
-            override fun serve(session: IHTTPSession): Response = newFixedLengthResponse(
-                Response.Status.OK, "text/html",
-                "<html><head><title>Second</title></head><body>${session.uri}</body></html>"
-            )
-        }
+        val server = backHistoryServer()
         try {
             server.start()
             writeBackEvidence("paragraph-back-system-before-setup", systemBackState())
@@ -686,7 +779,7 @@ class BottomWebViewDialogShowTest {
                 lateinit var browser: BottomWebViewDialog
                 lateinit var web: WebView
                 scenario!!.onActivity { activity ->
-                    lower = newDialog("lower-$outside", """{"heightPercentage":0.5}""")
+                    lower = newDialog("lower-$outside", """{"heightPercentage":0.5,"isHideable":false}""")
                     lower.show(activity.supportFragmentManager, "lower")
                     browser = BottomWebViewDialog(source.bookSourceUrl, 0, firstUrl,
                         "<html><head><title>First</title></head><body>First</body></html>",
@@ -757,8 +850,13 @@ class BottomWebViewDialogShowTest {
                     browser.dialog?.isShowing != true && lower.dialog?.isShowing == true
                 })
                 scenario!!.onActivity {
+                    assertFalse((lower.requireDialog() as BottomSheetDialog).behavior.isHideable)
+                }
+                edgeBack(lower)
+                assertTrue("Back must dismiss a non-hideable sheet, not just collapse it",
+                    awaitCondition { lower.dialog?.isShowing != true })
+                scenario!!.onActivity {
                     assertFalse("A dialog back gesture must not finish the host", it.isFinishing)
-                    lower.dismiss()
                 }
             }
         } finally {
