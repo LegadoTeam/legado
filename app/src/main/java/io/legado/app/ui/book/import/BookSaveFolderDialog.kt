@@ -6,8 +6,8 @@ import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.ui.file.HandleFileContract
-import java.io.File
 
 internal fun Context.showBookSaveFolderDialog(
     @StringRes titleRes: Int,
@@ -26,9 +26,8 @@ internal fun Context.showBookSaveFolderDialog(
             }
         }
         .setNegativeButton(R.string.shared_local_books_private) { _, _ ->
-            val directory = Uri.fromFile(File(filesDir, "books"))
-            AppConfig.defaultBookTreeUri = directory.toString()
-            onDefaultOrCancel(directory)
+            AppConfig.defaultBookTreeUri = LocalBookStorage.APP_FOLDER
+            onDefaultOrCancel(LocalBookStorage.defaultUri)
         }
         .setOnCancelListener { onDefaultOrCancel(null) }
         .show()

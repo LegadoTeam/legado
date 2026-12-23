@@ -107,6 +107,10 @@
             android:title="@string/book_tree_uri_t" />
 
         <io.legado.app.lib.prefs.Preference
+            android:key="moveLegacyBooks"
+            android:title="@string/move_legacy_books" />
+
+        <io.legado.app.lib.prefs.Preference
             android:key="sourceEditMaxLine"
             android:title="@string/source_edit_text_max_line" />
 
