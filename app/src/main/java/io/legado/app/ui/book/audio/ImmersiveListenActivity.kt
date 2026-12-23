@@ -78,7 +78,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.views.onLongClick
 import java.util.Locale
+import java.lang.reflect.Field
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 正文朗读的沉浸听书界面。
@@ -103,13 +105,18 @@ class ImmersiveListenActivity :
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
     private var dragPercentView: TextView? = null
+    private var dragStartY = 0f
+    private var lastDragY = 0f
+    private var dragStartIndex = 0
+    private var floatFieldSnapshot: Map<String, Float> = emptyMap()
+    private var scrollOffsetField: Field? = null
     private val hideDragPercent = Runnable {
         binding.lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
-            val center = lyricCenterLine()
+            val center = lyricCenterLine().takeIf { it >= 0 } ?: estimateDragLine()
             if (center >= 0 && currentParagraphs.isNotEmpty()) {
                 val percent = (center + 1) * 100 / currentParagraphs.size
                 dragPercentView?.text = "$percent%"
@@ -266,9 +273,20 @@ class ImmersiveListenActivity :
                 MotionEvent.ACTION_DOWN -> {
                     binding.lyricViewX.removeCallbacks(hideDragPercent)
                     binding.lyricViewX.removeCallbacks(updateDragPercent)
+                    dragStartY = event.y
+                    lastDragY = event.y
+                    dragStartIndex = currentSpeechParagraph.coerceAtLeast(0)
+                    scrollOffsetField = null
+                    floatFieldSnapshot = floatFields().mapNotNull { field ->
+                        runCatching {
+                            field.isAccessible = true
+                            field.name to (field.get(binding.lyricViewX) as Float)
+                        }.getOrNull()
+                    }.toMap()
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    lastDragY = event.y
                     if (currentParagraphs.isNotEmpty()) {
                         overlay.visible()
                         updateDragPercent.run()
@@ -284,28 +302,69 @@ class ImmersiveListenActivity :
         }
     }
 
+    private fun floatFields(): List<Field> =
+        binding.lyricViewX.javaClass.declaredFields
+            .filter { it.type == Float::class.javaPrimitiveType }
+
     /**
-     * 与听书时间线一致：取横线停留的中心行（LyricViewX 绘制时间线时使用的 centerLine）
+     * R8 会混淆 LyricViewX 的私有字段名，按拖动期间变化幅度定位真正的滚动偏移字段。
+     */
+    private fun findScrollOffset(): Float? {
+        val populated = binding.lyricViewX.getLyricEntryList()
+            .mapNotNull { it.offset.takeIf { offset -> offset != Float.MIN_VALUE } }
+        val minOffset = populated.minOrNull()
+        val maxOffset = populated.maxOrNull()
+        if (scrollOffsetField == null) {
+            var bestDelta = 0f
+            floatFields().forEach { field ->
+                val initial = floatFieldSnapshot[field.name] ?: return@forEach
+                val current = runCatching {
+                    field.isAccessible = true
+                    field.get(binding.lyricViewX) as Float
+                }.getOrNull() ?: return@forEach
+                if (minOffset != null && maxOffset != null &&
+                    (current < minOffset - 100f || current > maxOffset + 100f)
+                ) return@forEach
+                val delta = abs(current - initial)
+                if (delta > bestDelta) {
+                    bestDelta = delta
+                    scrollOffsetField = field
+                }
+            }
+        }
+        return scrollOffsetField?.let { field ->
+            runCatching {
+                field.isAccessible = true
+                field.get(binding.lyricViewX) as Float
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * 与听书时间线一致：横线所在中心行即距当前滚动偏移最近的字幕行。
      */
     private fun lyricCenterLine(): Int {
         val entries = binding.lyricViewX.getLyricEntryList()
         if (entries.isEmpty()) return -1
-        val offset = runCatching {
-            val field = binding.lyricViewX.javaClass.getDeclaredField("mOffset")
-            field.isAccessible = true
-            field.get(binding.lyricViewX) as Float
-        }.getOrNull() ?: return -1
-        var center = 0
+        val scrollOffset = findScrollOffset() ?: return -1
+        var center = -1
         var minDistance = Float.MAX_VALUE
         entries.forEachIndexed { index, entry ->
             if (entry.offset == Float.MIN_VALUE) return@forEachIndexed
-            val distance = abs(offset - entry.offset)
+            val distance = abs(scrollOffset - entry.offset)
             if (distance < minDistance) {
                 minDistance = distance
                 center = index
             }
         }
-        return center.coerceIn(0, entries.lastIndex)
+        return center
+    }
+
+    private fun estimateDragLine(): Int {
+        if (currentParagraphs.isEmpty()) return -1
+        val lineHeight = 50f + 24f.dpToPx()
+        val delta = (dragStartY - lastDragY) / lineHeight
+        return (dragStartIndex + delta.roundToInt()).coerceIn(0, currentParagraphs.lastIndex)
     }
 
     private fun initListener() {
