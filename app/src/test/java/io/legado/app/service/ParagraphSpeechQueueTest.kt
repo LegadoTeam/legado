@@ -52,6 +52,15 @@ class ParagraphSpeechQueueTest {
     }
 
     @Test
+    fun oversizedItemKeepsCanonicalOffsetsAtCommaBoundaries() {
+        val item = text("comma", "跨页读完，下一句接着读", 50)
+        val queue = ParagraphSpeechQueue.build(listOf(item), 7)
+        assertEquals(listOf("跨页读完，", "下一句接着读"), queue.map { it.text })
+        assertEquals(55, item.canonicalPositionAt(queue.last().textStart))
+        assertEquals(queue, ParagraphSpeechQueue.buildPrefetch(listOf(item), 7))
+    }
+
+    @Test
     fun chunksNeverSplitSurrogatePairs() {
         val item = text("emoji", "甲😀乙😀丙", 0)
         val queue = ParagraphSpeechQueue.build(listOf(item), 2)

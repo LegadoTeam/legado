@@ -28,4 +28,13 @@ class SpeechChunkTest {
         assertEquals(6, speechChunkEnd("hello world", 0, 8))
         assertEquals(4, speechChunkEnd("第一句。下一句还没读完", 0, 7))
     }
+
+    @Test fun requiredSplitUsesCommasWithinTheRemainingTextOnly() {
+        val text = "第一段。第二段，后面还很长"
+        assertEquals(8, speechChunkEnd(text, 4, 6))
+        assertEquals(12, speechChunkEnd(text, 8, 4))
+        assertEquals(text.length, speechChunkEnd(text, 8, Int.MAX_VALUE))
+        assertEquals(5, speechChunkEnd("part,another part", 0, 8))
+        assertEquals(3, speechChunkEnd("共计，1,234.56元整", 0, 10))
+    }
 }
