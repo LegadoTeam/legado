@@ -1083,6 +1083,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.pageTouchSlop, value)
         }
 
+    val simulationCancelOnReverse: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.simulationCancelOnReverse, false)
+
     var pageTouchClick: Int
         get() = appCtx.getPrefInt(PreferKey.pageTouchClick, 0)
         set(value) {
