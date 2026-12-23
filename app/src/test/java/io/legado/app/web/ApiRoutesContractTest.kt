@@ -45,37 +45,13 @@ class ApiRoutesContractTest {
     }
 
     @Test
-    fun `token protection matches the documented route set`() {
-        val protected = ApiRoutes.routes
-            .filter { it.auth == ApiRoutes.Auth.TOKEN }
-            .map { it.path }
-            .toSet()
-        val expected = setOf(
-            "/saveBookSource",
-            "/saveBookSources",
-            "/saveJsSource",
-            "/deleteBookSources",
-            "/startBookSourceCheck",
-            "/stopBookSourceCheck",
-            "/getBookSourceCheckStates",
-            "/getBookSourcesForManagement",
-            "/saveRssSource",
-            "/saveRssSources",
-            "/deleteRssSources",
-            "/saveReplaceRule",
-            "/deleteReplaceRule",
-            "/testReplaceRule",
-            "/getHttpLogs",
-            "/getHttpLog",
-            "/openLegacyReview",
-            "/runLegacyReview",
-            "/backup",
-            "/restoreBackup",
-            "/restoreBackupFromUrl",
-            "/searchBook",
-        )
-
-        assertEquals(expected, protected)
+    fun `authentication precedes all dispatch including files and websocket upgrades`() {
+        val http = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
+        val ws = readProjectFile("app/src/main/java/io/legado/app/web/WebSocketServer.kt")
+        for (operation in listOf("WebService.serve()", "session.parseBody", "assetsWeb.getResponse", "uri == \"/llms.txt\"")) {
+            assertTrue(http.indexOf("access.check(session)") in 0 until http.indexOf(operation))
+        }
+        assertTrue(ws.indexOf("access.check(session, socket = true)") in 0 until ws.indexOf("super.serve(session)"))
     }
 
     @Test
@@ -122,7 +98,7 @@ class ApiRoutesContractTest {
 
     @Test
     fun `llms txt documents every route`() {
-        val text = ApiRoutes.renderLlmsTxt(tokenRequired = true)
+        val text = ApiRoutes.renderLlmsTxt()
 
         ApiRoutes.routes.forEach { route ->
             assertTrue("llms.txt 缺少 ${route.path}", text.contains(route.path))

@@ -81,11 +81,12 @@ class OtherConfigFragment : PreferenceFragment(),
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
         val startupPrefs = ServiceAutoStart.preferences(requireContext())
-        for (key in listOf(PreferKey.webServiceAutoStart, PreferKey.mcpServiceAutoStart)) {
+        for (key in listOf(PreferKey.webServiceAutoStart, PreferKey.mcpServiceAutoStart, PreferKey.webLanAccess)) {
             findPreference<SwitchPreference>(key)?.apply {
                 isChecked = startupPrefs.getBoolean(key, false)
                 setOnPreferenceChangeListener { _, enabled ->
                     startupPrefs.edit().putBoolean(key, enabled == true).apply()
+                    if (key == PreferKey.webLanAccess && WebService.isRun) WebService.start(requireContext())
                     true
                 }
             }
@@ -94,6 +95,7 @@ class OtherConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.preDownloadNum, AppConfig.preDownloadNum.toString())
         upPreferenceSummary(PreferKey.threadCount, AppConfig.threadCount.toString())
         upPreferenceSummary(PreferKey.webPort, AppConfig.webPort.toString())
+        upPreferenceSummary(PreferKey.webSessionMinutes, AppConfig.webSessionMinutes.toString())
         upPreferenceSummary(PreferKey.mcpPort, AppConfig.mcpPort.toString())
         findPreference<EditTextPreference>(PreferKey.jsSourceApiTokenManual)?.let { preference ->
             preference.isPersistent = false
@@ -104,6 +106,7 @@ class OtherConfigFragment : PreferenceFragment(),
                     toastOnUi(R.string.js_source_api_token_save_failed)
                     return@setOnPreferenceChangeListener false
                 }
+                if (WebService.isRun) WebService.start(requireContext())
                 preference.text = AppConfig.manualJsSourceApiToken.orEmpty()
                 upManualTokenSummary(preference)
                 upCurrentTokenSummary()
@@ -204,6 +207,13 @@ class OtherConfigFragment : PreferenceFragment(),
                     AppConfig.threadCount = it
                 }
 
+            PreferKey.webSessionMinutes -> NumberPickerDialog(requireContext())
+                .setTitle(getString(R.string.web_session_minutes))
+                .setMaxValue(10080)
+                .setMinValue(1)
+                .setValue(AppConfig.webSessionMinutes)
+                .show { AppConfig.webSessionMinutes = it }
+
             PreferKey.webPort -> NumberPickerDialog(requireContext())
                 .setTitle(getString(R.string.web_port_title))
                 .setMaxValue(60000)
@@ -273,12 +283,14 @@ class OtherConfigFragment : PreferenceFragment(),
                 postEvent(PreferKey.threadCount, "")
             }
 
+            PreferKey.webSessionMinutes -> {
+                upPreferenceSummary(key, AppConfig.webSessionMinutes.toString())
+                if (WebService.isRun) WebService.start(requireContext())
+            }
+
             PreferKey.webPort -> {
                 upPreferenceSummary(key, AppConfig.webPort.toString())
-                if (WebService.isRun) {
-                    WebService.stop(requireContext())
-                    WebService.start(requireContext())
-                }
+                if (WebService.isRun) WebService.start(requireContext())
             }
 
             PreferKey.mcpPort -> {
@@ -289,10 +301,6 @@ class OtherConfigFragment : PreferenceFragment(),
             }
 
             PreferKey.jsSourceApiTokenRequired -> {
-                if (WebService.isRun) {
-                    WebService.stop(requireContext())
-                    WebService.start(requireContext())
-                }
                 if (McpService.isRun) {
                     McpService.restart(requireContext())
                 }
@@ -411,6 +419,7 @@ class OtherConfigFragment : PreferenceFragment(),
 
             PreferKey.threadCount -> preference.summary = getString(R.string.threads_num, value)
             PreferKey.webPort -> preference.summary = getString(R.string.web_port_summary, value)
+            PreferKey.webSessionMinutes -> preference.summary = getString(R.string.web_session_summary, value)
             PreferKey.mcpPort -> preference.summary = getString(R.string.mcp_port_summary, value)
             PreferKey.bitmapCacheSize -> preference.summary =
                 getString(R.string.bitmap_cache_size_summary, value)

@@ -1,4 +1,5 @@
 import type { AxiosResponse } from 'axios'
+import { isAxiosError } from 'axios'
 import type { LeagdoApiResponse } from './api'
 import API, {
   setWebsocketOnError,
@@ -50,6 +51,13 @@ const responseCheckInterceptor = (resp: AxiosResponse) => {
 
 const axiosErrorInterceptor = (err: unknown) => {
   if (err === 'cancel' || err === 'close') throw err
+  if (isAxiosError(err)) {
+    if (err.response?.status === 401) throw err
+    if (err.response?.status === 403) {
+      notification.error(err.response.data?.errorMsg || '禁止访问')
+      throw err
+    }
+  }
   notification.error({
     message: '后端连接失败，请检查阅读WEB服务或者设置其它可用链接',
     grouping: true,

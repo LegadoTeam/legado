@@ -41,42 +41,34 @@ import java.net.URL
 import java.util.UUID
 import kotlin.system.exitProcess
 
-class HttpServer(port: Int) : NanoHTTPD(port) {
+internal class HttpServer(private val access: WebAccess) : NanoHTTPD(access.address, access.port) {
     private val assetsWeb = AssetsWeb("web")
 
     override fun serve(session: IHTTPSession): Response {
+        access.check(session)?.let { return it }
         WebService.serve()
         var returnData: ReturnData? = null
         var shouldCloseConnection = false
         val ct = ContentType(session.headers["content-type"]).tryUTF8()
         session.headers["content-type"] = ct.contentTypeHeader
         var uri = session.uri
-        val logQuery = if (uri == "/legacyReviewPage") "<redacted>" else session.queryParameterString
 
         val startAt = System.currentTimeMillis()
         LogUtils.d(TAG) {
-            "${session.method.name} - $uri - $logQuery - Start($startAt)"
+            "${session.method.name} - $uri - Start($startAt)"
         }
 
         if ((session.method == Method.GET || session.method == Method.HEAD) && uri == "/llms.txt") {
             return newFixedLengthResponse(
                 Response.Status.OK,
                 "text/plain; charset=utf-8",
-                ApiRoutes.renderLlmsTxt(AppConfig.jsSourceApiTokenRequired)
+                ApiRoutes.renderLlmsTxt()
             ).apply {
-                addWebHeaders(session.headers["origin"], uri)
-                addHeader("Cache-Control", "no-store")
+                addWebHeaders(uri)
             }
         }
 
         if (session.method == Method.GET && uri == "/searchBook") {
-            if (!BookSourceController.hasValidJsSourceApiToken(session.headers)) {
-                return jsonResponse(
-                    ReturnData().setErrorMsg("Web 书源访问令牌未配置或不正确"),
-                    session.headers["origin"],
-                    uri,
-                )
-            }
             val parameters = session.parameters
             val result = runBlocking {
                 SearchController.search(
@@ -86,16 +78,12 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                     threadCount = parameters["threadCount"]?.firstOrNull()?.toIntOrNull(),
                 )
             }
-            return jsonResponse(result, session.headers["origin"], uri)
+            return jsonResponse(result, uri)
         }
 
         if (session.method == Method.GET && uri == "/backup") {
             if (!hasValidTokenStrict(session.headers)) {
-                return jsonResponse(
-                    ReturnData().setErrorMsg("备份接口必须携带正确的访问令牌"),
-                    session.headers["origin"],
-                    uri,
-                )
+                return access.forbidden()
             }
             return try {
                 File(appCtx.cacheDir, "lan_backup/send").listFiles()
@@ -104,13 +92,11 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                 val zip = runBlocking { Backup.backupForLanTransferLocked(appCtx) }
                 newChunkedResponse(Response.Status.OK, "application/zip", zip.inputStream()).apply {
                     addHeader("Content-Disposition", "attachment; filename=\"${zip.name}\"")
-                    addHeader("Cache-Control", "no-store")
-                    addWebHeaders(session.headers["origin"], uri)
+                    addWebHeaders(uri)
                 }
             } catch (e: Exception) {
                 jsonResponse(
                     ReturnData().setErrorMsg(e.localizedMessage ?: "生成备份失败"),
-                    session.headers["origin"],
                     uri,
                 )
             }
@@ -118,18 +104,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
 
         try {
             when (session.method) {
-                Method.OPTIONS -> {
-                    val response = newFixedLengthResponse(
-                        Response.Status.OK,
-                        "text/plain; charset=utf-8",
-                        ""
-                    )
-                    response.addHeader("Access-Control-Allow-Methods", "GET, POST")
-                    response.addHeader("Access-Control-Allow-Headers", "content-type, x-legado-token")
-                    response.addWebHeaders(session.headers["origin"], uri)
-                    //response.addHeader("Access-Control-Max-Age", "3600");
-                    return response
-                }
+                Method.OPTIONS -> return access.forbidden()
 
                 Method.POST -> {
                     val files = HashMap<String, String>()
@@ -155,6 +130,10 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                     val requestError = earlyError ?: bodyError ?: guardError
                     when {
                         requestError != null -> {
+                            if (guardError != null || (earlyError != null && ApiRoutes.requiresDangerousOps(uri))) {
+                                return jsonResponse(requestError, uri, Response.Status.FORBIDDEN)
+                                    .apply { closeConnection(true) }
+                            }
                             returnData = requestError
                             shouldCloseConnection = true
                         }
@@ -228,47 +207,30 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                 Method.GET -> {
                     val parameters = session.parameters
                     if (uri == "/legacyReviewPage") {
-                        return legacyReviewPageResponse(
-                            ReviewController.getLegacyReviewPage(parameters),
-                            session.headers["origin"],
-                        )
+                        return legacyReviewPageResponse(ReviewController.getLegacyReviewPage(parameters))
                     }
-                    val requestError = if (
-                        ApiRoutes.requiresToken(uri) &&
-                        !BookSourceController.hasValidJsSourceApiToken(session.headers)
-                    ) {
-                        ReturnData().setErrorMsg("Web 书源访问令牌未配置或不正确")
-                    } else {
-                        null
-                    }
-                    if (requestError != null) {
-                        returnData = requestError
-                        shouldCloseConnection = true
-                    } else {
-                        returnData = when (uri) {
-                            "/getBookSource" -> BookSourceController.getSource(parameters)
-                            "/getBookSources" -> BookSourceController.sources
-                            "/getBookSourcesForManagement" -> BookSourceCheckController.sources(parameters)
-                            "/getBookSourceCheckStates" -> BookSourceCheckController.states()
-                            "/getJsSourceApiTokenRequired" ->
-                                BookSourceController.isJsSourceApiTokenRequired
-                            "/getHttpLogs" -> HttpLogController.getLogs(parameters)
-                            "/getHttpLog" -> HttpLogController.getLog(parameters)
-                            "/getBookshelf" -> BookController.bookshelf
-                            "/getChapterList" -> BookController.getChapterList(parameters)
-                            "/refreshToc" -> BookController.refreshToc(parameters)
-                            "/getBookContent" -> BookController.getBookContent(parameters)
-                            "/getReviewSummary" -> ReviewController.getSummary(parameters)
-                            "/getReviewDetail" -> ReviewController.getDetail(parameters)
-                            "/getReviewReplies" -> ReviewController.getReplies(parameters)
-                            "/cover" -> BookController.getCover(parameters)
-                            "/image" -> BookController.getImg(parameters)
-                            "/getReadConfig" -> BookController.getWebReadConfig()
-                            "/getRssSource" -> RssSourceController.getSource(parameters)
-                            "/getRssSources" -> RssSourceController.sources
-                            "/getReplaceRules" -> ReplaceRuleController.allRules
-                            else -> null
-                        }
+                    returnData = when (uri) {
+                        "/getBookSource" -> BookSourceController.getSource(parameters)
+                        "/getBookSources" -> BookSourceController.sources
+                        "/getBookSourcesForManagement" -> BookSourceCheckController.sources(parameters)
+                        "/getBookSourceCheckStates" -> BookSourceCheckController.states()
+                        "/getJsSourceApiTokenRequired" -> ReturnData().setData(true)
+                        "/getHttpLogs" -> HttpLogController.getLogs(parameters)
+                        "/getHttpLog" -> HttpLogController.getLog(parameters)
+                        "/getBookshelf" -> BookController.bookshelf
+                        "/getChapterList" -> BookController.getChapterList(parameters)
+                        "/refreshToc" -> BookController.refreshToc(parameters)
+                        "/getBookContent" -> BookController.getBookContent(parameters)
+                        "/getReviewSummary" -> ReviewController.getSummary(parameters)
+                        "/getReviewDetail" -> ReviewController.getDetail(parameters)
+                        "/getReviewReplies" -> ReviewController.getReplies(parameters)
+                        "/cover" -> BookController.getCover(parameters)
+                        "/image" -> BookController.getImg(parameters)
+                        "/getReadConfig" -> BookController.getWebReadConfig()
+                        "/getRssSource" -> RssSourceController.getSource(parameters)
+                        "/getRssSources" -> RssSourceController.sources
+                        "/getReplaceRules" -> ReplaceRuleController.allRules
+                        else -> null
                     }
                 }
 
@@ -279,7 +241,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                 if (uri.endsWith("/"))
                     uri += "index.html"
                 return assetsWeb.getResponse(uri).apply {
-                    addWebHeaders(session.headers["origin"], uri)
+                    addWebHeaders(uri)
                 }
             }
 
@@ -317,27 +279,26 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                     )
                 }
             }
-            response.addHeader("Access-Control-Allow-Methods", "GET, POST")
-            response.addWebHeaders(session.headers["origin"], uri)
+            response.addWebHeaders(uri)
             if (shouldCloseConnection) {
                 response.closeConnection(true)
             }
             LogUtils.d(TAG) {
-                "${session.method.name} - $uri - $logQuery - End($startAt)"
+                "${session.method.name} - $uri - End($startAt)"
             }
             return response
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             LogUtils.d(TAG) {
-                "${session.method.name} - $uri - $logQuery - Error End($startAt)\n$e\n${e.stackTraceStr}"
+                "${session.method.name} - $uri - Error End($startAt)\n$e\n${e.stackTraceStr}"
             }
             return newFixedLengthResponse(
                 Response.Status.INTERNAL_ERROR,
                 "text/plain; charset=utf-8",
                 e.message ?: "Internal server error"
             ).apply {
-                addWebHeaders(session.headers["origin"], uri)
+                addWebHeaders(uri)
                 closeConnection(true)
             }
         }
@@ -349,7 +310,6 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
         BookSourceController.hasValidJsSourceApiToken(
             headers,
             AppConfig.jsSourceApiToken,
-            true,
         )
 
     /** 不依赖 body 的 POST 校验：尽量在读取请求体之前拒绝 */
@@ -358,7 +318,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
         headers: Map<String, String>,
     ): ReturnData? = when {
         uri == "/saveJsSource" -> {
-            BookSourceController.validateJsSourceRequest(headers)
+            BookSourceController.validateJsSourceBody(headers)
         }
 
         uri != "/saveBookSources" &&
@@ -367,11 +327,6 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
             ReturnData().setErrorMsg(
                 "危险操作必须携带正确的访问令牌（不受访问令牌保护开关影响）"
             )
-        }
-
-        ApiRoutes.requiresToken(uri) &&
-            !BookSourceController.hasValidJsSourceApiToken(headers) -> {
-            ReturnData().setErrorMsg("Web 书源访问令牌未配置或不正确")
         }
 
         uri != "/saveBookSources" &&
@@ -433,14 +388,17 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
     private fun isReplaceImport(session: NanoHTTPD.IHTTPSession): Boolean =
         BookSourceImport.isReplace(session.parameters["mode"]?.firstOrNull())
 
-    private fun jsonResponse(returnData: ReturnData, origin: String?, uri: String): Response =
+    private fun jsonResponse(
+        returnData: ReturnData,
+        uri: String,
+        status: Response.Status = Response.Status.OK,
+    ): Response =
         newFixedLengthResponse(
-            Response.Status.OK,
+            status,
             JSON_MIME,
             GSON.toJson(returnData),
         ).apply {
-            addWebHeaders(origin, uri)
-            addHeader("Cache-Control", "no-store")
+            addWebHeaders(uri)
         }
 
     private suspend fun restoreFromUpload(
@@ -646,25 +604,18 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
                 "form-action 'none'"
     }
 
-    private fun Response.addWebHeaders(origin: String?, uri: String) {
+    private fun Response.addWebHeaders(uri: String) {
         addHeader("X-Content-Type-Options", "nosniff")
-        origin?.let { addHeader("Access-Control-Allow-Origin", it) }
-        if (
-            ApiRoutes.requiresToken(uri) ||
-            uri == "/getJsSourceApiTokenRequired" ||
-            uri == "/llms.txt"
-        ) {
-            addHeader("Cache-Control", "no-store")
-        }
+        addHeader("Cache-Control", "no-store")
+        addHeader("Cross-Origin-Resource-Policy", "same-origin")
+        if (uri != "/legacyReviewPage") addHeader("X-Frame-Options", "SAMEORIGIN")
         if (uri.startsWith("/vue/") && uri.endsWith(".html")) {
-            addHeader("Cache-Control", "no-cache")
             addHeader("Content-Security-Policy", VUE_CONTENT_SECURITY_POLICY)
         }
     }
 
     private fun legacyReviewPageResponse(
         page: ReviewController.LegacyReviewWebPage?,
-        origin: String?,
     ): Response {
         val protectedHtml = page?.html?.let {
             val meta = "<meta http-equiv=\"Content-Security-Policy\" " +
@@ -683,8 +634,7 @@ class HttpServer(port: Int) : NanoHTTPD(port) {
         } else {
             newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", protectedHtml)
         }.apply {
-            addWebHeaders(origin, "/legacyReviewPage")
-            addHeader("Cache-Control", "no-store")
+            addWebHeaders("/legacyReviewPage")
             addHeader("Referrer-Policy", "no-referrer")
             addHeader(
                 "Content-Security-Policy",

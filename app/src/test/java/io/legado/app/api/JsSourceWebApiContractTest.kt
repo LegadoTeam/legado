@@ -30,7 +30,7 @@ class JsSourceWebApiContractTest {
     }
 
     @Test
-    fun `token protection defaults on and restarts active services`() {
+    fun `optional token switch defaults on and only restarts MCP`() {
         val appConfig = readProjectFile(
             "app/src/main/java/io/legado/app/help/config/AppConfig.kt"
         )
@@ -52,8 +52,7 @@ class JsSourceWebApiContractTest {
         )
         assertTrue(protectionPreference.contains("android:defaultValue=\"true\""))
         assertTrue(protectionPreference.contains("android:key=\"jsSourceApiTokenRequired\""))
-        assertTrue(protectionChange.contains("WebService.stop(requireContext())"))
-        assertTrue(protectionChange.contains("WebService.start(requireContext())"))
+        assertFalse(protectionChange.contains("WebService."))
         assertTrue(protectionChange.contains("McpService.restart(requireContext())"))
     }
 
@@ -65,7 +64,7 @@ class JsSourceWebApiContractTest {
             "content-length" to "128",
         )
 
-        assertTrue(BookSourceController.validateJsSourceRequest(validHeaders, "secret") == null)
+        assertTrue(BookSourceController.validateJsSourceBody(validHeaders) == null)
         assertTrue(BookSourceController.hasValidJsSourceApiToken(validHeaders, "secret"))
         assertEquals(
             "legado.token.5Luk54mM",
@@ -96,74 +95,15 @@ class JsSourceWebApiContractTest {
                 "secret",
             )
         )
-        assertFalse(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders - "x-legado-token",
-                "secret",
-            )!!.isSuccess
-        )
-        assertFalse(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders + ("x-legado-token" to "wrong"),
-                "secret",
-            )!!.isSuccess
-        )
-        assertFalse(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders,
-                null,
-            )!!.isSuccess
-        )
-        assertTrue(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders - "x-legado-token",
-                null,
-                tokenRequired = false,
-            ) == null
-        )
-        assertTrue(
-            BookSourceController.hasValidJsSourceApiToken(
-                emptyMap(),
-                null,
-                tokenRequired = false,
-            )
-        )
-        assertTrue(
-            BookSourceController.hasValidJsSourceWebSocketProtocol(
-                mapOf("sec-websocket-protocol" to "legado"),
-                null,
-                tokenRequired = false,
-            )
-        )
-        assertFalse(
-            BookSourceController.hasValidJsSourceWebSocketProtocol(
-                emptyMap(),
-                null,
-                tokenRequired = false,
-            )
-        )
-        assertTrue(
-            BookSourceController.hasValidJsSourceWebSocketProtocol(
-                mapOf("sec-websocket-protocol" to "legado, legado.token.stale"),
-                null,
-                tokenRequired = false,
-            )
-        )
-        assertFalse(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders + ("content-length" to "1048577"),
-                "secret",
-            )!!.isSuccess
-        )
-        assertFalse(
-            BookSourceController.validateJsSourceRequest(
-                validHeaders + ("transfer-encoding" to "chunked"),
-                "secret",
-            )!!.isSuccess
-        )
+        assertFalse(BookSourceController.hasValidJsSourceApiToken(emptyMap(), "secret"))
+        assertFalse(BookSourceController.hasValidJsSourceApiToken(validHeaders, "other"))
+        assertFalse(BookSourceController.hasValidJsSourceApiToken(validHeaders, null))
+        assertFalse(BookSourceController.hasValidJsSourceWebSocketProtocol(emptyMap(), null))
+        assertFalse(BookSourceController.validateJsSourceBody(validHeaders + ("content-length" to "1048577"))!!.isSuccess)
+        assertFalse(BookSourceController.validateJsSourceBody(validHeaders + ("transfer-encoding" to "chunked"))!!.isSuccess)
 
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val validationIndex = server.indexOf("validateJsSourceRequest(")
+        val validationIndex = server.indexOf("validateJsSourceBody(")
         val parseBodyIndex = server.indexOf("session.parseBody(files)")
         assertTrue(validationIndex >= 0)
         assertTrue(parseBodyIndex >= 0)
@@ -177,8 +117,8 @@ class JsSourceWebApiContractTest {
         assertTrue(server.contains("/deleteBookSources"))
         assertTrue(server.contains("/saveRssSource"))
         assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken"))
-        assertFalse(server.contains("WebOriginPolicy"))
-        val protectedRouteCheck = server.indexOf("ApiRoutes.requiresToken(uri)")
+        assertFalse(server.contains("Access-Control-Allow-Origin"))
+        val protectedRouteCheck = server.indexOf("access.check(session)")
         assertTrue(protectedRouteCheck >= 0)
         assertTrue(protectedRouteCheck < parseBodyIndex)
     }
@@ -208,15 +148,15 @@ class JsSourceWebApiContractTest {
         val genericCatch = server.indexOf("catch (e: Exception)", cancellationCatch)
 
         assertTrue(genericCatch > cancellationCatch)
-        assertTrue(server.contains("x-legado-token"))
+        val access = readProjectFile("app/src/main/java/io/legado/app/web/WebAccess.kt")
+        assertTrue(access.contains("x-legado-token"))
         val webSocketServer = readProjectFile(
             "app/src/main/java/io/legado/app/web/WebSocketServer.kt"
         )
-        assertFalse(webSocketServer.contains("WebOriginPolicy"))
-        assertFalse(webSocketServer.contains("tokenRequired"))
-        assertTrue(webSocketServer.contains("hasValidJsSourceWebSocketProtocol"))
+        assertFalse(access.contains("jsSourceApiTokenRequired"))
+        assertTrue(access.contains("hasValidJsSourceWebSocketProtocol"))
         assertTrue(webSocketServer.contains("override fun serve"))
-        assertTrue(webSocketServer.contains("Response.Status.FORBIDDEN"))
+        assertTrue(webSocketServer.contains("access.check(session, socket = true)"))
         assertTrue(webSocketServer.contains("\"/searchBook\""))
         val bookSearchWebSocket = readProjectFile(
             "app/src/main/java/io/legado/app/web/socket/BookSearchWebSocket.kt"
@@ -286,27 +226,15 @@ class JsSourceWebApiContractTest {
     @Test
     fun `HTTP log read routes require the source API token`() {
         val server = readProjectFile("app/src/main/java/io/legado/app/web/HttpServer.kt")
-        val tokenCheck = server.indexOf("ApiRoutes.requiresToken(uri)")
+        val tokenCheck = server.indexOf("access.check(session)")
         val logsRoute = server.indexOf("\"/getHttpLogs\" -> HttpLogController.getLogs")
         val detailRoute = server.indexOf("\"/getHttpLog\" -> HttpLogController.getLog")
 
         assertTrue(tokenCheck >= 0)
         assertTrue(logsRoute > tokenCheck)
         assertTrue(detailRoute > tokenCheck)
-        assertTrue(server.contains("BookSourceController.hasValidJsSourceApiToken(session.headers)"))
         assertFalse(server.contains("PROTECTED_HTTP_LOG_READ_ROUTES"))
-        val getBranch = server.substringAfter("Method.GET ->")
-            .substringBefore("else -> Unit")
-        val rejectionBranch = getBranch.substringAfter("if (requestError != null)")
-            .substringBefore("} else")
-        assertTrue(rejectionBranch.contains("shouldCloseConnection = true"))
-        val optionsBranch = server.substringAfter("Method.OPTIONS ->")
-            .substringBefore("Method.POST ->")
-        assertTrue(
-            optionsBranch.contains(
-                "response.addHeader(\"Access-Control-Allow-Methods\", \"GET, POST\")"
-            )
-        )
+        assertTrue(server.contains("Method.OPTIONS -> return access.forbidden()"))
         val webHeaders = server.substringAfter("private fun Response.addWebHeaders")
         assertTrue(webHeaders.contains("addHeader(\"Cache-Control\", \"no-store\")"))
         assertFalse(server.contains("/setHttpLogRecording"))
@@ -338,7 +266,7 @@ class JsSourceWebApiContractTest {
         val webAxios = readProjectFile("modules/web/src/api/axios.ts")
         val webApi = readProjectFile("modules/web/src/api/api.ts")
         val webShelf = readProjectFile("modules/web/src/views/BookShelf.vue")
-        val sourceToken = readProjectFile("modules/web/src/api/sourceToken.ts")
+        val session = readProjectFile("modules/web/src/api/session.ts")
         val sourceEditor = readProjectFile("modules/web/src/views/SourceEditor.vue")
         val chapterContent = readProjectFile("modules/web/src/components/ChapterContent.vue")
         val apiIndex = readProjectFile("modules/web/src/api/index.ts")
@@ -358,7 +286,7 @@ class JsSourceWebApiContractTest {
         assertTrue(api.contains("不会进入应用备份"))
         assertTrue(api.contains("浏览器同源状态不作为身份凭据"))
         assertTrue(api.contains("旧 JSON 书源写入接口"))
-        assertTrue(api.contains("当前浏览器标签页会话"))
+        assertTrue(api.contains("HttpOnly"))
         assertTrue(api.contains("可信局域网"))
         assertTrue(api.contains("关闭访问令牌保护"))
         assertTrue(api.contains("/getHttpLogs?limit=50"))
@@ -374,34 +302,26 @@ class JsSourceWebApiContractTest {
         assertTrue(extractionRules.contains("js_source_api_credentials.xml"))
         assertTrue(extractionRules.contains("js_source_api_credentials.xml.bak"))
         assertTrue(webAxios.contains("X-Legado-Token"))
-        assertTrue(webAxios.contains("requestSourceApiToken"))
-        assertFalse(sourceToken.contains("localStorage.setItem"))
-        assertFalse(sourceToken.contains("localStorage.getItem"))
-        assertTrue(sourceToken.contains("localStorage.removeItem('apiToken')"))
-        assertTrue(sourceToken.contains("sessionStorage.getItem"))
-        assertTrue(sourceToken.contains("sessionStorage.setItem"))
-        assertTrue(sourceToken.contains("sessionStorage.removeItem"))
-        assertTrue(sourceToken.contains("bindSourceApiTokenEndpoint"))
-        assertTrue(sourceToken.contains("sourceApiEndpoint !== endpoint"))
-        assertTrue(webApi.contains("bindSourceApiTokenEndpoint(nextHttpEntryPoint)"))
-        assertTrue(sourceToken.contains("sourceApiTokenWebSocketProtocol"))
-        assertTrue(sourceToken.contains("getJsSourceApiTokenRequired"))
-        assertTrue(sourceToken.contains("cache: 'no-store'"))
+        assertTrue(webAxios.contains("strictPaths.has(url.pathname)"))
+        assertFalse(webAxios.contains("Storage.setItem"))
+        assertTrue(webAxios.contains("localStorage.removeItem('apiToken')"))
+        assertTrue(webAxios.contains("sessionStorage.removeItem('sourceApiToken')"))
+        assertTrue(webAxios.contains("url.origin !== location.origin"))
+        assertTrue(session.contains("getJsSourceApiTokenRequired"))
+        assertTrue(session.contains("cache: 'no-store'"))
+        assertTrue(session.contains("status === 401"))
         assertFalse(webApi.contains("apiToken_localStorage_key"))
-        assertTrue(webApi.contains("token: string | undefined"))
-        assertTrue(webApi.contains("sourceApiTokenWebSocketProtocols(token)"))
-        assertTrue(sourceToken.contains("Web 与 MCP 访问令牌"))
-        assertTrue(webShelf.contains("requestSourceApiToken({ remember: false })"))
-        assertTrue(sourceEditor.contains("v-if=\"authorized\""))
-        assertTrue(sourceEditor.contains("await requestSourceApiToken()"))
-        assertFalse(sourceEditor.contains("onUnmounted(clearSourceApiToken)"))
+        assertFalse(webApi.contains("sourceApiTokenWebSocketProtocols"))
+        assertTrue(webApi.contains("new WebSocket(url, 'legado')"))
+        assertTrue(webShelf.contains("action=\"/logout\""))
+        assertFalse(sourceEditor.contains("requestSourceApiToken"))
         assertTrue(chapterContent.contains("DOMPurify.sanitize"))
         assertTrue(apiIndex.contains("url.pathname += '/'"))
         assertTrue(server.contains("application/json; charset=utf-8"))
         assertTrue(server.contains("X-Content-Type-Options"))
         assertTrue(server.contains("Content-Security-Policy"))
         assertTrue(server.contains("/getJsSourceApiTokenRequired"))
-        assertTrue(server.contains("uri == \"/getJsSourceApiTokenRequired\""))
+        assertTrue(server.contains("\"/getJsSourceApiTokenRequired\" -> ReturnData().setData(true)"))
     }
 
     @Test
