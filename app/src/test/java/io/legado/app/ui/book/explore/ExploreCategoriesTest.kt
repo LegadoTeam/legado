@@ -60,7 +60,7 @@ class ExploreCategoriesTest {
     @Test
     fun `category rows use rounded pills without residual clicked state`() {
         val activity = source("ui/book/explore/ExploreShowActivity.kt")
-        assertTrue(activity.contains("cornerRadius = 16f.dpToPx()"))
+        assertTrue(activity.contains("val radius = 16f.dpToPx()"))
         assertTrue(activity.contains("setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())"))
         assertTrue(activity.contains("createCategoryTabTextColors()"))
         assertTrue(activity.contains("arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())"))

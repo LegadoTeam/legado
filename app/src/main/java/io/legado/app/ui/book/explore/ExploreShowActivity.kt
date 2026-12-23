@@ -181,6 +181,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
+                    topMargin = 6.dpToPx()
                     bottomMargin = 6.dpToPx()
                 }
             }
@@ -256,7 +257,25 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private fun updateCategorySelection() {
         clearCategorySelection()
         val selected = viewModel.categoryData.value
-        categoryTabs.firstOrNull { it.first == selected }?.second?.isSelected = true
+        categoryTabs.firstOrNull { it.first == selected }?.second?.let { tab ->
+            tab.isSelected = true
+            scrollTabIntoView(tab)
+        }
+    }
+
+    /** 把选中的分类胶囊滚动到所属行的可视区内，避免停在屏幕外需要手动滑动。 */
+    private fun scrollTabIntoView(tab: TextView) {
+        val rowLayout = tab.parent as? ViewGroup ?: return
+        val scrollView = rowLayout.parent as? HorizontalScrollView ?: return
+        if (!tab.isLaidOut) return
+        val tabLeft = tab.left
+        val tabRight = tab.right
+        val viewLeft = scrollView.scrollX
+        val viewRight = viewLeft + scrollView.width
+        when {
+            tabLeft < viewLeft -> scrollView.smoothScrollTo(tabLeft, 0)
+            tabRight > viewRight -> scrollView.smoothScrollTo(tabRight - scrollView.width, 0)
+        }
     }
 
     private fun clearCategorySelection() {

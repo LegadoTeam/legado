@@ -544,6 +544,12 @@ class BackupConfigFragment : PreferenceFragment(),
                 override fun isEnabled(position: Int): Boolean {
                     return position != localBooksIndex || checkedItems[bookshelfIndex]
                 }
+
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                    val view = baseAdapter.getView(position, convertView, parent)
+                    view.alpha = if (isEnabled(position)) 1f else 0.38f
+                    return view
+                }
             }
         }
     }
