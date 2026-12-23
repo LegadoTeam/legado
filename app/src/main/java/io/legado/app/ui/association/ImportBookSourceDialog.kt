@@ -324,8 +324,12 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                 item.isChecked = !item.isChecked
                 AppConfig.importRememberGroup = item.isChecked
                 if (item.isChecked) {
-                    AppConfig.importLastGroup = viewModel.groupName
-                    AppConfig.importLastGroupAdd = viewModel.isAddGroup
+                    AppConfig.setImportLastGroup(
+                        AppConfig.ImportGroupType.BOOK_SOURCE, viewModel.groupName
+                    )
+                    AppConfig.setImportLastGroupAdd(
+                        AppConfig.ImportGroupType.BOOK_SOURCE, viewModel.isAddGroup
+                    )
                 } else {
                     viewModel.groupName = null
                     viewModel.isAddGroup = false
@@ -358,8 +362,12 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                 viewModel.isAddGroup = alertBinding.swAddGroup.isChecked
                 viewModel.groupName = alertBinding.editView.text?.toString()
                 if (AppConfig.importRememberGroup) {
-                    AppConfig.importLastGroup = viewModel.groupName
-                    AppConfig.importLastGroupAdd = viewModel.isAddGroup
+                    AppConfig.setImportLastGroup(
+                        AppConfig.ImportGroupType.BOOK_SOURCE, viewModel.groupName
+                    )
+                    AppConfig.setImportLastGroupAdd(
+                        AppConfig.ImportGroupType.BOOK_SOURCE, viewModel.isAddGroup
+                    )
                 }
                 updateGroupMenu()
             }

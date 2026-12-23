@@ -36,6 +36,7 @@ import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCacheManager
+import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.LauncherIconHelp
@@ -72,6 +73,7 @@ import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -486,6 +488,11 @@ object Restore {
         //AppWebDav.downBgs()
         restoredPreferences?.let { map ->
             val edit = appCtx.defaultSharedPreferences.edit()
+            // 记录恢复前的 WebDAV 配置，恢复后用于判断授权缓存是否需要联网刷新
+            val oldWebDavAccount = appCtx.getPrefString(PreferKey.webDavAccount)
+            val oldWebDavPassword = appCtx.getPrefString(PreferKey.webDavPassword)
+            val oldWebDavUrl = appCtx.getPrefString(PreferKey.webDavUrl)
+            val oldWebDavDir = appCtx.getPrefString(PreferKey.webDavDir)
 
             map.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
@@ -597,6 +604,21 @@ object Restore {
                 edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             edit.apply()
+            // 仅当备份改动了 WebDAV 账号/密码/地址/目录时才刷新授权；
+            // WebDAV 配置未变化时不刷新，避免校验失败误删本机保存的密码。
+            val webDavConfigChanged = oldWebDavAccount != appCtx.getPrefString(PreferKey.webDavAccount) ||
+                oldWebDavPassword != appCtx.getPrefString(PreferKey.webDavPassword) ||
+                oldWebDavUrl != appCtx.getPrefString(PreferKey.webDavUrl) ||
+                oldWebDavDir != appCtx.getPrefString(PreferKey.webDavDir)
+            if (webDavConfigChanged) {
+                withContext(IO) {
+                    kotlin.runCatching {
+                        AppWebDav.upConfig()
+                    }.onFailure {
+                        AppLog.put("恢复后刷新 WebDAV 配置出错\n${it.localizedMessage}", it)
+                    }
+                }
+            }
         }
         restoredVideoPreferences?.let { map ->
             appCtx.getSharedPreferences(VIDEO_PREF_NAME, Context.MODE_PRIVATE).edit().apply {

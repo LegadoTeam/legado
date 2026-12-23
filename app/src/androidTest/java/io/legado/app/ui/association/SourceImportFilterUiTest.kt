@@ -65,7 +65,10 @@ class SourceImportFilterUiTest {
     private val context = instrumentation.targetContext
     private val prefs = context.defaultSharedPreferences
     private val prefKeys = listOf(PreferKey.importReplaceSource, PreferKey.importRememberGroup,
-        PreferKey.importLastGroup, PreferKey.importLastGroupAdd, PreferKey.autoBackup)
+        PreferKey.importLastGroup, PreferKey.importLastGroupAdd,
+        PreferKey.importLastGroupBookSource, PreferKey.importLastGroupBookSourceAdd,
+        PreferKey.importLastGroupRssSource, PreferKey.importLastGroupRssSourceAdd,
+        PreferKey.autoBackup)
     private val savedPrefs = prefKeys.associateWith { prefs.all[it] }
     private val savedRules = appDb.replaceRuleDao.findEnabledBySourceScope()
     private val id = UUID.randomUUID().toString()
@@ -76,7 +79,12 @@ class SourceImportFilterUiTest {
 
     @Before fun setUp() {
         prefs.edit().remove(PreferKey.importRememberGroup).remove(PreferKey.importLastGroup)
-            .remove(PreferKey.importLastGroupAdd).putBoolean(PreferKey.importReplaceSource, false)
+            .remove(PreferKey.importLastGroupAdd)
+            .remove(PreferKey.importLastGroupBookSource)
+            .remove(PreferKey.importLastGroupBookSourceAdd)
+            .remove(PreferKey.importLastGroupRssSource)
+            .remove(PreferKey.importLastGroupRssSourceAdd)
+            .putBoolean(PreferKey.importReplaceSource, false)
             .putBoolean(PreferKey.autoBackup, false).commit()
         savedRules.forEach { appDb.replaceRuleDao.insert(it.copy(isEnabled = false)) }
         appDb.replaceRuleDao.insert(rule)
@@ -347,19 +355,21 @@ class SourceImportFilterUiTest {
             })
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
             host.group(longName, false)
-            assertEquals(longName, AppConfig.importLastGroup)
+            assertEquals(longName, AppConfig.importLastGroup(AppConfig.ImportGroupType.RSS_SOURCE))
             host.click(R.id.tv_ok)
             await("Long group name was not imported intact") { storedGroup(true, target) == longName }
         }
     }
 
-    @Test fun groupMemoryIsOptInSharedBetweenBookAndRssAndDisablingClearsIt() {
+    @Test fun groupMemoryIsOptInPerSourceTypeAndDisablingClearsIt() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
         assertFalse("The unset preference must default to OFF", AppConfig.importRememberGroup)
         val first = url("group/default-off")
         withImport(false, listOf(source(false, first))) { host ->
             host.group(null, false)
             host.setGroup("Once", false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("One-time replacement group was not imported") { storedGroup(false, first) == "Once" }
         }
@@ -368,37 +378,41 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             assertTrue(AppConfig.importRememberGroup)
-            host.setGroup("Remember add", true)
-            assertEquals("Remember add", AppConfig.importLastGroup)
-            assertTrue(AppConfig.importLastGroupAdd)
+            host.setGroup("Rss add", true)
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("Remembered add group was not applied") {
-                storedGroup(true, second) == "Original,Remember add"
+                storedGroup(true, second) == "Original,Rss add"
             }
         }
-        val third = url("group/remember-replace")
+        val third = url("group/book-separate")
         withImport(false, listOf(source(false, third))) { host ->
-            host.group("Remember add", true)
-            host.inspectGroupDialog("Remember add", true)
-            screenshot("source-remembered-group-book")
-            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
-            host.setGroup("Remember replace", false)
+            host.group(null, false)
+            host.setGroup("Book replace", false)
+            assertEquals("Book replace", AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
-            await("Remembered replacement group was not applied") {
-                storedGroup(false, third) == "Remember replace"
+            await("Book group was not applied") {
+                storedGroup(false, third) == "Book replace"
             }
         }
-        val fourth = url("group/disable")
+        val fourth = url("group/rss-keeps-own")
         withImport(true, listOf(source(true, fourth))) { host ->
-            host.group("Remember replace", false)
-            host.inspectGroupDialog("Remember replace", false)
+            host.group("Rss add", true)
+            host.inspectGroupDialog("Rss add", true)
             screenshot("source-remembered-group-rss")
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
             assertFalse(AppConfig.importRememberGroup)
-            assertNull(AppConfig.importLastGroup)
-            assertFalse(AppConfig.importLastGroupAdd)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertNull(AppConfig.importLastGroup(rssType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
             await("Disabling memory must preserve the source's own group") {
                 storedGroup(true, fourth) == "Original"
@@ -408,7 +422,77 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun legacyGlobalGroupIsMigratedToPerTypeKeysOnFirstImport() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
+        // 模拟旧版全局分组记忆：仅存旧全局键，新类型键缺失
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-book")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
+            // 迁移完成后旧全局键应被移除
+            assertNull(prefs.getString(PreferKey.importLastGroup, null))
+            assertNull(prefs.getString(PreferKey.importLastGroupAdd, null))
+            host.click(R.id.tv_cancel)
+        }
+        val rssUrl = url("group/legacy-rss")
+        withImport(true, listOf(source(true, rssUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun clearedGroupDoesNotResurrectFromLegacyKeyAfterReopen() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-clear")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            host.setGroup("", false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+        // 重新打开导入弹窗，分组不应再从旧全局键恢复
+        withImport(false, listOf(source(false, url("group/legacy-clear-2")))) { host ->
+            host.group(null, false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun legacyGroupDoesNotOverwriteTypeThatKeptOnlyAddFlag() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        // 书源类型：组名键已清空、仅保留添加方式键；旧全局分组仍在
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .putBoolean(PreferKey.importLastGroupBookSourceAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-mixed")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            // 组名不被旧分组覆盖，保留下来的添加方式标志不被改写
+            host.group(null, true)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
             host.click(R.id.tv_cancel)
         }
     }
@@ -560,8 +644,10 @@ class SourceImportFilterUiTest {
         fun group(expected: String?, add: Boolean) = main {
             assertEquals(expected, if (rss) feed.groupName else book.groupName)
             assertEquals(add, if (rss) feed.isAddGroup else book.isAddGroup)
-            val title = expected?.let { context.getString(R.string.diy_edit_source_group_title, it) }
-                ?.let { if (add) "+$it" else it } ?: context.getString(R.string.diy_source_group)
+            val title = expected?.takeIf { it.isNotBlank() }?.let {
+                val t = context.getString(R.string.diy_edit_source_group_title, it)
+                if (add) "+$t" else t
+            } ?: context.getString(R.string.diy_source_group)
             assertEquals(title, toolbar().menu.findItem(R.id.menu_new_group).title.toString())
             assertEquals(AppConfig.importRememberGroup, toolbar().menu.findItem(R.id.menu_remember_source_group).isChecked)
             assertNull(toolbar().menu.findItem(R.id.menu_remember_source_group).icon)

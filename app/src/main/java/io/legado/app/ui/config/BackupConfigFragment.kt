@@ -156,11 +156,6 @@ class BackupConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.webDavDeviceName, AppConfig.webDavDeviceName)
         upPreferenceSummary(PreferKey.backupPath, getPrefString(PreferKey.backupPath))
         updateAutoBackupSummary()
-        findPreference<io.legado.app.lib.prefs.Preference>("web_dav_restore")
-            ?.onLongClick {
-                restoreFromLocal()
-                true
-            }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -528,9 +523,9 @@ class BackupConfigFragment : PreferenceFragment(),
 
     fun backup() {
         requireContext().selector(R.string.backup, listOf(
-            getString(R.string.backup_local_only), getString(R.string.backup_local_webdav),
+            getString(R.string.backup_local_webdav), getString(R.string.backup_local_only),
         )) { _, index ->
-            manualBackupUploadWebDav = index == 1
+            manualBackupUploadWebDav = index == 0
             startBackup(manualBackupUploadWebDav)
         }
     }
@@ -595,6 +590,21 @@ class BackupConfigFragment : PreferenceFragment(),
     }
 
     fun restore() {
+        requireContext().selector(
+            title = getString(R.string.restore),
+            items = listOf(
+                getString(R.string.restore_from_webdav),
+                getString(R.string.restore_from_local),
+            )
+        ) { _, index ->
+            when (index) {
+                0 -> restoreFromWebDav()
+                1 -> restoreFromLocal()
+            }
+        }
+    }
+
+    private fun restoreFromWebDav() {
         waitDialog.setText(R.string.loading)
         waitDialog.setOnCancelListener {
             restoreJob?.cancel()
