@@ -754,12 +754,27 @@ abstract class BaseReadAloudService : BaseService(),
     fun upTtsProgress(progress: Int) {
         readAloudChapterStart = progress
         // 沉浸听书前台时阅读界面处于暂停状态，此处同步朗读游标到小说阅读进度
-        if (immersiveListenActive && followReadAloudPosition &&
-            textChapter?.chapter?.index == ReadBook.durChapterIndex
-        ) {
+        if (immersiveListenActive && followReadAloudPosition && isProgressTargetCurrent()) {
             ReadBook.durChapterPos = progress
         }
         postEvent(EventBus.TTS_PROGRESS, progress)
+    }
+
+    /**
+     * 朗读进度是否仍属于阅读界面当前这本书的这一章。
+     * 换源后章节序号可能不变，必须连书和章节一起核对，否则旧回调会写进新书。
+     */
+    private fun isProgressTargetCurrent(): Boolean {
+        val speechChapter = textChapter?.chapter ?: return false
+        val readerChapter = ReadBook.curTextChapter?.chapter
+        return canSyncSpeechProgressToReader(
+            speechBookUrl = speechChapter.bookUrl,
+            speechChapterUrl = speechChapter.url,
+            speechChapterIndex = speechChapter.index,
+            readerBookUrl = readerChapter?.bookUrl ?: ReadBook.book?.bookUrl,
+            readerChapterUrl = readerChapter?.url,
+            readerChapterIndex = readerChapter?.index ?: ReadBook.durChapterIndex,
+        )
     }
 
     private fun prevP() {
@@ -1177,30 +1192,24 @@ abstract class BaseReadAloudService : BaseService(),
         }
         // 沉浸听书使用自己的循环设置；普通朗读和音频听书完全不受影响
         if (immersiveListenActive && auto) {
-            when (ImmersiveListenState.playMode) {
-                AudioPlay.PlayMode.SINGLE_LOOP -> {
+            val chapterCount = ReadBook.simulatedChapterSize
+            val currentIndex = speechChapterIndex()
+            // 非末章同样按播放模式决定目标章节，随机模式不再退化成顺序播放
+            val target = resolveImmersiveAutoAdvanceChapter(
+                playMode = ImmersiveListenState.playMode,
+                currentIndex = currentIndex,
+                chapterCount = chapterCount,
+            )
+            if (chapterCount > 0 && target != null) {
+                if (target == currentIndex) {
                     resumeReadAloudInternal()
-                    loadSpeechChapterOnly(speechChapterIndex())
-                    return
+                    loadSpeechChapterOnly(target)
+                } else {
+                    ReadBook.openChapter(target, 0, navigation = true)
+                    ReadAloud.restoreReadAloudFollow()
+                    loadSpeechChapterOnly(target)
                 }
-
-                AudioPlay.PlayMode.LIST_LOOP,
-                AudioPlay.PlayMode.RANDOM -> {
-                    val chapterCount = ReadBook.simulatedChapterSize
-                    if (chapterCount > 0 && speechChapterIndex() >= chapterCount - 1) {
-                        val target = if (ImmersiveListenState.playMode == AudioPlay.PlayMode.RANDOM) {
-                            (0 until chapterCount).random()
-                        } else {
-                            0
-                        }
-                        ReadBook.openChapter(target, 0, navigation = true)
-                        ReadAloud.restoreReadAloudFollow()
-                        loadSpeechChapterOnly(target)
-                        return
-                    }
-                }
-
-                else -> Unit
+                return
             }
         }
         if (paragraphMode) {

@@ -46,6 +46,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.service.AudioPlayService
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.service.resolveSourceChangePlayback
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
@@ -776,6 +777,13 @@ class ImmersiveListenActivity :
         toc: List<BookChapter>,
         onSuccess: () -> Unit,
     ) {
+        // 换源会重建整本书的章节，旧队列里的发声任务已不属于任何有效章节。
+        // 先记下当前是播放还是暂停，并让旧任务作废，避免换源后旧书继续朗读。
+        val playback = resolveSourceChangePlayback(
+            isRun = BaseReadAloudService.isRun,
+            isPlaying = BaseReadAloudService.isPlay(),
+        )
+        if (playback != null) ReadAloud.stop(this)
         lifecycleScope.launch {
             withContext(IO) {
                 ReadBook.upReadTime()
@@ -787,9 +795,8 @@ class ImmersiveListenActivity :
             ReadBook.loadContent(resetPageOffset = true) {
                 onSuccess()
                 upBookInfo()
-                if (BaseReadAloudService.isRun) {
-                    ReadAloud.play(this@ImmersiveListenActivity, play = true)
-                }
+                // 暂停时保持暂停：只重建新书游标，不自动续播
+                playback?.let { ReadAloud.play(this@ImmersiveListenActivity, play = it.play) }
             }
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }
