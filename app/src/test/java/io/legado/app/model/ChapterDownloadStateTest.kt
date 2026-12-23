@@ -12,6 +12,22 @@ import org.junit.Test
 
 class ChapterDownloadStateTest {
     @Test
+    fun `terminal shelf failure cannot consume an explicit request that joined in flight`() {
+        val state = ChapterDownloadState()
+        state.enqueue(1..2, shelfPreload = true)
+        val batch = state.claimBatch(listOf(1, 2), manual = true)
+        assertEquals(2, batch.size)
+        state.enqueue(1..1)
+        val error = Result.failure<String>(IllegalStateException("blocked"))
+        batch.forEach { state.finish(it, error, retryManual = false) }
+        assertEquals(listOf(1), state.waitingIndexes())
+        val explicit = state.claimManual(1)!!
+        assertFalse(explicit.suppressNavigation)
+        state.finish(explicit, error, retryManual = false)
+        assertTrue(state.isIdle)
+    }
+
+    @Test
     fun `mixed cache batches split at claim and explicit downloads take priority in either order`() {
         val state = ChapterDownloadState()
         state.enqueue(2..2)

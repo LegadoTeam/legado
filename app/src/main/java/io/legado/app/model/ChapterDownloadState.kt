@@ -127,7 +127,10 @@ internal class ChapterDownloadState {
                 if (ticket.manualRequested && !manualComplete()) waiting.add(ticket.index)
                 else resourceRefresh.remove(ticket.index)
             } else {
-                if (retryManual && ticket.manualRequested) waiting.add(ticket.index)
+                // An explicit request that arrived during the last shelf attempt still
+                // needs its first attempt with interactive navigation allowed.
+                val promoted = ticket.suppressNavigation && ticket.index !in shelfOnly
+                if (ticket.manualRequested && (retryManual || promoted)) waiting.add(ticket.index)
                 else resourceRefresh.remove(ticket.index)
                 if (fallback) batchFallback.add(ticket.index)
             }
