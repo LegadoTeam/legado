@@ -5,7 +5,6 @@ import android.text.TextUtils
 import io.legado.app.api.ReturnData
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
-import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.model.jsSource.JsSourceUpsert.PayloadIssue
@@ -95,22 +94,8 @@ object BookSourceController {
         }
     }
 
-    fun validateJsSourceRequest(headers: Map<String, String>): ReturnData? =
-        validateJsSourceRequest(
-            headers,
-            AppConfig.jsSourceApiToken,
-            AppConfig.jsSourceApiTokenRequired,
-        )
-
-    internal fun validateJsSourceRequest(
-        headers: Map<String, String>,
-        configuredToken: String?,
-        tokenRequired: Boolean = true,
-    ): ReturnData? {
+    internal fun validateJsSourceBody(headers: Map<String, String>): ReturnData? {
         val returnData = ReturnData()
-        if (!hasValidJsSourceApiToken(headers, configuredToken, tokenRequired)) {
-            return returnData.setErrorMsg("Web 书源访问令牌未配置或不正确")
-        }
         if (headers.header("transfer-encoding") != null) {
             return returnData.setErrorMsg("JS源请求不支持 Transfer-Encoding")
         }
@@ -128,39 +113,21 @@ object BookSourceController {
         return null
     }
 
-    fun hasValidJsSourceApiToken(headers: Map<String, String>): Boolean =
-        hasValidJsSourceApiToken(
-            headers,
-            AppConfig.jsSourceApiToken,
-            AppConfig.jsSourceApiTokenRequired,
-        )
-
     internal fun hasValidJsSourceApiToken(
         headers: Map<String, String>,
         configuredToken: String?,
-        tokenRequired: Boolean = true,
     ): Boolean {
-        if (!tokenRequired) return true
         return matchesJsSourceApiToken(configuredToken, headers.header(JS_SOURCE_TOKEN_HEADER))
     }
-
-    fun hasValidJsSourceWebSocketProtocol(headers: Map<String, String>): Boolean =
-        hasValidJsSourceWebSocketProtocol(
-            headers,
-            AppConfig.jsSourceApiToken,
-            AppConfig.jsSourceApiTokenRequired,
-        )
 
     internal fun hasValidJsSourceWebSocketProtocol(
         headers: Map<String, String>,
         configuredToken: String?,
-        tokenRequired: Boolean = true,
     ): Boolean {
         val protocols = headers.header(JS_SOURCE_WEBSOCKET_PROTOCOL_HEADER)
             ?.split(',')
             ?.map(String::trim)
             ?: return false
-        if (!tokenRequired) return protocols.firstOrNull() == JS_SOURCE_WEBSOCKET_PROTOCOL
         val expected = jsSourceWebSocketProtocol(configuredToken) ?: return false
         if (protocols.size != 2 || protocols.first() != JS_SOURCE_WEBSOCKET_PROTOCOL) {
             return false
@@ -185,9 +152,6 @@ object BookSourceController {
             actual.toByteArray(Charsets.UTF_8),
         )
     }
-
-    val isJsSourceApiTokenRequired: ReturnData
-        get() = ReturnData().setData(AppConfig.jsSourceApiTokenRequired)
 
     private fun Map<String, String>.header(name: String): String? {
         return entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value

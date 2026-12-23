@@ -88,39 +88,29 @@ test('keeps source editor state and mobile controls reachable', () => {
   )
 })
 
-test('keeps a validated source token after debug transport errors', () => {
+test('source debugging uses a session and checks expiry on socket failure', () => {
   const debugView = readSource('components/SourceDebug.vue')
   const api = readSource('api/api.ts')
-  const axios = readSource('api/axios.ts')
   const debugApi = api.slice(
     api.indexOf('const debug = async'),
     api.indexOf('const getProxyCoverUrl'),
   )
 
   assert.match(debugView, /await API\.saveSource[\s\S]*await API\.debug/)
-  assert.doesNotMatch(debugApi, /clearSourceApiToken/)
-  assert.match(axios, /'saveBookSource'[\s\S]*'saveRssSource'/)
-  assert.match(
-    axios,
-    /errorMsg\.includes\('访问令牌'\)[\s\S]*clearSourceApiToken\(\)/,
-  )
+  assert.match(debugApi, /new WebSocket\(url, 'legado'\)/)
+  assert.match(debugApi, /checkSession\(\)/)
+  assert.doesNotMatch(api, /sourceApiToken|requestSourceApiToken/)
 })
 
-test('skips source tokens only when the server disables protection', () => {
-  const token = readSource('api/sourceToken.ts')
-  const api = readSource('api/api.ts')
+test('prompts only for strict operations and never persists the token', () => {
+  const session = readSource('api/session.ts')
   const axios = readSource('api/axios.ts')
 
-  assert.match(token, /getJsSourceApiTokenRequired/)
-  assert.match(token, /cache: 'no-store'/)
-  assert.match(token, /if \(!response\.ok\) return true/)
-  assert.match(token, /catch \{\s*return true\s*\}/)
-  assert.match(token, /if \(!\(await isSourceApiTokenRequired\(\)\)\) return undefined/)
-  assert.match(
-    token,
-    /token \? \['legado', sourceApiTokenWebSocketProtocol\(token\)\] : \['legado'\]/,
-  )
-  assert.match(axios, /if \(token\) config\.headers\.set\('X-Legado-Token', token\)/)
-  assert.match(api, /token: string \| undefined/)
-  assert.match(api, /sourceApiTokenWebSocketProtocols\(token\)/)
+  assert.match(session, /status === 401.*location\.replace\('\/login'\)/)
+  assert.match(axios, /url.origin !== location.origin/)
+  assert.match(axios, /strictPaths.has\(url.pathname\)/)
+  assert.match(axios, /'\/deleteRssSources'/)
+  assert.match(axios, /config.headers.set\('X-Legado-Token'/)
+  assert.doesNotMatch(axios, /Storage.setItem|saveRssSource/)
+  assert.doesNotMatch(readSource('views/SourceEditor.vue'), /requestSourceApiToken/)
 })

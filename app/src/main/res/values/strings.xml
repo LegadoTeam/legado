@@ -26,6 +26,8 @@
     <string name="webdav_cache_backup_s">Export to local and back up to the exports directory under the legado folder</string>
     <string name="backup_path">Backup to</string>
     <string name="select_backup_path">Please select a backup path.</string>
+    <string name="restore_from_webdav">Restore from WebDAV</string>
+    <string name="restore_from_local">Restore from local backup</string>
     <string name="menu_import_old_version">Import legacy data</string>
     <string name="menu_import_github">Import github data</string>
     <string name="menu_replace_rule">Replacement</string>
@@ -746,7 +748,11 @@
     <string name="mcp_port_title">MCP port</string>
     <string name="mcp_port_summary">Current port %s</string>
     <string name="js_source_api_token_required_title">Require access token</string>
-    <string name="js_source_api_token_required_summary">When enabled, Web source and MCP APIs require the token. Only disable this on a trusted network.</string>
+    <string name="js_source_api_token_required_summary">Controls MCP only. Web always requires authentication.</string>
+    <string name="web_lan_access">Allow Web access on the LAN</string>
+    <string name="web_lan_summary">Local device only by default. Enable to bind to private Wi-Fi or Ethernet. Copy the current token to sign in. HTTP sends data in plain text. Use only trusted networks.</string>
+    <string name="web_session_minutes">Web session duration (minutes)</string>
+    <string name="web_session_summary">%s minutes. Changing this restarts Web and signs out all browsers.</string>
     <string name="js_source_api_token_title">Manual access token</string>
     <string name="js_source_api_token_summary">Leave empty to generate and rotate a new token on every service start; filling it disables rotation</string>
     <string name="js_source_api_token_configured">Set manually; rotation disabled</string>
@@ -972,9 +978,7 @@
     <string name="auto_page_speed">Auto scroll speed</string>
     <string name="sort_by_url">Sort by URL</string>
     <string name="backup_summary">Backup the local and WebDav simultaneously</string>
-    <string name="restore_summary">Choose to restore from WebDAV or local backup</string>
-    <string name="restore_from_webdav">Restore from WebDAV</string>
-    <string name="restore_from_local">Restore from local backup</string>
+    <string name="restore_summary">Restore from WebDAV first, Restore form the local backup on long click</string>
     <string name="import_old_summary">Select a legacy backup folder</string>
     <string name="enabled">Enabled</string>
     <string name="disabled">Disabled</string>

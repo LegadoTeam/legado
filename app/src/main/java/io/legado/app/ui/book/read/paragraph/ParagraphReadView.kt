@@ -71,7 +71,7 @@ class ParagraphReadView @JvmOverloads constructor(
     var onNextChapter: (() -> Unit)? = null
     var onBoundaryChapter: ((Boolean) -> Boolean)? = null
     var onPlayPause: (() -> Unit)? = null
-    var onTopItemChanged: ((ParagraphItem) -> Unit)? = null
+    var onTopItemChanged: ((TextChapter, ParagraphItem) -> Unit)? = null
     var onUserScroll: (() -> Unit)? = null
 
     private val layoutManager = LinearLayoutManager(context)
@@ -485,7 +485,8 @@ class ParagraphReadView @JvmOverloads constructor(
     fun reportTopItem() {
         // Pending positioning still exposes the previous layout's visible indices.
         if (scrollState.isProgrammatic) return
-        topItem?.let { onTopItemChanged?.invoke(it) }
+        val shownChapter = chapter ?: return
+        topItem?.let { onTopItemChanged?.invoke(shownChapter, it) }
         updateProgress()
     }
 

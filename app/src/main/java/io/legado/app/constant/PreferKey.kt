@@ -100,6 +100,8 @@ object PreferKey {
     const val restoreIgnore = "restoreIgnore"
     const val threadCount = "threadCount"
     const val webPort = "webPort"
+    const val webLanAccess = "webLanAccess"
+    const val webSessionMinutes = "webSessionMinutes"
     const val webDangerousOps = "webDangerousOps"
     const val webTokenMirror = "webTokenMirror"
     const val jsSourceApiTokenCopy = "jsSourceApiTokenCopy"
