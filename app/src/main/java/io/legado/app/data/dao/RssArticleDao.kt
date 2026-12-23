@@ -36,6 +36,14 @@ interface RssArticleDao {
     )
     fun flowByOriginSort(origin: String, sort: String): Flow<List<RssArticle>>
 
+    @Query(
+        """select link, sort, origin, `order`, title, content, description, image,
+            `group`, pubDate, variable, type, durPos, 0 as read
+        from rssArticles where origin = :origin and sort = :sort
+        order by `order` desc"""
+    )
+    fun flowByOriginSortWithoutHistory(origin: String, sort: String): Flow<List<RssArticle>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg rssArticle: RssArticle)
 

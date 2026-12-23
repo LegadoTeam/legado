@@ -14,6 +14,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.viewModels
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -168,8 +169,13 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         val categories = viewModel.categoriesData.value.orEmpty().map {
             ExploreCategory(it.title, it.url.orEmpty())
         }
+        val wasVisible = binding.categoriesContainer.isVisible
         binding.categoriesContainer.isVisible = show && categories.isNotEmpty()
-        if (!show || categories == renderedCategories) return
+        if (!show) return
+        if (categories == renderedCategories) {
+            if (!wasVisible && categories.isNotEmpty()) updateCategorySelection()
+            return
+        }
         renderedCategories = categories
         binding.categoriesContainer.removeAllViews()
         categoryTabs.clear()
@@ -220,7 +226,9 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
                 marginEnd = 6.dpToPx()
             }
             setOnClickListener {
-                if (category != viewModel.categoryData.value) {
+                if (category == viewModel.categoryData.value) {
+                    scrollTabIntoView(this)
+                } else {
                     isClearAll = false
                     binding.recyclerView.scrollToPosition(0)
                     viewModel.switchCategory(category)
@@ -267,8 +275,8 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private fun scrollTabIntoView(tab: TextView) {
         val rowLayout = tab.parent as? ViewGroup ?: return
         val scrollView = rowLayout.parent as? HorizontalScrollView ?: return
-        // 布局尚未完成时先 post 到下一帧再计算坐标，避免选中项仍落在屏幕外。
-        scrollView.post {
+        scrollView.doOnPreDraw {
+            if (!tab.isSelected || !tab.isShown) return@doOnPreDraw
             val tabCenter = tab.left + tab.width / 2
             val viewCenter = scrollView.width / 2
             // 目标滚动距离：让选中胶囊落在可视区水平中心。

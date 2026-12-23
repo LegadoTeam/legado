@@ -334,6 +334,48 @@ class ExploreCategoriesTest {
     }
 
     @Test
+    fun reopeningCategoriesCentersTheSelectedPillAndClampsAtTheEnds() {
+        scenario!!.onActivity { toggleCategories(it) }
+        awaitActivity { it.ui.categoriesContainer.childCount == 3 && rows(it).first().width > 0 }
+        scenario!!.onActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            // 宽屏上也要保证选中项可以滚出可视区。
+            row.children.forEach { tab -> tab.minimumWidth = viewport.width / 3 }
+            row.getChildAt(4).performClick()
+        }
+        fun awaitCentered() = awaitActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            val tab = row.getChildAt(4)
+            tab.isSelected && viewport.scrollX > 0 &&
+                tab.left + tab.width / 2 - viewport.scrollX == viewport.width / 2
+        }
+        awaitCentered()
+        scenario!!.onActivity {
+            val row = rows(it).first()
+            (row.parent as HorizontalScrollView).scrollTo(0, 0)
+            assertTrue(row.getChildAt(4).left >= (row.parent as HorizontalScrollView).width)
+            toggleCategories(it)
+            assertFalse(it.ui.categoriesContainer.isVisible)
+            toggleCategories(it)
+        }
+        awaitCentered()
+        screenshot("explore-category-recentered")
+        scenario!!.onActivity { rows(it).first().getChildAt(7).performClick() }
+        awaitActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            row.getChildAt(7).isSelected && viewport.scrollX == row.width - viewport.width
+        }
+        scenario!!.onActivity { rows(it).first().getChildAt(0).performClick() }
+        awaitActivity {
+            val row = rows(it).first()
+            row.getChildAt(0).isSelected && (row.parent as HorizontalScrollView).scrollX == 0
+        }
+    }
+
+    @Test
     fun categorySwitchKeepsOnlyTheLastRowSelected() {
         scenario!!.onActivity { toggleCategories(it) }
         awaitActivity { it.ui.categoriesContainer.childCount == 3 }

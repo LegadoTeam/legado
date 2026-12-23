@@ -513,42 +513,46 @@ class BackupConfigFragment : PreferenceFragment(),
         val checkedItems = BooleanArray(BackupConfig.contentKeys.size) {
             BackupConfig.contentIsEnabled(BackupConfig.contentKeys[it])
         }
-        if (bookshelfIndex >= 0 && localBooksIndex >= 0 && !checkedItems[bookshelfIndex]) {
-            checkedItems[localBooksIndex] = false
-        }
-        lateinit var dialog: AlertDialog
-        dialog = alert(R.string.backup_content) {
-            multiChoiceItems(BackupConfig.contentTitles, checkedItems) { _, which, isChecked ->
-                BackupConfig.ignoreConfig[BackupConfig.contentKeys[which]] = !isChecked
-                if (which == bookshelfIndex && localBooksIndex >= 0) {
-                    if (!isChecked) {
-                        checkedItems[localBooksIndex] = false
-                        BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = true
-                        dialog.listView.setItemChecked(localBooksIndex, false)
-                    }
-                    dialog.listView.invalidateViews()
+        if (!checkedItems[bookshelfIndex]) checkedItems[localBooksIndex] = false
+        val dialog = alert(R.string.backup_content) {
+            multiChoiceItems(BackupConfig.contentTitles, checkedItems) { dialog, which, isChecked ->
+                val list = (dialog as AlertDialog).listView
+                if (which == localBooksIndex && !checkedItems[bookshelfIndex]) {
+                    checkedItems[localBooksIndex] = false
+                    list.setItemChecked(localBooksIndex, false)
+                    return@multiChoiceItems
                 }
+                if (which == bookshelfIndex) {
+                    // 恢复配置可能只关闭了书架。重新启用书架时仍需单独勾选本地原件。
+                    BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = true
+                    checkedItems[localBooksIndex] = false
+                    list.setItemChecked(localBooksIndex, false)
+                }
+                checkedItems[which] = isChecked
+                BackupConfig.ignoreConfig[BackupConfig.contentKeys[which]] = !isChecked
+                if (which == bookshelfIndex) list.invalidateViews()
             }
             onDismiss {
                 BackupConfig.saveIgnoreConfig()
             }
         }
-        val baseAdapter = dialog.listView.adapter
-        if (bookshelfIndex >= 0 && localBooksIndex >= 0 && baseAdapter != null) {
-            dialog.listView.adapter = object : ListAdapter by baseAdapter {
-                override fun isEnabled(position: Int): Boolean {
-                    return position != localBooksIndex || checkedItems[bookshelfIndex]
-                }
+        val list = dialog.listView
+        val baseAdapter = list.adapter
+        list.adapter = object : ListAdapter by baseAdapter {
+            override fun areAllItemsEnabled() = false
 
-                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-                    val view = baseAdapter.getView(position, convertView, parent)
-                    view.alpha = if (isEnabled(position)) 1f else 0.38f
-                    return view
-                }
+            override fun isEnabled(position: Int) =
+                position != localBooksIndex || checkedItems[bookshelfIndex]
+
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val view = baseAdapter.getView(position, convertView, parent)
+                view.isEnabled = isEnabled(position)
+                view.alpha = if (view.isEnabled) 1f else 0.38f
+                return view
             }
         }
+        checkedItems.forEachIndexed { index, checked -> list.setItemChecked(index, checked) }
     }
-
 
     fun backup() {
         requireContext().selector(R.string.backup, listOf(

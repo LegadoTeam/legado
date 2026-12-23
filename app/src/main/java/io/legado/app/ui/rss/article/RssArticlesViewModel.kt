@@ -62,10 +62,10 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
 
     fun articles(origin: String): Flow<List<RssArticle>> {
         if (!AppConfig.enableRssReadRecord) {
-            // 未开启已读记录时不展示已读变灰：不读取历史已读记录，标题保持正文色。
-            return if (searchKey == null) appDb.rssArticleDao.flowByOriginSort(origin, sortName)
-                .map { list -> list.map { it.copy(read = false) } }
-            else searchArticles.map { list -> list.map { it.copy(read = false) } }
+            if (searchKey == null) {
+                return appDb.rssArticleDao.flowByOriginSortWithoutHistory(origin, sortName)
+            }
+            return searchArticles.map { list -> list.map { it.copy(read = false) } }
         }
         if (searchKey == null) return appDb.rssArticleDao.flowByOriginSort(origin, sortName)
         // 与普通分类的 LEFT JOIN 一致，历史记录以链接为主键，跨源共享已读状态。

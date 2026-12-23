@@ -179,6 +179,16 @@ class ParagraphReadSettingsUiTest {
     private fun openSettings() {
         onActivity { MoreConfigDialog().showNow(it.supportFragmentManager, "paragraph-settings-root") }
         await("regular reader settings") { settings(it)?.isResumed == true }
+        onActivity { activity ->
+            val fragment = settings(activity)!!
+            val screen = fragment.preferenceScreen
+            val entry = (0 until screen.preferenceCount).first {
+                screen.getPreference(it).key == "paragraphReadConfig"
+            }
+            assertEquals(activity.getString(R.string.reader_settings_accessibility),
+                screen.getPreference(entry - 1).title)
+            fragment.scrollToPreference("paragraphReadConfig")
+        }
         onView(withText(R.string.paragraph_read_settings)).inRoot(isDialog()).perform(click())
         await("nested paragraph settings") {
             paragraphDialog(it)?.childFragmentManager?.fragments?.singleOrNull()?.isResumed == true

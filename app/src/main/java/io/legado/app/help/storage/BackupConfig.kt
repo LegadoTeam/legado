@@ -260,12 +260,7 @@ object BackupConfig {
     internal fun restoreContentSelection(preferences: Map<String, *>) {
         var changed = false
         for ((key, prefKey) in contentSelectionPrefKeys) {
-            val enabled = when (val value = preferences[prefKey]) {
-                is Boolean -> value
-                is String -> value.toBooleanStrictOrNull() ?: continue
-                is Number -> value.toInt() != 0
-                else -> continue
-            }
+            val enabled = preferences[prefKey] as? Boolean ?: continue
             if (enabled == contentIsEnabled(key)) continue
             ignoreConfig[key] = !enabled
             changed = true
