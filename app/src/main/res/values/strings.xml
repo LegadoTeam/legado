@@ -750,9 +750,11 @@
     <string name="mcp_port_title">MCP port</string>
     <string name="mcp_port_summary">Current port %s</string>
     <string name="js_source_api_token_required_title">Require access token</string>
-    <string name="js_source_api_token_required_summary">Controls MCP only. Web always requires authentication.</string>
+    <string name="js_source_api_token_required_summary">Protects MCP. When unified Web sign-in is off, this also protects selected Web APIs such as book source editing.</string>
     <string name="web_lan_access">Allow Web access on the LAN</string>
-    <string name="web_lan_summary">Local device only by default. Enable to bind to private Wi-Fi or Ethernet. Copy the current token to sign in. HTTP sends data in plain text. Use only trusted networks.</string>
+    <string name="web_lan_summary">On by default when the Web service runs. Others on the same Wi-Fi or Ethernet network can view your bookshelf unless you enable unified Web sign-in. HTTP sends data in plain text. Use only trusted networks.</string>
+    <string name="web_auth_enabled">Unified Web sign-in</string>
+    <string name="web_auth_summary">Off by default. Enable to require sign-in or a token for Web pages and APIs. Copy the current access token below to sign in.</string>
     <string name="web_session_minutes">Web session duration (minutes)</string>
     <string name="web_session_summary">%s minutes. Changing this restarts Web and signs out all browsers.</string>
     <string name="js_source_api_token_title">Manual access token</string>

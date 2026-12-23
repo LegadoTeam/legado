@@ -76,17 +76,32 @@ class OtherConfigFragment : PreferenceFragment(),
     }
 
     private var onlyUpdateReadPref: Preference? = null
+    private val webAuthEnabled: Boolean
+        get() = ServiceAutoStart.preferences(requireContext()).getBoolean(PreferKey.webAuthEnabled, false)
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
         val startupPrefs = ServiceAutoStart.preferences(requireContext())
-        for (key in listOf(PreferKey.webServiceAutoStart, PreferKey.mcpServiceAutoStart, PreferKey.webLanAccess)) {
+        val sessionMinutes = findPreference<Preference>(PreferKey.webSessionMinutes)
+        sessionMinutes?.isVisible = webAuthEnabled
+        val deviceKeys = listOf(
+            PreferKey.webServiceAutoStart, PreferKey.mcpServiceAutoStart,
+            PreferKey.webLanAccess, PreferKey.webAuthEnabled
+        )
+        for (key in deviceKeys) {
             findPreference<SwitchPreference>(key)?.apply {
-                isChecked = startupPrefs.getBoolean(key, false)
+                isChecked = startupPrefs.getBoolean(key, key == PreferKey.webLanAccess)
                 setOnPreferenceChangeListener { _, enabled ->
                     startupPrefs.edit().putBoolean(key, enabled == true).apply()
-                    if (key == PreferKey.webLanAccess && WebService.isRun) WebService.start(requireContext())
+                    if (key == PreferKey.webAuthEnabled) {
+                        sessionMinutes?.isVisible = enabled == true
+                    }
+                    if ((key == PreferKey.webLanAccess || key == PreferKey.webAuthEnabled) &&
+                        WebService.isRun
+                    ) {
+                        WebService.start(requireContext())
+                    }
                     true
                 }
             }
@@ -106,7 +121,9 @@ class OtherConfigFragment : PreferenceFragment(),
                     toastOnUi(R.string.js_source_api_token_save_failed)
                     return@setOnPreferenceChangeListener false
                 }
-                if (WebService.isRun) WebService.start(requireContext())
+                if (WebService.isRun && webAuthEnabled) {
+                    WebService.start(requireContext())
+                }
                 preference.text = AppConfig.manualJsSourceApiToken.orEmpty()
                 upManualTokenSummary(preference)
                 upCurrentTokenSummary()
@@ -127,6 +144,7 @@ class OtherConfigFragment : PreferenceFragment(),
             if (token.isNullOrBlank()) {
                 toastOnUi(R.string.js_source_api_token_save_failed)
             } else {
+                upCurrentTokenSummary()
                 requireContext().sendToClip(token)
                 toastOnUi(R.string.js_source_api_token_copied)
             }
@@ -285,7 +303,9 @@ class OtherConfigFragment : PreferenceFragment(),
 
             PreferKey.webSessionMinutes -> {
                 upPreferenceSummary(key, AppConfig.webSessionMinutes.toString())
-                if (WebService.isRun) WebService.start(requireContext())
+                if (WebService.isRun && webAuthEnabled) {
+                    WebService.start(requireContext())
+                }
             }
 
             PreferKey.webPort -> {

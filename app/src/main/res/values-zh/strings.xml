@@ -749,9 +749,11 @@
     <string name="mcp_port_title">MCP 端口</string>
     <string name="mcp_port_summary">当前端口 %s</string>
     <string name="js_source_api_token_required_title">访问令牌保护</string>
-    <string name="js_source_api_token_required_summary">此开关仅控制 MCP，Web 服务始终需要登录或令牌</string>
+    <string name="js_source_api_token_required_summary">保护 MCP。未开启 Web 统一登录时，也保护书源编辑等部分 Web 接口。</string>
     <string name="web_lan_access">允许局域网访问 Web 服务</string>
-    <string name="web_lan_summary">默认仅本机。开启后优先监听 Wi-Fi 或以太网私有地址，复制「当前访问令牌」登录。HTTP 明文传输，仅在可信网络开启。</string>
+    <string name="web_lan_summary">启动 Web 服务后默认允许局域网访问。未开启统一登录时，同一网络的其他人可查看书架。HTTP 明文传输，请仅在可信网络使用。</string>
+    <string name="web_auth_enabled">Web 统一登录</string>
+    <string name="web_auth_summary">默认关闭。开启后访问网页和接口需要登录或提供令牌。可复制下方「当前访问令牌」登录。</string>
     <string name="web_session_minutes">Web 登录时长（分钟）</string>
     <string name="web_session_summary">%s 分钟，更改后将重启 Web 服务并退出所有浏览器</string>
     <string name="js_source_api_token_title">手动访问令牌</string>
