@@ -1,12 +1,17 @@
 package io.legado.app.ui.book.audio
 
 import android.annotation.SuppressLint
+import android.graphics.Color
 import android.os.Bundle
+import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.widget.SeekBar
+import android.widget.TextView
 import androidx.activity.addCallback
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import androidx.lifecycle.lifecycleScope
@@ -38,10 +43,12 @@ import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.page.entities.TextParagraph
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.widget.dialog.SleepTimerDialog
+import io.legado.app.ui.widget.popupActionMenu
 import io.legado.app.ui.widget.seekbar.SeekBarChangeListener
 import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.applyNavigationBarPadding
@@ -65,6 +72,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.views.onLongClick
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 正文朗读的沉浸听书界面。
@@ -84,6 +92,13 @@ class ImmersiveListenActivity :
     private var subtitleKey: String? = null
     private var currentParagraphs: List<TextParagraph> = emptyList()
     private var currentSpeechParagraph = -1
+    private var lyricPositioned = false
+    private var lyricSnapPending = false
+    private var pendingSeekParagraph = -1
+    private var dragPercentView: TextView? = null
+    private var dragStartY = 0f
+    private var dragStartIndex = 0
+    private val hideDragPercent = Runnable { dragPercentView?.gone() }
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let { result ->
@@ -126,6 +141,7 @@ class ImmersiveListenActivity :
         BaseReadAloudService.onReadAloudUiChanged(ImmersiveListenActivity::class.java)
         upChapterInfo()
         upPlayState()
+        upSpeedDisplay()
         upTimerText()
         refreshSubtitleAndProgress()
     }
@@ -163,20 +179,99 @@ class ImmersiveListenActivity :
                 seekToParagraph(seekBar.progress)
             }
         })
-        // 语速与 TTS 设置仍由正文朗读菜单管理，这里只做只读展示
-        val speed = if (AppConfig.ttsFlowSys) 1.0f else (AppConfig.ttsSpeechRate + 5) / 10f
-        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        upSpeedDisplay()
+        binding.tvSpeed.setOnClickListener { showSpeedMenu() }
         binding.ivTimer.setOnClickListener {
             showDialogFragment(
                 SleepTimerDialog.newInstance(
                     BaseReadAloudService.timeMinute,
                     BaseReadAloudService.chapterToStop,
-                    useEpisodes = true,
                 )
             )
         }
+        initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.fitPlaybackControls()
+    }
+
+    private fun upSpeedDisplay() {
+        val speed = if (AppConfig.ttsFlowSys) 1.0f else (AppConfig.ttsSpeechRate + 5) / 10f
+        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+    }
+
+    private fun showSpeedMenu() {
+        if (AppConfig.ttsFlowSys) {
+            toastOnUi(R.string.immersive_speed_follow_sys)
+            return
+        }
+        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
+        popupActionMenu(this) {
+            speeds.forEach { speed ->
+                val label = String.format(Locale.ROOT, "%.2fX", speed)
+                    .let { if (speed * 100 % 100 == 0f) String.format(Locale.ROOT, "%.1fX", speed) else it }
+                item(label, speed.toString())
+            }
+        }.show(binding.tvSpeed) { value ->
+            val speed = value.toFloatOrNull() ?: return@show
+            val rate = (speed * 10f - 5f).roundToInt().coerceIn(0, 45)
+            AppConfig.ttsSpeechRate = rate
+            upSpeedDisplay()
+            ReadAloud.upTtsSpeechRate(this)
+            if (BaseReadAloudService.isPlay()) {
+                ReadAloud.pause(this)
+                ReadAloud.resume(this)
+            }
+        }
+    }
+
+    private fun initDragPercentOverlay() {
+        binding.lyricViewX.setTimeTextColor(Color.TRANSPARENT)
+        val overlay = TextView(this).apply {
+            textColor = Color.WHITE
+            textSize = 14f
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        dragPercentView = overlay
+        binding.root.addView(
+            overlay,
+            ConstraintLayout.LayoutParams(64.dpToPx(), ConstraintLayout.LayoutParams.WRAP_CONTENT).apply {
+                startToStartOf = R.id.lyricViewX
+                endToEndOf = R.id.lyricViewX
+                topToTopOf = R.id.lyricViewX
+                bottomToBottomOf = R.id.lyricViewX
+                marginEnd = 8.dpToPx()
+                horizontalBias = 1f
+            }
+        )
+        binding.lyricViewX.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartY = event.y
+                    dragStartIndex = currentSpeechParagraph.coerceAtLeast(0)
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val lineHeight = (50f * resources.displayMetrics.scaledDensity + 12.dpToPx())
+                        .coerceAtLeast(24.dpToPx())
+                    val delta = (dragStartY - event.y) / lineHeight
+                    val index = (dragStartIndex + delta.roundToInt())
+                        .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
+                    if (currentParagraphs.isNotEmpty()) {
+                        val percent = (index + 1) * 100 / currentParagraphs.size
+                        overlay.text = "$percent%"
+                        overlay.visible()
+                        binding.tvDurTime.text = "$percent%"
+                    }
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    binding.lyricViewX.removeCallbacks(hideDragPercent)
+                    binding.lyricViewX.postDelayed(hideDragPercent, 3000L)
+                }
+            }
+            false
+        }
     }
 
     private fun initListener() {
@@ -258,7 +353,7 @@ class ImmersiveListenActivity :
         val minute = BaseReadAloudService.timeMinute
         when {
             chapter > 0 -> {
-                binding.tvTimer.text = getString(R.string.audio_stop_chapters, chapter)
+                binding.tvTimer.text = getString(R.string.immersive_stop_chapters, chapter)
                 binding.tvTimer.visible()
             }
 
@@ -278,6 +373,9 @@ class ImmersiveListenActivity :
         return paragraph.textLines.asSequence()
             .filter { !it.isImage && !it.isHtml && !it.isTableRow && !it.isReviewTitle }
             .joinToString("") { it.text }
+            // 段评气泡与图片占位符在排版正文中会留下特殊字符，字幕只保留小说文字
+            .replace(ChapterProvider.reviewStr, "")
+            .replace(ChapterProvider.srcReplaceStr, "")
             .trimStart('　', ' ')
             .trimEnd()
     }
@@ -312,10 +410,28 @@ class ImmersiveListenActivity :
         binding.tvAllTime.text = "100%"
         if (key != subtitleKey) {
             subtitleKey = key
+            lyricPositioned = false
             loadSubtitles(cleaned, key)
         } else if (lyricOn && currentSpeechParagraph >= 0) {
-            binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+            if (lyricSnapPending) {
+                // 拖动字幕点击播放后，忽略跳转过程中的中间进度，避免来回乱滚
+                if (currentSpeechParagraph == pendingSeekParagraph) {
+                    lyricSnapPending = false
+                    binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
+                }
+            } else {
+                binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+            }
         }
+    }
+
+    private fun positionLyric() {
+        if (!lyricOn || lyricPositioned || lyricSnapPending || currentSpeechParagraph < 0) return
+        lyricPositioned = true
+        // 先跳到目标段前几段，再短距离滚动到目标段，保留滚动动画但大幅缩短滚动时间
+        val startLine = (currentSpeechParagraph - 4).coerceAtLeast(0)
+        binding.lyricViewX.updateTime(startLine * 1000L, true)
+        binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
     }
 
     private fun loadSubtitles(paragraphs: List<String>, key: String) {
@@ -343,8 +459,8 @@ class ImmersiveListenActivity :
                 lyricOn = true
                 binding.lyricViewX.apply {
                     setLabel("")
-                    setNormalTextSize(38F)
-                    setCurrentTextSize(46F)
+                    setNormalTextSize(50F)
+                    setCurrentTextSize(60F)
                     setTimelineTextColor(accentColor)
                     setDraggable(true, object : OnPlayClickListener {
                         override fun onPlayClick(time: Long): Boolean {
@@ -363,9 +479,7 @@ class ImmersiveListenActivity :
                 } else {
                     binding.lyricViewX.loadLyric(entries)
                     binding.lyricViewX.visible()
-                    if (currentSpeechParagraph >= 0) {
-                        binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
-                    }
+                    positionLyric()
                 }
             }
             binding.lyricViewX.doOnLayout(::loadWhenWide)
@@ -382,10 +496,19 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
+        lyricSnapPending = true
+        pendingSeekParagraph = index
+        binding.lyricViewX.removeCallbacks(clearLyricSnap)
+        binding.lyricViewX.postDelayed(clearLyricSnap, 2000L)
         val position = paragraph.chapterPosition
         val pageIndex = textChapter.getPageIndexByCharIndex(position)
         val startPos = (position - textChapter.getReadLength(pageIndex)).coerceAtLeast(0)
         ReadAloud.play(this, play = true, pageIndex = pageIndex, startPos = startPos)
+    }
+
+    private val clearLyricSnap = Runnable {
+        lyricSnapPending = false
+        pendingSeekParagraph = -1
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
