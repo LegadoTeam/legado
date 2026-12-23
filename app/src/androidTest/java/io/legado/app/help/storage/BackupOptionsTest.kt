@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.widget.Checkable
 import androidx.core.net.toUri
 import androidx.preference.Preference
 import androidx.test.core.app.ActivityScenario
@@ -39,6 +40,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.Matchers.containsString
@@ -63,6 +65,8 @@ class BackupOptionsTest {
     private val savedPreferences = HashMap(preferences.all)
     private val savedLocal = HashMap(LocalConfig.all)
     private val savedIgnore = HashMap(BackupConfig.ignoreConfig)
+    private val ignoreFile = File(context.filesDir, "restoreIgnore.json")
+    private val savedIgnoreFile = ignoreFile.readBytes()
     private val directory = File(context.cacheDir, "backup-options-${UUID.randomUUID()}")
     private val book = Book(bookUrl = "backup-options:${UUID.randomUUID()}", name = "Backup options", author = "Test", durChapterIndex = 7)
     private val requests = CopyOnWriteArrayList<String>()
@@ -135,6 +139,7 @@ class BackupOptionsTest {
         LocalConfig.edit().clear().apply { savedLocal.forEach { (key, value) -> putValue(key, value) } }.commit()
         BackupConfig.ignoreConfig.clear()
         BackupConfig.ignoreConfig.putAll(savedIgnore)
+        ignoreFile.writeBytes(savedIgnoreFile)
         runBlocking(Dispatchers.IO) { AppWebDav.upConfig() }
         server.stop()
         directory.deleteRecursively()
@@ -531,6 +536,72 @@ class BackupOptionsTest {
         }
     }
 
+    @Test fun backupContentDialogRestoresCheckedAndUncheckedItemsFromSettings() {
+        BackupConfig.ignoreConfig["localBook"] = false
+        BackupConfig.ignoreConfig[BackupConfig.readRecordCoverContentKey] = false
+        launchSettings()
+        clickPreference(PreferKey.backupContent)
+        onView(withText(R.string.backup_content_bookshelf)).inRoot(isDialog()).perform(click())
+        onView(withText(R.string.backup_content_annotations)).inRoot(isDialog()).perform(click())
+        pressBack()
+        scenario!!.close()
+        scenario = null
+
+        runBlocking(Dispatchers.IO) {
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            val archive = File(directory, "backup.zip")
+            ZipFile(archive).use { zip ->
+                assertNull(zip.getEntry("bookshelf.json"))
+                assertNotNull(zip.getEntry("highlightRule.json"))
+                val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+                assertFalse(config.contains(BackupConfig.cookieContentKey))
+                assertFalse(config.contains(BackupConfig.runtimeSourceCacheContentKey))
+            }
+            BackupConfig.ignoreConfig[BackupConfig.bookshelfContentKey] = false
+            BackupConfig.ignoreConfig[BackupConfig.annotationContentKey] = true
+            BackupConfig.ignoreConfig.remove(BackupConfig.readRecordCoverContentKey)
+            BackupConfig.ignoreConfig[BackupConfig.cookieContentKey] = false
+            BackupConfig.ignoreConfig["localBook"] = true
+            BackupConfig.saveIgnoreConfig()
+            Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+        }
+        assertTrue(BackupConfig.ignoreLocalBook)
+        assertTrue(BackupConfig.contentIsEnabled(BackupConfig.cookieContentKey))
+        assertTrue(BackupConfig.contentIsEnabled(BackupConfig.readRecordCoverContentKey))
+        assertEquals(BackupConfig.ignoreConfig, GSON.fromJsonObject<Map<String, Boolean>>(ignoreFile.readText()).getOrThrow())
+        launchSettings()
+        clickPreference(PreferKey.backupContent)
+        onView(withText(R.string.backup_content_bookshelf)).inRoot(isDialog()).check { view, error ->
+            if (error != null) throw error
+            assertFalse((view as Checkable).isChecked)
+        }
+        onView(withText(R.string.backup_content_annotations)).inRoot(isDialog()).check { view, error ->
+            if (error != null) throw error
+            assertTrue((view as Checkable).isChecked)
+        }
+        screenshot("backup-content-restored")
+        pressBack()
+    }
+
+    @Test fun backupContentRequiresSettingsAndOnlyKnownBooleanOptionsAreRestored() = runBlocking(Dispatchers.IO) {
+        BackupConfig.ignoreConfig[BackupConfig.settingContentKey] = true
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        ZipFile(File(directory, "backup.zip")).use { assertNull(it.getEntry("config.xml")) }
+        val expected = HashMap(BackupConfig.ignoreConfig)
+        writePreferenceSnapshot(context, directory.path, "config") {
+            putBoolean("backupContent.backupBookshelf", false)
+            putString("backupContent.backupBackgrounds", "false")
+            putBoolean("backupContent.backupCookies", true)
+            putBoolean("backupContent.backupSourceVariables", true)
+            putBoolean("backupContent.localBook", true)
+            putBoolean("backupContent.unknown", true)
+        }
+        Restore.restoreLocked(directory.path)
+        expected[BackupConfig.bookshelfContentKey] = true
+        assertEquals(expected, BackupConfig.ignoreConfig)
+        assertFalse(preferences.all.keys.any { it.startsWith("backupContent.") })
+    }
+
     @Test fun actualArchiveRestoresExplicitAutoSettingsAndLegacyMissingKeysUseDefaults() = runBlocking(Dispatchers.IO) {
         preferences.edit().putBoolean(PreferKey.autoBackup, false).commit()
         Backup.backupLocked(context, directory.path, uploadWebDav = false)
@@ -543,11 +614,13 @@ class BackupOptionsTest {
         assertFalse(AppConfig.autoBackupWebDav)
         assertEquals(7, AppConfig.autoBackupIntervalDays)
         val legacy = File(directory, "legacy").apply { mkdirs() }
+        val selection = HashMap(BackupConfig.ignoreConfig)
         Restore.restoreLocked(legacy.path)
         assertFalse("A backup without settings must leave them alone", AppConfig.autoBackup)
         assertEquals(7, AppConfig.autoBackupIntervalDays)
         writePreferenceSnapshot(context, legacy.path, "config") { }
         Restore.restoreLocked(legacy.path)
+        assertEquals(selection, BackupConfig.ignoreConfig)
         assertTrue(AppConfig.autoBackup)
         assertTrue(AppConfig.autoBackupWebDav)
         assertEquals(1, AppConfig.autoBackupIntervalDays)
