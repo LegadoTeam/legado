@@ -39,7 +39,7 @@ class BackupDefaultPathContractTest {
         assertTrue(backup.contains("if (backupPath.isNullOrEmpty())"))
         assertTrue(backup.contains("backup(null, uploadWebDav)"))
         assertTrue(source.contains("private fun backup(backupPath: String?, uploadWebDav: Boolean)"))
-        assertTrue(backup.contains("manualBackupUploadWebDav = index == 1"))
+        assertTrue(backup.contains("manualBackupUploadWebDav = index == 0"))
         assertTrue(backup.contains("Backup.backupLocked(requireContext(), backupPath, uploadWebDav)"))
     }
 
