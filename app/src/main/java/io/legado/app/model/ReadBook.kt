@@ -2026,7 +2026,9 @@ object ReadBook : CoroutineScope by MainScope() {
         val durChapterPos: Int
         val bookSource: BookSource?
         synchronized(positionLock) {
-            if (awaitingJumpPosition()) return
+            if (awaitingPdfPosition()) return
+            if (hasPendingHighlightJump()) return
+            if (awaitingAnchorPosition()) return
             book = this.book ?: return
             durChapterIndex = this.durChapterIndex
             durChapterPos = this.durChapterPos
