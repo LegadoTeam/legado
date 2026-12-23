@@ -310,10 +310,9 @@ internal object LanBackupTransfer {
         } else {
             listOf("covers", readRecordCoverDirectory)
         }
-        val requiredBytes = requiredRestoreMediaBytes(
-            backupRoot,
-            context.externalFiles,
-            directoryNames,
+        val requiredBytes = Math.addExact(
+            requiredRestoreMediaBytes(backupRoot, context.externalFiles, directoryNames),
+            if (includeBackgrounds) requiredReadingFontBytes(backupRoot) else 0L,
         )
         require(
             context.externalFiles.usableSpace >=

@@ -4,6 +4,7 @@ import android.app.job.JobParameters
 import android.app.job.JobService
 import io.legado.app.constant.AppLog
 import io.legado.app.model.AutoTaskCheckpoint
+import io.legado.app.model.AutoTaskDiagnostics
 import io.legado.app.model.AutoTaskRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +72,7 @@ class AutoTaskJobService : JobService() {
                     }
                     AutoTaskScheduler.markStopped(jobId)
                     jobFinished(params, retry)
+                    AutoTaskDiagnostics.finished(retry, hasMore)
                 }
             }
         }
@@ -85,7 +87,7 @@ class AutoTaskJobService : JobService() {
         job.cancel()
         AutoTaskScheduler.cancelPendingAlternate(this, jobId)
         AutoTaskScheduler.markStopped(jobId)
-        return AutoTaskScheduler.shouldRetry(this)
+        return AutoTaskScheduler.shouldRetry(this).also(AutoTaskDiagnostics::stopped)
     }
 
     override fun onDestroy() {

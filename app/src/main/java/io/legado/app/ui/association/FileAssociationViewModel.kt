@@ -15,6 +15,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HighlightRuleFile
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.help.storage.Restore
 import io.legado.app.help.storage.selectedBackupFileNames
@@ -317,7 +318,8 @@ class FileAssociationViewModel(application: Application, private val savedState:
             val original = source?.let { findOpenedLocalBook(it, pendingLocalBooks.single().file, directory) }
             if (original != null) {
                 // Opening a shelf entry must not invalidate its chapters and cover as a reimport would.
-                val book = appDb.bookDao.getBook(FileDoc.fromUri(original, false).toString())
+                val path = FileDoc.fromUri(original, false).toString()
+                val book = appDb.bookDao.getBook(path) ?: LocalBookStorage.movedBookAt(path)
                 if (book != null) return@execute listOf(book) to true
             }
             val copies = linkedMapOf<Uri, Book>()

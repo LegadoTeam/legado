@@ -261,6 +261,9 @@ object Restore {
             null
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
+        val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
+            restoreReadingFonts(backupRoot, appCtx.externalFiles)
+        }
         val restoredBookUrls = hashSetOf<String>()
         fileToListT<Book>(path, "bookshelf.json")?.let {
             it.forEach { book ->
@@ -310,6 +313,9 @@ object Restore {
         fileToListT<BookHighlight>(path, "highlight.json")?.let { highlights ->
             kotlin.runCatching {
                 applyLegacyHighlightStyles(File(path, "highlight.json").readText(), highlights)
+                if (fontPaths.isNotEmpty()) {
+                    highlights.forEach { it.style = remapReadingFonts(it.style.orEmpty(), fontPaths) }
+                }
                 applyLegacyHighlightOwners(highlights)
                 appDb.bookHighlightDao.insert(*highlights.toTypedArray())
             }.onFailure {
@@ -318,6 +324,9 @@ object Restore {
         }
         fileToListT<HighlightRule>(path, "highlightRule.json")?.let { rules ->
             kotlin.runCatching {
+                if (fontPaths.isNotEmpty()) {
+                    rules.forEach { it.style = remapReadingFonts(it.style.orEmpty(), fontPaths) }
+                }
                 appDb.highlightRuleDao.replaceAll(rules.map(HighlightRule::normalizeForRestore))
             }.onFailure {
                 AppLog.put("恢复高亮规则出错\n${it.localizedMessage}", it)
@@ -441,12 +450,15 @@ object Restore {
             AppLog.put("恢复封面规则出错\n${it.localizedMessage}", it)
         }
         if (!BackupConfig.ignoreReadConfig) {
+            fun File.restoreConfig(target: File) {
+                if (fontPaths.isEmpty()) copyTo(target, overwrite = true)
+                else target.writeText(remapReadingFonts(readText(), fontPaths))
+            }
             //恢复阅读界面配置
             File(path, ReadBookConfig.configFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.configFilePath)
-                copyTo(File(ReadBookConfig.configFilePath))
+                restoreConfig(File(ReadBookConfig.configFilePath))
                 ReadBookConfig.initConfigs()
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
@@ -454,8 +466,7 @@ object Restore {
             File(path, ReadBookConfig.shareConfigFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.shareConfigFilePath)
-                copyTo(File(ReadBookConfig.shareConfigFilePath))
+                restoreConfig(File(ReadBookConfig.shareConfigFilePath))
                 // The restored readStyleSelect preference is applied below.
                 // Normalize only after that preference is available so a
                 // previous device's selected style cannot overwrite every

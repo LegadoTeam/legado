@@ -55,12 +55,15 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.rule.SearchRule
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.getLocalUri
+import io.legado.app.help.book.removeLocalUriCache
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.BackupConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.import.local.ImportBookActivity
 import io.legado.app.ui.config.ConfigActivity
@@ -466,7 +469,7 @@ class SharedFileImportTest {
         val oldBook = LocalBook.importFile(Uri.fromFile(oldFile)).also(books::add)
         val newDirectory = File(directory, "changed").apply { mkdirs() }
         val settingsDirectory = File(directory, "settings-changed").apply { mkdirs() }
-        val defaultUri = Uri.fromFile(File(context.filesDir, "books")).toString()
+        val defaultUri = Uri.fromFile(File(checkNotNull(context.getExternalFilesDir(null)), "books")).toString()
         val finalDirectory = File(directory, "preview-changed").apply { mkdirs() }
         var destination = newDirectory
         val requests = AtomicInteger()
@@ -896,8 +899,90 @@ class SharedFileImportTest {
         assertEquals("modified", original.readText())
     }
 
+    @Test fun movingPrivateCopiesKeepsBookIdentityAndNeverClaimsAnUnrelatedFile() {
+        val legacy = File(context.filesDir, "books").apply { mkdirs() }
+        val destination = File(checkNotNull(context.getExternalFilesDir(null)), "books").apply { mkdirs() }
+        val source = legacy.resolve("book #$id.txt").apply { writeText("original") }
+        val orphan = legacy.resolve("removed-$id.pdf").apply { writeText("unlisted") }
+        val conflict = legacy.resolve("conflict-$id.txt").apply { writeText("private") }
+        val files = arrayOf(source, orphan, conflict)
+        val moved = destination.resolve(source.name)
+        val existing = destination.resolve(conflict.name).apply { writeText("external") }
+        try {
+            val book = LocalBook.importFile(Uri.fromFile(source)).also(books::add)
+            assertEquals(Uri.fromFile(source), book.getLocalUri())
+            for (old in listOf(legacy.path, Uri.fromFile(legacy).toString())) {
+                AppConfig.defaultBookTreeUri = old
+                assertEquals(Uri.fromFile(destination).toString(), AppConfig.defaultBookTreeUri)
+                assertTrue(source.exists())
+                assertFalse(moved.exists())
+            }
+            val custom = Uri.fromFile(directory).toString()
+            AppConfig.defaultBookTreeUri = custom
+            directory.resolve(source.name).writeText("unrelated")
+            val intent = Intent(context, ConfigActivity::class.java)
+                .putExtra("configTag", ConfigTag.OTHER_CONFIG)
+            ActivityScenario.launch<ConfigActivity>(intent).use { settings ->
+                settings.onActivity {
+                    val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                        as OtherConfigFragment
+                    val entry = fragment.findPreference<Preference>("moveLegacyBooks")!!
+                    assertTrue(entry.isVisible)
+                    entry.performClick()
+                }
+                onView(withText(containsString(destination.path))).inRoot(isDialog())
+                    .check(matches(isDisplayed()))
+                screenshot("local-books-migration-confirm")
+                pressBack()
+            }
+            assertTrue(source.isFile)
+            assertFalse(moved.exists())
+            assertEquals(2 to 1, LocalBookStorage.moveLegacyBooks(files))
+            assertEquals(custom, AppConfig.defaultBookTreeUri)
+            assertEquals("private", conflict.readText())
+            assertEquals("external", existing.readText())
+            assertEquals("unlisted", destination.resolve(orphan.name).readText())
+            assertFalse(orphan.exists())
+            assertFalse(source.exists())
+            assertEquals(Uri.fromFile(moved), book.getLocalUri())
+            book.removeLocalUriCache()
+            assertEquals("original", LocalBook.getBookInputStream(book).bufferedReader().use { it.readText() })
+            assertEquals(source.path, LocalBook.importFile(Uri.fromFile(moved)).bookUrl)
+            assertTrue(appDb.bookDao.has(source.path))
+            assertFalse(appDb.bookDao.has(moved.path))
+            source.writeText("new private file")
+            book.removeLocalUriCache()
+            assertEquals(Uri.fromFile(moved), book.getLocalUri())
+            moved.writeText("replaced")
+            assertNull(LocalBookStorage.movedBookAt(moved.path))
+            LocalBook.deleteBook(book, true)
+            assertEquals("new private file", source.readText())
+            assertEquals("replaced", moved.readText())
+            assertEquals("unrelated", directory.resolve(source.name).readText())
+            moved.writeText("original")
+            LocalBook.deleteBook(book, true)
+            assertFalse(moved.exists())
+            assertEquals("new private file", source.readText())
+            assertEquals(0 to 1, LocalBookStorage.moveLegacyBooks(arrayOf(source)))
+            assertEquals("new private file", source.readText())
+            assertFalse(moved.exists())
+            val restored = book.copy(bookUrl = legacy.resolve("restored-$id.txt").path)
+            assertEquals(directory.resolve(source.name).path, restored.getLocalUri().path)
+            LocalBook.deleteBook(restored, true)
+            assertEquals("unrelated", directory.resolve(source.name).readText())
+        } finally {
+            val editor = LocalConfig.edit()
+            files.forEach {
+                editor.remove("movedLocalBook:${it.name}")
+                it.delete()
+                destination.resolve(it.name).delete()
+            }
+            editor.commit()
+        }
+    }
+
     @Test(timeout = 120_000) fun cancelledPathReturnsToPreviewAndExplicitDefaultIsSharedWithOpenWith() {
-        val privateDirectory = File(context.filesDir, "books")
+        val defaultDirectory = File(checkNotNull(context.getExternalFilesDir(null)), "books")
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? =
                 if (intent.component?.className == HandleFileActivity::class.java.name)
@@ -913,7 +998,7 @@ class SharedFileImportTest {
                     val file = File(directory, "private-$firstOpen-$choice-$round-$id.txt").apply {
                         writeText("PRIVATE COPY $choice $id\n".repeat(20))
                     }
-                    val copy = File(privateDirectory, file.name)
+                    val copy = File(defaultDirectory, file.name)
                     val scenario = if (open) {
                         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(providerUri(file), "text/plain")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -947,7 +1032,7 @@ class SharedFileImportTest {
                         }
                         await { copy.isFile && appDb.bookDao.has(copy.path) }
                         val book = appDb.bookDao.getBook(copy.path)!!.also(books::add)
-                        assertEquals(Uri.fromFile(privateDirectory).toString(), AppConfig.defaultBookTreeUri)
+                        assertEquals(Uri.fromFile(defaultDirectory).toString(), AppConfig.defaultBookTreeUri)
                         assertArrayEquals(file.readBytes(), copy.readBytes())
                         assertTrue(file.isFile)
                         if (open) {

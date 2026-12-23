@@ -103,7 +103,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 } else {
                     preference.isVisible = when (preference.key) {
                         PreferKey.myMoreItems -> false
-                        "myMore", "exit" -> !isMore
+                        "myMore" -> !isMore && customization.entryValues.any { it.toString() in moreItems }
+                        "exit" -> !isMore
                         else -> (preference.key in moreItems) == isMore
                     }
                 }

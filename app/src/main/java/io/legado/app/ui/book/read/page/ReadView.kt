@@ -356,6 +356,11 @@ class ReadView(context: Context, attrs: AttributeSet) :
         if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             curPage.cancelHighlightTap()
             if (startReplacePreviewGesture(event)) return true
+            if (isScroll && pressDown && !pressOnTextSelected && !isTextSelected) {
+                // 交给滚动委托按活动手指判断拖动距离，多指抬起不能触发单击或长按。
+                removeCallbacks(longPressRunnable)
+                isMove = true
+            }
         }
 
         //在多点触控时，事件不走ACTION_DOWN分支而产生的特殊事件处理

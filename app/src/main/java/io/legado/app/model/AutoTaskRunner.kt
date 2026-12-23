@@ -26,21 +26,23 @@ object AutoTaskRunner {
     internal suspend fun runDueTasks(context: Context, checkpoint: AutoTaskCheckpoint): Boolean {
         currentCoroutineContext().ensureActive()
         if (!checkpoint.enabled()) return false
-        return AutoTaskBatch().run(
-            rules = AutoTask.enabled(),
-            previous = checkpoint.load(),
-            save = checkpoint::save,
-            enabled = checkpoint::enabled,
-            read = appDb.autoTaskRuleDao::getById,
-            execute = { runTask(context, it) },
-            record = { task, result ->
-                // Persist once, outside the timeout. Actions may already have had side effects.
-                val outcome = result ?: failure(task, IllegalStateException("自动任务执行超过 90 秒"))
-                AutoTask.updateRunState(
-                    task, System.currentTimeMillis(), outcome.result, outcome.error, outcome.log
-                )
-            }
-        )
+        return AutoTaskDiagnostics.traceBatch { diagnostics ->
+            AutoTaskBatch(diagnostics = diagnostics).run(
+                rules = AutoTask.enabled(),
+                previous = checkpoint.load(),
+                save = checkpoint::save,
+                enabled = checkpoint::enabled,
+                read = appDb.autoTaskRuleDao::getById,
+                execute = { runTask(context, it) },
+                record = { task, result ->
+                    // Persist once, outside the timeout. Actions may already have had side effects.
+                    val outcome = result ?: failure(task, IllegalStateException("自动任务执行超过 90 秒"))
+                    AutoTask.updateRunState(
+                        task, System.currentTimeMillis(), outcome.result, outcome.error, outcome.log
+                    )
+                }
+            )
+        }
     }
 
     suspend fun runTask(

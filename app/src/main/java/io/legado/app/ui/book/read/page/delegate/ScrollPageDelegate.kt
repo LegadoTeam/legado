@@ -6,6 +6,7 @@ import android.view.VelocityTracker
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isImage
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.read.FollowPointerTracker
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 
@@ -16,6 +17,7 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
 
     //速度追踪器
     private val mVelocity: VelocityTracker = VelocityTracker.obtain()
+    private val pointers = FollowPointerTracker()
     private val slopSquare get() = readView.pageSlopSquare2
 
     var noAnim: Boolean = false
@@ -23,8 +25,9 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
     override fun onAnimStart(animationSpeed: Int) {
         readView.onScrollAnimStart()
         //惯性滚动
+        mVelocity.computeCurrentVelocity(velocityDuration)
         fling(
-            0, touchY.toInt(), 0, mVelocity.yVelocity.toInt(),
+            0, touchY.toInt(), 0, mVelocity.getYVelocity(pointers.activeId).toInt(),
             0, 0, -10 * viewHeight, 10 * viewHeight
         )
     }
@@ -34,33 +37,45 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
     }
 
     override fun onTouch(event: MotionEvent) {
-        //在多点触控时，事件不走ACTION_DOWN分支而产生的特殊事件处理
-        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
-            //当多个手指同时按下的情况，将最后一个按下的手指的坐标设置为起始坐标，所以只有最后一个手指的滑动事件被处理
-            readView.setStartPoint(
-                event.getX(event.pointerCount - 1),
-                event.getY(event.pointerCount - 1),
-                false
-            )
-        } else if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
-            //当多个手指同时按下的情况，当抬起一个手指时，起始坐标恢复为第一次按下的手指的坐标
-            readView.setStartPoint(event.x, event.y, false)
-            return
-        }
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 abortAnim()
                 mVelocity.clear()
+                pointers.begin(event.getPointerId(0))
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                pointers.pointerDown(event.getPointerId(event.actionIndex))
+                rebase(event, event.actionIndex)
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (pointers.pointerUp(event.getPointerId(event.actionIndex))) {
+                    val index = event.findPointerIndex(pointers.activeId)
+                    if (index >= 0) rebase(event, index)
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
                 onScroll(event)
             }
 
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP -> {
                 onAnimStart(readView.defaultAnimationSpeed)
+                pointers.clear()
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                pointers.clear()
+                abortAnim()
             }
         }
+    }
+
+    private fun rebase(event: MotionEvent, index: Int) {
+        // 交接时从新手指的当前位置继续滚动，速度也从这里重新采样。
+        mVelocity.clear()
+        readView.setStartPoint(event.getX(index), event.getY(index), false)
     }
 
     override fun onScroll() {
@@ -72,12 +87,16 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
     }
 
     private fun onScroll(event: MotionEvent) {
+        val index = event.findPointerIndex(pointers.activeId)
+        if (index < 0) {
+            // 遗漏了抬指事件时，先重新定位，避免把两指之间的距离计入滚动。
+            pointers.begin(event.getPointerId(0))
+            rebase(event, 0)
+            return
+        }
         mVelocity.addMovement(event)
-        mVelocity.computeCurrentVelocity(velocityDuration)
-        //取最后添加(即最新的)一个触摸点来计算滚动位置
-        //多点触控时即最后按下的手指产生的事件点
-        val pointX = event.getX(event.pointerCount - 1)
-        val pointY = event.getY(event.pointerCount - 1)
+        val pointX = event.getX(index)
+        val pointY = event.getY(index)
         if (isMoved || readView.isLongScreenShot()) {
             readView.setTouchPoint(pointX, pointY, false)
         }
@@ -88,7 +107,7 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
             isMoved = distance > slopSquare
             if (isMoved) {
                 readView.markReadPositionChanged()
-                readView.setStartPoint(event.x, event.y, false)
+                readView.setStartPoint(pointX, pointY, false)
             }
         }
         if (isMoved) {

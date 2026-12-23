@@ -1,7 +1,6 @@
 package io.legado.app.help.storage
 
 import android.content.Context
-import android.net.Uri
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.R
@@ -28,7 +27,6 @@ import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.normalizeFileName
-import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.outputStream
 import io.legado.app.utils.writeToOutputStream
 import kotlinx.coroutines.Dispatchers.IO
@@ -38,8 +36,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,6 +78,9 @@ internal fun selectedBackupFileNames(isEnabled: (String) -> Boolean): List<Strin
         }
         if (isEnabled(BackupConfig.historyContentKey)) {
             addAll(listOf("readRecord.json", "searchHistory.json"))
+        }
+        if (isEnabled(BackupConfig.readingFontContentKey)) {
+            add(readingFontManifest)
         }
         if (isEnabled(BackupConfig.settingContentKey)) {
             addAll(
@@ -222,6 +221,9 @@ object Backup {
             BackupConfig.contentIsEnabled(it)
         }
         val enabledContentKeys = (contentKeys ?: selectedContentKeys).toMutableSet()
+        if (BackupConfig.readingFontContentKey !in selectedContentKeys) {
+            enabledContentKeys.remove(BackupConfig.readingFontContentKey)
+        }
         if (lanTransfer) {
             enabledContentKeys.remove(BackupConfig.cookieContentKey)
             enabledContentKeys.remove(BackupConfig.runtimeSourceCacheContentKey)
@@ -419,6 +421,9 @@ object Backup {
         for (i in 0 until paths.size) {
             paths[i] = backupPath + File.separator + paths[i]
         }
+        if (BackupConfig.readingFontContentKey in enabledContentKeys) {
+            prepareReadingFonts(appCtx.externalFiles, File(backupPath))?.let { paths.add(it.absolutePath) }
+        }
         paths.addAll(
             prepareBackupMediaDirectories(
                 appCtx.externalFiles,
@@ -429,27 +434,32 @@ object Backup {
                 backupBackgrounds,
             ).map { it.absolutePath }
         )
-        FileUtils.delete(workingZipFile.absolutePath)
         if (includeReadRecordCovers) {
             File(backupPath, readRecordCoverDirectory).takeIf { it.isDirectory }?.let {
                 paths.add(it.absolutePath)
             }
         }
-        FileUtils.delete(workingZipFile.absolutePath.replace("tmp_", ""))
         val backupFileName = if (AppConfig.onlyLatestBackup) {
             "backup.zip"
         } else {
             zipFileName
         }
         try {
+            check(!workingZipFile.exists() || workingZipFile.isFile && workingZipFile.delete()) {
+                "无法清理备份临时文件"
+            }
             if (!ZipUtils.zipFiles(paths, workingZipFile.absolutePath)) return false
+            currentCoroutineContext().ensureActive()
             when {
                 path.isNullOrBlank() -> {
                     copyBackup(workingZipFile, context.externalFiles, backupFileName)
                 }
 
                 path.isContentScheme() -> {
-                    copyBackup(workingZipFile, context, path.toUri(), backupFileName)
+                    val directory = checkNotNull(DocumentFile.fromTreeUri(context, path.toUri())) {
+                        "无法打开备份目录"
+                    }
+                    copyBackup(workingZipFile, directory, backupFileName)
                 }
 
                 else -> {
@@ -469,7 +479,7 @@ object Backup {
             return true
         } finally {
             FileUtils.delete(backupPath)
-            FileUtils.delete(workingZipFile.absolutePath)
+            if (workingZipFile.isFile) workingZipFile.delete()
         }
     }
 
@@ -494,38 +504,11 @@ object Backup {
         }
     }
 
-    @Throws(Exception::class)
-    @Suppress("SameParameterValue")
-    private fun copyBackup(source: File, context: Context, uri: Uri, fileName: String) {
-        val treeDoc = DocumentFile.fromTreeUri(context, uri)!!
-        treeDoc.findFile(fileName)?.delete()
-        val fileDoc = treeDoc.createFile("", fileName)
-            ?: throw NoStackTraceException("创建文件失败")
-        val outputS = fileDoc.openOutputStream()
-            ?: throw NoStackTraceException("打开OutputStream失败")
-        outputS.use {
-            FileInputStream(source).use { inputS ->
-                inputS.copyTo(outputS)
-            }
-        }
-    }
-
-    @Throws(Exception::class)
-    @Suppress("SameParameterValue")
-    private fun copyBackup(source: File, rootFile: File, fileName: String) {
-        FileInputStream(source).use { inputS ->
-            val file = FileUtils.createFileIfNotExist(rootFile, fileName)
-            FileOutputStream(file).use { outputS ->
-                inputS.copyTo(outputS)
-            }
-        }
-    }
-
     fun clearCache() {
         if (!backupRestoreMutex.tryLock()) return
         try {
             FileUtils.delete(backupPath)
-            FileUtils.delete(zipFilePath)
+            File(zipFilePath).takeIf { it.isFile }?.delete()
             File(appCtx.cacheDir, "lan_backup").deleteRecursively()
         } finally {
             backupRestoreMutex.unlock()

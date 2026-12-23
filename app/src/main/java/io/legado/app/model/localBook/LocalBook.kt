@@ -292,6 +292,7 @@ object LocalBook {
         }
         var book = appDb.bookDao.getBook(bookUrl)
         if (book == null) {
+            LocalBookStorage.movedBookAt(bookUrl)?.let { return it }
             book = preview?.copy(bookUrl = bookUrl, originName = fileName,
                 latestChapterTime = updateTime, order = appDb.bookDao.minOrder - 1)
                 ?: previewImportFile(uri)
@@ -534,6 +535,7 @@ object LocalBook {
                 FileUtils.delete(book.coverUrl!!)
             }
             if (deleteOriginal) {
+                if (LocalBookStorage.handleLegacyDeletion(book)) return
                 FileDoc.fromUri(book.getLocalUri(), false).delete()
             }
         }

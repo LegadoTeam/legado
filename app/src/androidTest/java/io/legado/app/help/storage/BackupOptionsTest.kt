@@ -8,6 +8,7 @@ import android.widget.Checkable
 import androidx.core.net.toUri
 import androidx.preference.Preference
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.ViewActions.click
@@ -44,6 +45,7 @@ import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.Matchers.containsString
+import org.hamcrest.Matchers.equalTo
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -422,6 +424,33 @@ class BackupOptionsTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun failedZipGenerationAndSavingElsewhereKeepTheLastDefaultBackup() = runBlocking(Dispatchers.IO) {
+        Backup.backupLocked(context, null, uploadWebDav = false)
+        assertArchive(defaultArchive)
+        val previous = defaultArchive.readBytes()
+        val working = File(Backup.zipFilePath)
+        assertTrue(working.mkdir())
+        val sentinel = File(working, "keep.txt").apply { writeText("unrelated") }
+        try {
+            LocalConfig.lastBackup = 123
+            assertTrue(runCatching { Backup.backupLocked(context, null, uploadWebDav = false) }.isFailure)
+            assertEquals(123L, LocalConfig.lastBackup)
+            assertArrayEquals(previous, defaultArchive.readBytes())
+            assertEquals("unrelated", sentinel.readText())
+        } finally {
+            sentinel.delete()
+            working.delete()
+        }
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        assertArrayEquals(previous, defaultArchive.readBytes())
+        assertArchive(File(directory, "backup.zip"))
+        book.durChapterIndex = 8
+        appDb.bookDao.update(book)
+        Backup.backupLocked(context, null, uploadWebDav = false)
+        assertArchive(defaultArchive, expectedChapter = 8)
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun automaticLocalBackupRespectsIntervalAndFailuresDoNotAdvanceSuccessTime() = runBlocking(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         LocalConfig.lastBackup = now - TimeUnit.DAYS.toMillis(7) + 1
@@ -536,6 +565,68 @@ class BackupOptionsTest {
         }
     }
 
+    @Test fun localReadingFontsAreOptInAndCanBeBackedUpAlone() {
+        val key = BackupConfig.readingFontContentKey
+        val name = "reading-${UUID.randomUUID()}.ttf"
+        val font = File(context.externalFiles, "font/$name")
+        val invalid = File(font.parentFile, "invalid-$name")
+        val outside = File(directory, "outside-$name")
+        val archive = File(directory, "backup.zip")
+        try {
+            val source = File("/system/fonts").listFiles().orEmpty().first { it.extension == "ttf" }
+            source.copyTo(font)
+            source.copyTo(outside)
+            invalid.writeText("invalid")
+            preferences.edit().putString(PreferKey.fontFolder, directory.path).commit()
+            BackupConfig.ignoreConfig.remove(key)
+            assertFalse(BackupConfig.contentIsEnabled(key))
+            runBlocking { Backup.backupLocked(context, directory.path, uploadWebDav = false) }
+            ZipFile(archive).use { zip ->
+                assertNull(zip.getEntry(readingFontManifest))
+                assertNull(zip.getEntry("font/$name"))
+            }
+
+            BackupConfig.contentKeys.filterNot { it == key }.forEach { BackupConfig.ignoreConfig[it] = true }
+            launchSettings()
+            clickPreference(PreferKey.backupContent)
+            val item = onData(equalTo<Any>(context.getString(R.string.backup_content_reading_fonts))).inRoot(isDialog())
+            item.check { view, error ->
+                if (error != null) throw error
+                assertFalse((view as Checkable).isChecked)
+            }
+            item.perform(click())
+            screenshot("backup-local-reading-fonts")
+            pressBack()
+            assertTrue(BackupConfig.contentIsEnabled(key))
+            scenario!!.close()
+            scenario = null
+
+            runBlocking(Dispatchers.IO) {
+                Backup.backupLocked(context, directory.path, uploadWebDav = false)
+                ZipFile(archive).use { zip ->
+                    assertNotNull(zip.getEntry(readingFontManifest))
+                    assertNotNull(zip.getEntry("font/$name"))
+                    assertNull(zip.getEntry("font/${invalid.name}"))
+                    assertNull(zip.getEntry("font/${outside.name}"))
+                    assertNull(zip.getEntry("config.xml"))
+                    assertNull(zip.getEntry("bookshelf.json"))
+                }
+                assertTrue(font.delete())
+                BackupConfig.ignoreConfig[key] = true
+                BackupConfig.ignoreConfig["readConfig"] = true
+                Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+                assertFalse(font.exists())
+                BackupConfig.ignoreConfig["readConfig"] = false
+                Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+                assertArrayEquals(source.readBytes(), font.readBytes())
+                assertFalse(BackupConfig.contentIsEnabled(key))
+            }
+        } finally {
+            font.delete()
+            invalid.delete()
+        }
+    }
+
     @Test fun backupContentDialogRestoresCheckedAndUncheckedItemsFromSettings() {
         BackupConfig.ignoreConfig["localBook"] = false
         BackupConfig.ignoreConfig[BackupConfig.readRecordCoverContentKey] = false
@@ -593,6 +684,7 @@ class BackupOptionsTest {
             putString("backupContent.backupBackgrounds", "false")
             putBoolean("backupContent.backupCookies", true)
             putBoolean("backupContent.backupSourceVariables", true)
+            putBoolean("backupContent.backupReadingFonts", true)
             putBoolean("backupContent.localBook", true)
             putBoolean("backupContent.unknown", true)
         }
@@ -614,6 +706,7 @@ class BackupOptionsTest {
         assertFalse(AppConfig.autoBackupWebDav)
         assertEquals(7, AppConfig.autoBackupIntervalDays)
         val legacy = File(directory, "legacy").apply { mkdirs() }
+        BackupConfig.ignoreConfig[BackupConfig.readingFontContentKey] = false
         val selection = HashMap(BackupConfig.ignoreConfig)
         Restore.restoreLocked(legacy.path)
         assertFalse("A backup without settings must leave them alone", AppConfig.autoBackup)
@@ -696,13 +789,13 @@ class BackupOptionsTest {
         onView(withText(title)).perform(click())
     }
 
-    private fun assertArchive(file: File) {
+    private fun assertArchive(file: File, expectedChapter: Int = 7) {
         assertTrue("Actual archive missing: $file", file.isFile && file.length() > 0)
         ZipFile(file).use { zip ->
             val books = zip.getInputStream(checkNotNull(zip.getEntry("bookshelf.json"))).bufferedReader().use {
                 GSON.fromJsonArray<Book>(it.readText()).getOrThrow()
             }
-            assertEquals(7, books.single { it.bookUrl == book.bookUrl }.durChapterIndex)
+            assertEquals(expectedChapter, books.single { it.bookUrl == book.bookUrl }.durChapterIndex)
             assertNotNull(zip.getEntry("config.xml"))
         }
     }
