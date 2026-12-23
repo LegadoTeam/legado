@@ -56,44 +56,56 @@ jobs:
           fi
           commit_count=$(git rev-list "${base_commit}..HEAD" --count --no-merges)
           version_code=$((base_code + commit_count))
-          current_beta_code=$(
-            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/beta" \
-              --jq '.assets[].name' 2>/dev/null \
-              | sed -nE 's/.*[_\.-][vV][cC]([0-9]+)([_\.-].*)?$/\1/p' \
-              | sort -nr \
-              | head -n 1
-          )
-          if [[ -z "$current_beta_code" ]]; then
-            current_beta_code=$(
-              gh api "repos/${GITHUB_REPOSITORY}/releases/tags/beta" \
-                --jq '.body' 2>/dev/null \
-                | sed -nE 's/.*legado-version-code:([0-9]+).*/\1/p' \
-                | head -n 1
-            )
-          fi
-          if [[ "$current_beta_code" =~ ^[0-9]+$ ]] && \
-            (( version_code < current_beta_code )); then
-            echo "Refusing beta version-code downgrade: $version_code < $current_beta_code"
-            exit 1
-          fi
           branch="${GITHUB_REF_NAME//[^[:alnum:]._-]/_}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "versionCode=$version_code" >> "$GITHUB_OUTPUT"
           echo "label=${branch}_${COMMIT_SHA:0:7}" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
 
+      - &verify-beta-version-code
+        name: Verify Beta Version Code
+        env:
+          VERSION_CODE: ${{ steps.set-ver.outputs.versionCode || needs.prepare.outputs.versionCode }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          beta_error=$(mktemp)
+          if ! beta_json=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/beta" 2>"$beta_error"); then
+            if grep -qiE '404|not found' "$beta_error"; then
+              beta_json='{"assets":[],"body":""}'
+            else
+              cat "$beta_error"
+              rm -f "$beta_error"
+              exit 1
+            fi
+          fi
+          rm -f "$beta_error"
+          current_beta_code=$(jq -r '.assets[]?.name' <<<"$beta_json" \
+            | sed -nE 's/.*[_\.-][vV][cC]([0-9]+)([_\.-][^?]*)?$/\1/p' \
+            | sort -nr \
+            | head -n 1)
+          if [[ -z "$current_beta_code" ]]; then
+            current_beta_code=$(jq -r '.body // empty' <<<"$beta_json" \
+              | sed -nE 's/.*legado-version-code:([0-9]+).*/\1/p' \
+              | head -n 1)
+          fi
+          if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
+            echo "Unable to determine candidate beta version-code: $VERSION_CODE"
+            exit 1
+          fi
+          if [[ "$current_beta_code" =~ ^[0-9]+$ ]] && \
+            (( VERSION_CODE < current_beta_code )); then
+            echo "Refusing beta version-code downgrade: $VERSION_CODE < $current_beta_code"
+            exit 1
+          fi
+
       - name: Verify Release Credentials
         env:
           RELEASE_KEY_STORE: ${{ secrets.RELEASE_KEY_STORE }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          LANZOU_ID: ${{ secrets.LANZOU_ID }}
-          LANZOU_PSD: ${{ secrets.LANZOU_PSD }}
-          LANZOU_FOLDER_ID: 14420688
         run: |
           for name in \
-            RELEASE_KEY_STORE RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD \
-            LANZOU_ID LANZOU_PSD LANZOU_FOLDER_ID; do
+            RELEASE_KEY_STORE RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "Missing required secret: $name"
               exit 1
@@ -240,10 +252,6 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       VERSION_CODE: ${{ needs.prepare.outputs.versionCode }}
       RELEASE_LABEL: ${{ needs.prepare.outputs.label }}
-      ylogin: ${{ secrets.LANZOU_ID }}
-      phpdisk_info: ${{ secrets.LANZOU_PSD }}
-      LANZOU_FOLDER_ID: 14420688
-      LANZOU_URL: ${{ secrets.LANZOU_URL }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -277,6 +285,9 @@ jobs:
               app/src/main/assets/updateLog.md
           } > "$GITHUB_WORKSPACE/release-notes.md"
 
+      # The same inline guard runs again after checkout and immediately before beta mutation.
+      - *verify-beta-version-code
+
       - name: Update Beta Tag
         run: |
           git tag --force beta "$(git rev-parse HEAD)"
@@ -304,19 +315,64 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --notes-file "$GITHUB_WORKSPACE/release-notes.md"
 
-      - name: Prepare Lanzou APKs
+  lanzou:
+    needs: [prepare, publish]
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        type: [release, releaseA]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.versionCode }}
+      RELEASE_LABEL: ${{ needs.prepare.outputs.label }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - name: Download signed ${{ matrix.type }} APKs
+        uses: actions/download-artifact@v8
+        with:
+          name: legado.test.${{ matrix.type }}
+          path: apk/
+
+      - name: Prepare Lanzou APK
         working-directory: apk/
+        env:
+          EXPECTED_TYPE: ${{ matrix.type }}
         run: |
-          bash "$GITHUB_WORKSPACE/.github/scripts/remove-universal-apks.sh" \
-            "$GITHUB_WORKSPACE/apk"
-          for file in *.apk; do
-            renamed="${file/新包名/release}"
-            renamed="${renamed/新共存/releaseA}"
-            mv -- "$file" "${renamed%.apk}_测试版_${RELEASE_LABEL}.apk"
-          done
+          mapfile -d '' apks < <(find . -maxdepth 1 -type f -name '*.apk' ! -name '*_universal*.apk' -print0)
+          if [[ ${#apks[@]} -ne 1 ]]; then
+            echo "Expected one arm APK for $EXPECTED_TYPE, found ${#apks[@]}"
+            exit 1
+          fi
+          file="${apks[0]}"
+          case "$EXPECTED_TYPE" in
+            release) variant_marker='新包名' ;;
+            releaseA) variant_marker='新共存' ;;
+            *) echo "Unknown release type: $EXPECTED_TYPE"; exit 2 ;;
+          esac
+          if [[ "$file" != *"_${variant_marker}.apk" ]]; then
+            echo "Unexpected APK variant for $EXPECTED_TYPE: $file"
+            exit 1
+          fi
+          find . -maxdepth 1 -type f -name '*_universal*.apk' -delete
+          renamed="$(basename "$file")"
+          renamed="${renamed/新包名/release}"
+          renamed="${renamed/新共存/releaseA}"
+          mv -- "$file" "${renamed%.apk}_vc${VERSION_CODE}_测试版_${RELEASE_LABEL}.apk"
 
       - name: Upload To Lanzou
-        timeout-minutes: 65
+        timeout-minutes: 35
+        env:
+          ylogin: ${{ secrets.LANZOU_ID }}
+          phpdisk_info: ${{ secrets.LANZOU_PSD }}
+          LANZOU_FOLDER_ID: 14420688
+          LANZOU_URL: ${{ secrets.LANZOU_URL }}
         run: |
           python3 "$GITHUB_WORKSPACE/.github/scripts/lzy_web.py" \
             "$GITHUB_WORKSPACE/apk" "$LANZOU_FOLDER_ID"

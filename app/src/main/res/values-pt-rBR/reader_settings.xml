@@ -4,5 +4,7 @@
     <string name="reader_settings_layout">Layout da página e tipografia</string>
     <string name="reader_settings_page_turn">Virada de página e teclas</string>
     <string name="reader_settings_gestures">Gestos e seleção de texto</string>
+    <string name="simulation_cancel_on_reverse">Volte para cancelar</string>
+    <string name="simulation_cancel_on_reverse_summary">No modo de simulação, quando a página começar a dobrar, deslize de volta e solte para permanecer na página atual.</string>
     <string name="reader_settings_menus">Menus e barras de ferramentas</string>
 </resources>

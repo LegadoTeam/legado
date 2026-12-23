@@ -53,7 +53,7 @@
             >
               {{ connectStatus }}
             </el-tag>
-            <form method="post" action="/logout">
+            <form v-if="webLoginEnabled" method="post" action="/logout">
               <el-button native-type="submit" text>退出登录</el-button>
             </form>
           </div>
@@ -88,6 +88,7 @@ import githubUrl from '@/assets/imgs/github.png'
 import { useLoading } from '@/hooks/loading'
 import { Search as SearchIcon } from '@element-plus/icons-vue'
 import API, { legado_http_entry_point } from '@api'
+import { checkSession, webLoginEnabled } from '@/api/session'
 import { validatorHttpUrl } from '@/utils/utils'
 import type { Book, SeachBook } from '@/book'
 
@@ -137,7 +138,7 @@ const searchBook = async () => {
   store.clearSearchBooks()
   showLoading()
   isSearching.value = true
-  API.search(
+  await API.search(
     searchWord.value,
     searcBooks => {
       if (isLoading) {
@@ -158,7 +159,11 @@ const searchBook = async () => {
         ElMessage.info('搜索结果为空')
       }
     },
-  )
+  ).catch(error => {
+    closeLoading()
+    isSearching.value = false
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(String(error))
+  })
 }
 
 //连接状态
@@ -168,7 +173,7 @@ const { connectStatus, connectType } = storeToRefs(connectionStore)
 const setLegadoRetmoteUrl = async () => {
   try {
     const { value: inputUrl } = await ElMessageBox.prompt(
-      '请输入另一台设备的 Web 服务地址，将在该地址重新登录',
+      '请输入另一台设备的 Web 服务地址',
       '提示',
       {
         confirmButtonText: '确定',
@@ -180,7 +185,7 @@ const setLegadoRetmoteUrl = async () => {
       },
     )
     const url = new URL(inputUrl)
-    if (['http:', 'https:'].includes(url.protocol)) location.assign(`${url.origin}/login`)
+    if (['http:', 'https:'].includes(url.protocol)) location.assign(`${url.origin}/`)
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
     throw error
@@ -253,6 +258,7 @@ const loadShelf = async () => {
 }
 
 onMounted(() => {
+  void checkSession()
   //获取最近阅读书籍
   const readingRecentStr = localStorage.getItem('readingRecent')
   if (readingRecentStr != null) {
