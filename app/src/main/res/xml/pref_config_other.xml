@@ -239,15 +239,24 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="false"
+            android:defaultValue="true"
             android:key="webLanAccess"
             android:persistent="false"
             android:summary="@string/web_lan_summary"
             android:title="@string/web_lan_access"
             app:iconSpaceReserved="false" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webAuthEnabled"
+            android:persistent="false"
+            android:summary="@string/web_auth_summary"
+            android:title="@string/web_auth_enabled"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="webSessionMinutes"
+            app:isPreferenceVisible="false"
             android:title="@string/web_session_minutes"
             app:iconSpaceReserved="false" />
 

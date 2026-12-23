@@ -165,8 +165,10 @@ object ReadBook : CoroutineScope by MainScope() {
         val enabled get() = title.isNotEmpty() || content.isNotEmpty()
     }
 
-    var book: Book? = null
-    var callBack: CallBack? = null
+    // Book info and source changes can also replace the reader outside resetData/upData.
+    @Volatile var book: Book? = null
+        set(value) = synchronized(positionLock) { field = value }
+    @Volatile var callBack: CallBack? = null
     var highlights: List<BookHighlight> = emptyList()
         private set
     @Volatile
@@ -780,21 +782,31 @@ object ReadBook : CoroutineScope by MainScope() {
         enhancedSync.moved(book, durChapterIndex, durChapterPos, time)
 
     fun setProgress(progress: BookProgress) {
-        if (BaseReadAloudService.isRun) {
-            ReadAloud.detachReadAloudFollow()
-        }
-        if (progress.durChapterIndex < chapterSize &&
-            (durChapterIndex != progress.durChapterIndex
-                    || durChapterPos != progress.durChapterPos)
-        ) {
+        applyProgress(progress, null)
+    }
+
+    private fun applyProgress(progress: BookProgress, target: ProgressTarget?): Boolean {
+        val changed = synchronized(positionLock) {
+            if (target != null && !target.isCurrent()) return false
+            if (progress.durChapterIndex >= chapterSize ||
+                (durChapterIndex == progress.durChapterIndex && durChapterPos == progress.durChapterPos)
+            ) return@synchronized false
             durChapterIndex = progress.durChapterIndex
             durChapterPos = progress.durChapterPos
             enhancedSync.accepted(book)
             saveRead()
+            true
+        }
+        if (target != null && !target.isCurrent()) return false
+        if (BaseReadAloudService.isRun) {
+            ReadAloud.detachReadAloudFollow()
+        }
+        if (changed) {
             clearTextChapter()
             callBack?.upContent()
             loadContent(resetPageOffset = true)
         }
+        return true
     }
 
     //暂时保存跳转前进度
@@ -901,25 +913,38 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    /** A WebDAV response and any later confirmation belong to the reader that requested it. */
+    class ProgressTarget internal constructor(private val book: Book) {
+        private val url = book.bookUrl
+        private val reader = ReadBook.callBack
+
+        internal fun isCurrent() = ReadBook.book === book && book.bookUrl == url && ReadBook.callBack === reader
+
+        internal fun applyIfCurrent(progress: BookProgress) = ReadBook.applyProgress(progress, this)
+    }
+
     /**
      * 同步阅读进度
      * 增强模式只推送实际阅读移动，普通手动同步保留原来的进度比较。
      */
     fun syncProgress(
-        newProgressAction: ((progress: BookProgress) -> Unit)? = null,
+        newProgressAction: ((ProgressTarget, BookProgress) -> Unit)? = null,
         uploadSuccessAction: (() -> Unit)? = null,
         syncSuccessAction: (() -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        val target = ProgressTarget(book)
         if (AppConfig.syncBookProgressPlus) {
             if (awaitingJumpPosition()) return
             val chapter = durChapterIndex
             val position = durChapterPos
-            val reader = callBack
-            enhancedSync.sync(book, chapter, position, newProgressAction, uploadSuccessAction, syncSuccessAction) {
+            val notify = newProgressAction?.let { action ->
+                { progress: BookProgress -> action(target, progress) }
+            }
+            enhancedSync.sync(book, chapter, position, notify, uploadSuccessAction, syncSuccessAction) {
                 this.book === book && durChapterIndex == chapter && durChapterPos == position &&
-                    (newProgressAction == null || callBack === reader)
+                    (newProgressAction == null || target.isCurrent())
             }
             return
         }
@@ -928,12 +953,14 @@ object ReadBook : CoroutineScope by MainScope() {
         }.onError {
             AppLog.put("拉取阅读进度失败", it)
         }.onSuccess { progress ->
+            if (!target.isCurrent()) return@onSuccess
             if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
                 (progress.durChapterIndex == book.durChapterIndex
                         && progress.durChapterPos < book.durChapterPos)
             ) {
                 // 服务器没有进度或者进度比服务器快，上传现有进度
                 Coroutine.async {
+                    if (!target.isCurrent()) return@async
                     AppWebDav.uploadBookProgress(BookProgress(book), uploadSuccessAction)
                     book.update()
                 }
@@ -941,7 +968,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 progress.durChapterPos > book.durChapterPos
             ) {
                 // 进度比服务器慢，执行传入动作
-                newProgressAction?.invoke(progress)
+                newProgressAction?.invoke(target, progress)
             } else {
                 syncSuccessAction?.invoke()
             }
@@ -2403,7 +2430,7 @@ object ReadBook : CoroutineScope by MainScope() {
 
         fun notifyBookChanged()
 
-        fun sureNewProgress(progress: BookProgress)
+        fun sureNewProgress(target: ProgressTarget, progress: BookProgress)
 
         fun cancelSelect()
     }

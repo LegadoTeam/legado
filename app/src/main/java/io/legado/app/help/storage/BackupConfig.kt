@@ -127,6 +127,7 @@ object BackupConfig {
         PreferKey.jsSourceApiTokenRequired,
         PreferKey.webDangerousOps,
         PreferKey.webLanAccess,
+        PreferKey.webAuthEnabled,
         PreferKey.webSessionMinutes,
         PreferKey.webTokenMirror,
         PreferKey.launcherIcon,
