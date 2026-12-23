@@ -949,7 +949,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             ?.takeIf { it.isNotEmpty() }
         val legacyAdd = prefs.getBoolean(PreferKey.importLastGroupAdd, false)
         ImportGroupType.entries.forEach { type ->
-            if (!prefs.contains(type.groupKey) && legacyGroup != null) {
+            // 组名键与添加方式键都未保存时才迁移，避免清空过组名、仅保留添加方式键的类型被旧分组覆盖
+            if (!prefs.contains(type.groupKey) && !prefs.contains(type.addKey) && legacyGroup != null) {
                 setImportLastGroup(type, legacyGroup)
                 setImportLastGroupAdd(type, legacyAdd)
             }

@@ -478,6 +478,25 @@ class SourceImportFilterUiTest {
         }
     }
 
+    @Test fun legacyGroupDoesNotOverwriteTypeThatKeptOnlyAddFlag() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        // 书源类型：组名键已清空、仅保留添加方式键；旧全局分组仍在
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .putBoolean(PreferKey.importLastGroupBookSourceAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-mixed")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            // 组名不被旧分组覆盖，保留下来的添加方式标志不被改写
+            host.group(null, true)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
     private fun source(rss: Boolean, url: String, name: String = "Group fixture",
         group: String = "Original", comment: String = "", time: Long = 100): Any =
         if (rss) RssSource(sourceUrl = url, sourceName = name, sourceGroup = group,
@@ -625,8 +644,10 @@ class SourceImportFilterUiTest {
         fun group(expected: String?, add: Boolean) = main {
             assertEquals(expected, if (rss) feed.groupName else book.groupName)
             assertEquals(add, if (rss) feed.isAddGroup else book.isAddGroup)
-            val title = expected?.let { context.getString(R.string.diy_edit_source_group_title, it) }
-                ?.let { if (add) "+$it" else it } ?: context.getString(R.string.diy_source_group)
+            val title = expected?.takeIf { it.isNotBlank() }?.let {
+                val t = context.getString(R.string.diy_edit_source_group_title, it)
+                if (add) "+$t" else t
+            } ?: context.getString(R.string.diy_source_group)
             assertEquals(title, toolbar().menu.findItem(R.id.menu_new_group).title.toString())
             assertEquals(AppConfig.importRememberGroup, toolbar().menu.findItem(R.id.menu_remember_source_group).isChecked)
             assertNull(toolbar().menu.findItem(R.id.menu_remember_source_group).icon)

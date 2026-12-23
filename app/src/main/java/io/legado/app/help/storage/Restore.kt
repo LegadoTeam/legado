@@ -604,8 +604,8 @@ object Restore {
                 edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             edit.apply()
-            // 仅当备份确实改了 WebDAV 账号/密码/地址时才联网刷新授权；
-            // 本地恢复或 WebDAV 配置未变动时不联网，避免校验失败误删本机保存的密码。
+            // 仅当备份改动了 WebDAV 账号/密码/地址/目录时才刷新授权；
+            // WebDAV 配置未变化时不刷新，避免校验失败误删本机保存的密码。
             val webDavConfigChanged = oldWebDavAccount != appCtx.getPrefString(PreferKey.webDavAccount) ||
                 oldWebDavPassword != appCtx.getPrefString(PreferKey.webDavPassword) ||
                 oldWebDavUrl != appCtx.getPrefString(PreferKey.webDavUrl) ||

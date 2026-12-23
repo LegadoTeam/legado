@@ -47,6 +47,8 @@ class ImportGroupMemoryAndRestoreDialogTest {
         assertTrue(appConfig.contains("fun migrateImportLastGroups()"))
         assertTrue(appConfig.contains("removePref(PreferKey.importLastGroup)"))
         assertTrue(appConfig.contains("removePref(PreferKey.importLastGroupAdd)"))
+        assertTrue(appConfig.contains("!prefs.contains(type.groupKey)"))
+        assertTrue(appConfig.contains("!prefs.contains(type.addKey)"))
         assertTrue(bookVm.contains("AppConfig.migrateImportLastGroups()"))
         assertTrue(rssVm.contains("AppConfig.migrateImportLastGroups()"))
     }
