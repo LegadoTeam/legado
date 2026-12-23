@@ -55,6 +55,40 @@ class ApiRoutesContractTest {
     }
 
     @Test
+    fun `token protection matches the documented route set`() {
+        val protected = ApiRoutes.routes
+            .filter { it.auth == ApiRoutes.Auth.TOKEN }
+            .map { it.path }
+            .toSet()
+        val expected = setOf(
+            "/saveBookSource",
+            "/saveBookSources",
+            "/saveJsSource",
+            "/deleteBookSources",
+            "/startBookSourceCheck",
+            "/stopBookSourceCheck",
+            "/getBookSourceCheckStates",
+            "/getBookSourcesForManagement",
+            "/saveRssSource",
+            "/saveRssSources",
+            "/deleteRssSources",
+            "/saveReplaceRule",
+            "/deleteReplaceRule",
+            "/testReplaceRule",
+            "/getHttpLogs",
+            "/getHttpLog",
+            "/openLegacyReview",
+            "/runLegacyReview",
+            "/backup",
+            "/restoreBackup",
+            "/restoreBackupFromUrl",
+            "/searchBook",
+        )
+
+        assertEquals(expected, protected)
+    }
+
+    @Test
     fun `dangerous routes are explicitly marked`() {
         val dangerous = ApiRoutes.routes.filter { it.dangerous }.map { it.path }.toSet()
         val expected = setOf(
@@ -98,13 +132,18 @@ class ApiRoutesContractTest {
 
     @Test
     fun `llms txt documents every route`() {
-        val text = ApiRoutes.renderLlmsTxt()
+        val text = ApiRoutes.renderLlmsTxt(loginEnabled = false, tokenRequired = true)
 
         ApiRoutes.routes.forEach { route ->
             assertTrue("llms.txt 缺少 ${route.path}", text.contains(route.path))
         }
         assertTrue(text.contains("x-legado-token"))
         assertTrue(text.contains("危险开关"))
+        assertTrue(text.contains("`[token]`"))
+        val open = ApiRoutes.renderLlmsTxt(loginEnabled = false, tokenRequired = false)
+        assertTrue(open.contains("未开启 Web 统一登录和访问令牌保护"))
+        val login = ApiRoutes.renderLlmsTxt(loginEnabled = true, tokenRequired = true)
+        assertTrue(login.contains("已开启 Web 统一登录"))
     }
 
     private fun readProjectFile(path: String): String {

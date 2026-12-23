@@ -101,6 +101,7 @@ object PreferKey {
     const val threadCount = "threadCount"
     const val webPort = "webPort"
     const val webLanAccess = "webLanAccess"
+    const val webAuthEnabled = "webAuthEnabled"
     const val webSessionMinutes = "webSessionMinutes"
     const val webDangerousOps = "webDangerousOps"
     const val webTokenMirror = "webTokenMirror"

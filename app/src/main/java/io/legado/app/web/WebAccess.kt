@@ -16,6 +16,8 @@ internal class WebAccess(
     val address: String,
     val port: Int,
     private val lifetimeSeconds: Int,
+    val loginEnabled: Boolean,
+    private val sourceProtection: () -> Boolean,
     private val token: () -> String? = { AppConfig.jsSourceApiToken },
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
@@ -24,6 +26,9 @@ internal class WebAccess(
     private val attempts = mutableMapOf<String, MutableList<Long>>()
     private var credential: String? = null
     private var closed = false
+
+    val tokenRequired: Boolean
+        get() = loginEnabled || sourceProtection()
 
     @Synchronized
     fun close() {
@@ -48,8 +53,22 @@ internal class WebAccess(
 
     @Synchronized
     fun authenticated(session: IHTTPSession, socket: Boolean): Boolean {
-        val expected = currentToken() ?: return false
+        if (closed) return false
         val headers = session.headers
+        if (!loginEnabled) {
+            if (socket) {
+                return if (sourceProtection()) {
+                    BookSourceController.hasValidJsSourceWebSocketProtocol(headers, token())
+                } else {
+                    headers["sec-websocket-protocol"]?.substringBefore(',')?.trim() == "legado"
+                }
+            }
+            val path = session.uri
+            val needsToken = path == "/backup" || ApiRoutes.requiresDangerousOps(path) ||
+                (ApiRoutes.requiresToken(path) && sourceProtection())
+            return !needsToken || BookSourceController.hasValidJsSourceApiToken(headers, token())
+        }
+        val expected = currentToken() ?: return false
         if (socket) {
             if (headers["sec-websocket-protocol"] != "legado") {
                 return BookSourceController.hasValidJsSourceWebSocketProtocol(headers, expected)
@@ -71,8 +90,16 @@ internal class WebAccess(
         }
         val isLogin = !socket && session.uri == "/login" && session.parameters.isEmpty()
         if (headers["sec-fetch-site"] == "cross-site" &&
-            !(isLogin && session.method == Method.GET && headers["sec-fetch-dest"] == "document")
+            !((isLogin || (!socket && session.uri == "/" && session.parameters.isEmpty())) &&
+                session.method == Method.GET && headers["sec-fetch-dest"] == "document")
         ) return forbidden()
+        if (!loginEnabled) {
+            if (!socket && (session.uri == "/login" || session.uri == "/logout")) {
+                return if (isLogin && session.method == Method.GET) redirect("/") else forbidden()
+            }
+            return if (authenticated(session, socket)) null
+            else error(Status.FORBIDDEN, "请提供有效的访问令牌")
+        }
         if (isLogin) {
             when (session.method) {
                 Method.GET -> return loginPage()
