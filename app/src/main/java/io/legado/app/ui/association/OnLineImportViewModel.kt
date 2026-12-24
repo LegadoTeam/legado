@@ -94,19 +94,11 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
                 }
             }
             when (rs.contentType()) {
-                "application/zip".toMediaType() -> {
-                    rs.bytes()
-                }
-
+                "application/zip".toMediaType(),
                 "application/octet-stream".toMediaType() -> {
                     val bytes = rs.bytes()
                     // 部分书源/书单服务器以 octet-stream 返回 JSON，按内容判断而非直接当作阅读配置
-                    if (bytes.size >= 4 && bytes[0] == 'P'.code.toByte() &&
-                        bytes[1] == 'K'.code.toByte() && bytes[2] == 3.toByte() &&
-                        bytes[3] == 4.toByte()
-                    ) {
-                        bytes
-                    } else {
+                    if (looksLikeJsonBytes(bytes)) {
                         val file = FileUtils.createFileIfNotExist(
                             appCtx.externalCache,
                             "download",
@@ -115,6 +107,8 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
                         file.writeBytes(bytes)
                         importJson(file.toUri())
                         null
+                    } else {
+                        bytes
                     }
                 }
 
@@ -143,6 +137,12 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
                 it.localizedMessage ?: context.getString(R.string.unknown_error)
             )
         }
+    }
+
+    private fun looksLikeJsonBytes(bytes: ByteArray): Boolean {
+        val first = bytes.firstOrNull { it != ' '.code.toByte() && it != '\n'.code.toByte() &&
+            it != '\r'.code.toByte() && it != '\t'.code.toByte() } ?: return false
+        return first == '{'.code.toByte() || first == '['.code.toByte()
     }
 
 }
