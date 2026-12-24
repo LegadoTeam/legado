@@ -2,8 +2,6 @@ package io.legado.app.ui.book.read
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
@@ -28,7 +26,7 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
 import io.legado.app.help.CoverRotationController
-import io.legado.app.help.coverBoundsOnScreenWithoutRotation
+import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
@@ -69,6 +67,8 @@ class ReadAloudControls(
     private var transitionPending = false
     /** 返回落定的计时令牌，避免上一轮延迟任务把已收起的控件重新展开 */
     private var returnSettleToken = 0
+    /** 过渡期间冻结 position()：共享元素在过渡开始时采样目标，中途重排会让落点漂移。 */
+    private var positionFrozen = false
     private var collapsed = false
     private var capsuleExpanded = 1f
     private var barWidth = 0
@@ -240,11 +240,24 @@ class ReadAloudControls(
 
     private fun loadCapsuleCover() {
         val book = ReadBook.book ?: return
-        val key = listOf(book.bookUrl, book.getDisplayCover(), AppConfig.useDefaultCover).joinToString("|")
+        val path = book.getDisplayCover()
+        val key = listOf(book.bookUrl, path, AppConfig.useDefaultCover, book.name, book.author)
+            .joinToString("|")
         if (key == lastCoverKey) return
         lastCoverKey = key
-        BookCover.load(context, book.getDisplayCover(), sourceOrigin = book.getCoverSourceOrigin())
-            .into(binding.ivCapsuleCover)
+        val cover = binding.ivCapsuleCover
+        if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
+            // 和沉浸页大封面用同一张详情页封面快照，转起来是同一张图
+            cover.post {
+                val size = minOf(cover.width, cover.height).takeIf { it > 0 } ?: return@post
+                BookCover.buildDetailSnapshot(context, book, size) { bmp ->
+                    cover.setImageBitmap(bmp)
+                }?.let { cover.setImageBitmap(it) }
+            }
+            return
+        }
+        BookCover.load(context, path, sourceOrigin = book.getCoverSourceOrigin())
+            .into(cover)
     }
 
     private fun switchMode(immersive: Boolean, showPause: Boolean) {
@@ -504,6 +517,7 @@ class ReadAloudControls(
     }
 
     private fun position() {
+        if (positionFrozen) return
         if (bar.width == 0 || parent.height == 0 || dragging) return
         val (left, top, right, bottom) = safeBounds()
         val dock = prefs.getBoolean(PreferKey.readAloudControlsDock, false)
@@ -613,6 +627,59 @@ class ReadAloudControls(
         bar.removeCallbacks(autoCollapse)
     }
 
+    /** 小封面圆心（相对 parent）：用不旋转的控件位置加封面布局坐标算，角度变化不影响圆心。 */
+    private fun coverCenterOnScreen(): FloatArray {
+        val cover = binding.ivCapsuleCover
+        val parentPos = intArrayOf(0, 0)
+        parent.getLocationOnScreen(parentPos)
+        val barPos = intArrayOf(0, 0)
+        bar.getLocationOnScreen(barPos)
+        return floatArrayOf(
+            barPos[0] - parentPos[0] + cover.x + cover.width / 2f,
+            barPos[1] - parentPos[1] + cover.y + cover.height / 2f,
+            cover.width.toFloat(),
+            cover.height.toFloat(),
+        )
+    }
+
+    /**
+     * 进入沉浸听书后（阅读页已被完全盖住）把胶囊展开到位：
+     * 返回时宽度与封面圆心保持这套值，共享元素采样的目标才等于落定位置。
+     */
+    fun ensureExpandedForImmersive() {
+        if (!immersiveMode) return
+        if (!collapsed && capsuleExpanded >= 1f) {
+            position()
+            return
+        }
+        val before = coverCenterOnScreen()
+        collapseAnimator?.cancel()
+        collapseAnimator = null
+        collapsed = false
+        capsuleExpanded = 1f
+        updateSize(true)
+        applyCapsuleExpansion()
+        // 展开会改宽度，按封面圆心对齐，保证返回时的落点就是进入时的圆心
+        val after = coverCenterOnScreen()
+        bar.x += before[0] - after[0]
+        bar.y += before[1] - after[1]
+    }
+
+    /**
+     * 过渡已结束（共享元素回调或兜底超时）：解冻、对齐一次并开始收起计时，
+     * 然后立刻按当前角度续转，转速与原来一致。
+     */
+    fun onReturnSettled() {
+        positionFrozen = false
+        position()
+        if (!immersiveMode) {
+            resumeRotation()
+            return
+        }
+        scheduleAutoCollapseAfterReturn()
+        resumeRotation()
+    }
+
     /**
      * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），
      * 共享元素过渡走完（[delayCountdownMs]）后才开始自动收起计时。
@@ -624,6 +691,8 @@ class ReadAloudControls(
             return
         }
         prepareCapsuleForReturn()
+        // 过渡期间不再重排：位置由过渡开始时的采样决定，中途变化会"多走一点再弹回"
+        positionFrozen = true
         bar.removeCallbacks(autoCollapse)
         val token = ++returnSettleToken
         if (delayCountdownMs <= 0L) {
@@ -633,9 +702,8 @@ class ReadAloudControls(
                 if (token == returnSettleToken) scheduleAutoCollapseAfterReturn()
             }, delayCountdownMs)
         }
-        // 圆落定后从同一角度无缝续转
+        // 复旋交给 onReturnSettled()（过渡真正结束的那一帧），不再用固定时长去猜
         bar.removeCallbacks(resumeRotationAfterReturn)
-        bar.postDelayed(resumeRotationAfterReturn, maxOf(delayCountdownMs, 320L))
     }
 
     /** 过渡结束立即开始自动收起计时。 */
@@ -679,16 +747,20 @@ class ReadAloudControls(
         val startX = bounds[0] - parentPos[0] + (bounds[2] - startSize) / 2f
         val startY = bounds[1] - parentPos[1] + (bounds[3] - startSize) / 2f
         val endSize = minOf(cover.width, cover.height).toFloat()
-        val coverPos = cover.coverBoundsOnScreenWithoutRotation()
-        val endX = coverPos[0] - parentPos[0] + (cover.width - endSize) / 2f
-        val endY = coverPos[1] - parentPos[1] + (cover.height - endSize) / 2f
+        // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
+        val center = coverCenterOnScreen()
+        val endX = center[0] - endSize / 2f
+        val endY = center[1] - endSize / 2f
         val ghost = CircleImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setImageDrawable(cover.drawable?.constantState?.newDrawable(resources) ?: cover.drawable)
             layout(0, 0, startSize.roundToInt(), startSize.roundToInt())
             x = startX
             y = startY
-            rotation = angle
+            // 大封面的主题色描边：缩到小圆时淡出，避免落定瞬间边框突然消失
+            borderColor = ThemeStore.accentColor(context)
+            borderWidth = 2.dpToPx()
+            contentRotation = angle
         }
         val overlay = parent.overlay
         overlay.add(ghost)
@@ -699,22 +771,29 @@ class ReadAloudControls(
         val endAngle = capsuleRotation.currentAngle
         // Scale around the centre without laying out the reader on every frame.
         val offset = (endSize - startSize) / 2f
-        returnCoverAnimator = ObjectAnimator.ofPropertyValuesHolder(
-            ghost,
-            PropertyValuesHolder.ofFloat(View.X, startX, endX + offset),
-            PropertyValuesHolder.ofFloat(View.Y, startY, endY + offset),
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, endSize / startSize),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, endSize / startSize),
-            PropertyValuesHolder.ofFloat(View.ROTATION, angle, endAngle),
-        ).apply {
+        returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320L
             interpolator = DecelerateInterpolator()
+            addUpdateListener { animator ->
+                val t = animator.animatedValue as Float
+                val size = startSize + (endSize - startSize) * t
+                // 围绕中心缩放，不逐帧改布局
+                ghost.scaleX = size / startSize
+                ghost.scaleY = size / startSize
+                ghost.x = startX + (endX + offset - startX) * t
+                ghost.y = startY + (endY + offset - startY) * t
+                // 只转圆内图像：View 旋转会改包围盒，缩回末段看着就是"跳一下"
+                ghost.contentRotation = angle + (endAngle - angle) * t
+                // 快到小圆时把主题色描边淡出，避免落定瞬间边框突然消失
+                ghost.borderAlpha = if (t < .7f) 1f else ((1f - t) / .3f).coerceIn(0f, 1f)
+            }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     overlay.remove(ghost)
                     cover.alpha = 1f
                     returnCoverAnimator = null
-                    resumeRotation()
+                    // 缩回到位即视为落定：解冻位置、对齐一次并开始收起计时
+                    onReturnSettled()
                 }
             })
         }

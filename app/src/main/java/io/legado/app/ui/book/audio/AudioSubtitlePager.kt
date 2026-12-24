@@ -157,6 +157,15 @@ class AudioSubtitlePager(
     fun setActiveIndex(index: Int, scrollToActive: Boolean = false) {
         // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
         if (chapterSwitching) return
+        // 章节标题那类空白行不参与实时高亮：点它可以播，但不点亮任何一行
+        if (index in lines.indices && lines[index].isBlank()) {
+            if (activeIndex == -1) return
+            val previous = activeIndex
+            activeIndex = -1
+            updateHighlight(previous, active = false)
+            alignHighlights(-1)
+            return
+        }
         if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
         val previous = activeIndex
         activeIndex = index
@@ -164,10 +173,22 @@ class AudioSubtitlePager(
         // 避免高亮切换触发 RecyclerView 重新布局，与平滑滚动叠加造成选中段落和其他段落不同步
         updateHighlight(previous, active = false)
         updateHighlight(index, active = true)
+        // 以 adapterPosition 为准整体对齐一次，避免旧 holder 被回收后残留第二个选中
+        alignHighlights(index)
         val idle = !userInteracting &&
             SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
         if (scrollToActive || (isShowingSubtitleList && idle)) {
             scrollToActive(smooth = scrollToActive)
+        }
+    }
+
+    /** 让当前可见行的高亮严格等于 [index]，防止两个实时状态同时亮。 */
+    private fun alignHighlights(index: Int) {
+        val recyclerView = subtitleBinding.rvSubtitleList
+        for (i in 0 until recyclerView.childCount) {
+            val holder = recyclerView.getChildViewHolder(recyclerView.getChildAt(i)) as? SubtitleViewHolder
+                ?: continue
+            holder.setActive(holder.bindingAdapterPosition == index)
         }
     }
 

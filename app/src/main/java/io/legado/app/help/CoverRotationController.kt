@@ -5,6 +5,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.widget.image.CircleImageView
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -28,7 +29,13 @@ class CoverRotationController(
     private var obscured = false
 
     init {
-        cover.rotation = angle
+        applyAngle()
+    }
+
+    /** 圆图控件只转内部图像，避免 View 包围盒随角度变化影响共享元素采样。 */
+    private fun applyAngle() {
+        val circle = cover as? CircleImageView
+        if (circle != null) circle.contentRotation = angle else cover.rotation = angle
     }
 
     /** 当前角度，用于打开沉浸听书时做封面过渡的连续衔接。 */
@@ -44,7 +51,7 @@ class CoverRotationController(
     fun setAngle(value: Float) {
         if (!value.isFinite()) return
         angle = value
-        cover.rotation = angle
+        applyAngle()
         if (!suspended && !obscured && rotationAnimator?.isRunning == true) {
             rotationAnimator?.cancel()
             rotationAnimator = null
@@ -93,7 +100,7 @@ class CoverRotationController(
                 repeatCount = ValueAnimator.INFINITE
                 addUpdateListener {
                     angle = it.animatedValue as Float
-                    cover.rotation = angle
+                    applyAngle()
                 }
             }
         }
@@ -110,7 +117,7 @@ class CoverRotationController(
         val distance = abs(target - angle)
         if (distance < .5f) {
             angle = target
-            cover.rotation = angle
+            applyAngle()
             return
         }
         settleAnimator?.cancel()
@@ -119,7 +126,7 @@ class CoverRotationController(
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 angle = it.animatedValue as Float
-                cover.rotation = angle
+                applyAngle()
             }
             start()
         }

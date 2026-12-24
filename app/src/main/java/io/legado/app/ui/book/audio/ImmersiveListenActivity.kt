@@ -225,6 +225,10 @@ class ImmersiveListenActivity :
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
         val coverBounds = coverBoundsOnScreen()
+        // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
+        coverRotationController?.setSuspended(true)
+        val returnAngle = coverRotationController?.currentAngle ?: 0f
+        lastReturnAngle = returnAngle
         fun doFinish(angle: Float) {
             if (isFinishing || isDestroyed) return
             val data = Intent()
@@ -235,7 +239,7 @@ class ImmersiveListenActivity :
             if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
         }
         // 原角度回传，缩到小封面后由阅读页从该角度无缝续转
-        doFinish(coverRotationController?.currentAngle ?: 0f)
+        doFinish(returnAngle)
     }
 
     /**
@@ -598,10 +602,21 @@ class ImmersiveListenActivity :
     private fun upCover(path: String?, sourceOrigin: String?) {
         if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
             val requests = Glide.with(this)
+            val cover = subtitlePager.coverBinding.ivCover
             requests.clear(binding.ivBg)
-            requests.clear(subtitlePager.coverBinding.ivCover)
+            requests.clear(cover)
             binding.ivBg.setImageDrawable(null)
-            subtitlePager.coverBinding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            cover.setImageDrawable(BookCover.defaultDrawable)
+            // 没有封面：用详情页那张封面的快照当图片，和普通封面一样铺满圆
+            val book = ReadBook.book
+            if (book != null) {
+                cover.post {
+                    val size = cover.width.takeIf { it > 0 } ?: return@post
+                    BookCover.buildDetailSnapshot(this, book, size) { bmp ->
+                        cover.setImageBitmap(bmp)
+                    }?.let { cover.setImageBitmap(it) }
+                }
+            }
             return
         }
         BookCover.load(this, path, sourceOrigin = sourceOrigin) {
@@ -949,6 +964,10 @@ class ImmersiveListenActivity :
         const val EXTRA_COVER_ROTATION = CoverRotationController.EXTRA_COVER_ROTATION
         const val EXTRA_USED_COVER_TRANSITION = "usedCoverTransition"
         const val EXTRA_COVER_BOUNDS = "coverBoundsOnScreen"
+
+        /** 退出时的封面角度：阅读页在过渡开始前就要对齐，不能等 result 回调。 */
+        @JvmStatic
+        var lastReturnAngle = Float.NaN
     }
 
     override fun observeLiveBus() {
