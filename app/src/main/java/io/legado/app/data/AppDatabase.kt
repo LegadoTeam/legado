@@ -9,6 +9,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
@@ -259,7 +260,11 @@ abstract class AppDatabase : RoomDatabase() {
                     where not exists (select * from book_groups where groupId = ${BookGroup.IdError})
                 """.trimIndent()
                 db.execSQL(insertBookGroupErrorSql)
-                insertDefaultImportGroups(db)
+                runCatching {
+                    insertDefaultImportGroups(db)
+                }.onFailure {
+                    AppLog.put("初始化书单导入系统分组失败", it)
+                }
                 @Language("sql")
                 val upBookSourceLoginUiSql =
                     "update book_sources set loginUi = null where loginUi = 'null'"
@@ -301,42 +306,45 @@ abstract class AppDatabase : RoomDatabase() {
          * 已存在同名自定义分组时为系统分组追加数字后缀，并记住最终名称。
          */
         private fun insertDefaultImportGroups(db: SupportSQLiteDatabase) {
-            db.query("SELECT groupName FROM book_groups").use { cursor ->
-                val existingNames = linkedSetOf<String>()
-                while (cursor.moveToNext()) {
-                    cursor.getString(0)?.let(existingNames::add)
+            val existingNames = db.query("SELECT groupName FROM book_groups").use { cursor ->
+                linkedSetOf<String>().apply {
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.let(::add)
+                    }
                 }
-                val groups = listOf(
-                    Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, -3),
-                    Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, -2),
-                )
-                groups.forEach { (groupId, baseName, order) ->
-                    val existing = db.query(
-                        "SELECT groupName FROM book_groups WHERE groupId = ?",
-                        arrayOf(groupId.toString())
-                    ).use { cursor ->
-                        if (cursor.moveToNext()) cursor.getString(0) else null
-                    }
-                    val name = existing ?: BookListImportNames.resolve(existingNames, baseName)
-                    if (existing == null) {
-                        db.insert(
-                            "book_groups",
-                            SQLiteDatabase.CONFLICT_IGNORE,
-                            ContentValues().apply {
-                                put("groupId", groupId)
-                                put("groupName", name)
-                                put("order", order)
-                                put("enableRefresh", if (groupId == BookGroup.IdImportFailed) 1 else 0)
-                                put("show", 1)
-                            }
+            }
+            val groups = listOf(
+                Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, -3),
+                Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, -2),
+            )
+            groups.forEach { (groupId, baseName, order) ->
+                val existing = db.query(
+                    "SELECT groupName FROM book_groups WHERE groupId = ?",
+                    arrayOf(groupId.toString())
+                ).use { cursor ->
+                    if (cursor.moveToNext()) cursor.getString(0) else null
+                }
+                val name = existing ?: BookListImportNames.resolve(existingNames, baseName)
+                if (existing == null) {
+                    // order 是 SQLite 保留关键字，必须用反引号包裹列名
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO book_groups" +
+                            "(groupId, groupName, `order`, enableRefresh, show) " +
+                            "VALUES (?, ?, ?, ?, ?)",
+                        arrayOf(
+                            groupId,
+                            name,
+                            order,
+                            if (groupId == BookGroup.IdImportFailed) 1 else 0,
+                            1,
                         )
-                    }
-                    existingNames.add(name)
-                    if (groupId == BookGroup.IdImporting) {
-                        AppConfig.importingGroupName = name
-                    } else {
-                        AppConfig.importFailedGroupName = name
-                    }
+                    )
+                }
+                existingNames.add(name)
+                if (groupId == BookGroup.IdImporting) {
+                    AppConfig.importingGroupName = name
+                } else {
+                    AppConfig.importFailedGroupName = name
                 }
             }
         }
