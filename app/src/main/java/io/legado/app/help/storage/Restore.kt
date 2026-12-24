@@ -222,13 +222,17 @@ object Restore {
                 appCtx, root, includeBackgrounds = !BackupConfig.ignoreReadConfig, extraBytes = bookBytes
             )
         }
-        if (lanTransfer) {
-            currentCoroutineContext().ensureActive()
-            withContext(NonCancellable) {
-                restore(path, lanTransfer = true)
+        BookListImportCoordinator.withImportStartsPaused {
+            if (lanTransfer) {
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    restore(path, lanTransfer = true)
+                    BookListImportCoordinator.clearRestoredImportPlaceholders()
+                }
+            } else {
+                restore(path)
+                BookListImportCoordinator.clearRestoredImportPlaceholders()
             }
-        } else {
-            restore(path)
         }
         LocalConfig.lastBackup = System.currentTimeMillis()
     }
@@ -273,8 +277,7 @@ object Restore {
             null
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
-        // 密码与备份内容校验通过后，停止进行中的书单导入并清理占位书，
-        // 避免后台导入在恢复过程中继续写入书架
+        // 校验完成后停止后台导入；仅在恢复成功后清理仍存在的占位书。
         BookListImportCoordinator.cancelAllImports()
         val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
             restoreReadingFonts(backupRoot, appCtx.externalFiles)

@@ -25,6 +25,7 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isImportFailed
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isSameNameAuthor
@@ -485,21 +486,31 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     ) {
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
+            val oldBook = bookData.value
+            val fromImport = oldBook?.isImportPending == true
+            val canUpdate = book.canUpdate
+            oldBook?.migrateTo(book, toc)
+            if (fromImport) book.canUpdate = canUpdate
+            val savedBook = when {
+                oldBook != null && fromImport ->
+                    BookListImportCoordinator.completeManualImport(oldBook.bookUrl, book, toc)
+                inBookshelf -> {
+                    book.removeType(BookType.updateError)
+                    replaceBookAfterSourceChange(oldBook, book, toc)
+                    book
+                }
+                else -> book
+            }
             bookSource = source.also {
                 hasCustomBtn = it.customButton
             }
-            bookData.value?.migrateTo(book, toc)
-            if (book.isWebFile) {
-                loadWebFile(book)
-            }
-            if (inBookshelf) {
-                book.removeType(BookType.updateError)
-                replaceBookAfterSourceChange(bookData.value, book, toc)
-            }
-            bookData.postValue(book)
+            if (savedBook.isWebFile) loadWebFile(savedBook)
+            bookData.postValue(savedBook)
             chapterListData.postValue(toc)
         }.onSuccess {
             onSuccess()
+        }.onError {
+            context.toastOnUi(it.localizedMessage ?: context.getString(R.string.error_get_book_info))
         }.onFinally {
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }

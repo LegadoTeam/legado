@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.bookshelf
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -7,21 +8,15 @@ import java.io.File
 class BookListImportCoordinatorContractTest {
 
     @Test
-    fun `placeholder insert skips existing books before hitting unique index`() {
+    fun `coordinator registers only the placeholders actually inserted`() {
         val source = projectFile(
             "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"
         ).readText()
         val enqueue = source.substringAfter("fun enqueueImport")
             .substringBefore("fun retryFailedBooks")
-        val skipIndex = enqueue.indexOf("appDb.bookDao.getBook(item.name, item.author) != null")
-        val insertIndex = enqueue.indexOf("appDb.bookDao.insert(*it.toTypedArray())")
-        assertTrue(skipIndex >= 0)
-        assertTrue(insertIndex > skipIndex)
-
-        val resolve = source.substringAfter("private suspend fun resolveBook")
-            .substringBefore("private suspend fun searchBook")
-        assertTrue(resolve.contains("existing.bookUrl != placeholder.bookUrl"))
-        assertTrue(resolve.contains("!existing.isImportPending"))
+        assertTrue(enqueue.contains("insertBookListPlaceholders(placeholders).also { inserted ->"))
+        assertTrue(enqueue.contains("launchImport(inserted)"))
+        assertFalse(enqueue.contains("bookDao.insert("))
     }
 
     private fun projectFile(pathInApp: String): File =

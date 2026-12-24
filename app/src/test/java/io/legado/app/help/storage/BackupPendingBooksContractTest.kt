@@ -13,7 +13,9 @@ class BackupPendingBooksContractTest {
         assertTrue(backup.contains("appDb.bookMemoDao.all().filter { it.bookUrl in shelfBookUrls }"))
 
         val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt").readText()
+        assertTrue(restore.contains("BookListImportCoordinator.withImportStartsPaused"))
         assertTrue(restore.contains("BookListImportCoordinator.cancelAllImports()"))
+        assertTrue(restore.contains("BookListImportCoordinator.clearRestoredImportPlaceholders()"))
         assertTrue(restore.contains("rawBooks.filterNot { book -> book.isImportPending }"))
 
         val coordinator = projectFile(

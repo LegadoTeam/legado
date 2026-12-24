@@ -53,20 +53,6 @@ class ImportPlaceholderContractTest {
     }
 
     @Test
-    fun `commit does not overwrite the book added by hand`() {
-        val source = projectFile(
-            "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"
-        ).readText()
-        val commit = source.substringAfter("private fun commitResult")
-            .substringBefore("private suspend fun notifyIfFinished")
-        // 落库前二次确认占位书还在，被顶掉则放弃并保持原状态
-        assertTrue(commit.contains("val stillPlaceholder = appDb.bookDao.getBook(current.bookUrl)"))
-        assertTrue(commit.contains("if (stillPlaceholder == null || !stillPlaceholder.isImporting)"))
-        assertTrue(commit.contains("abandoned = true"))
-        assertTrue(commit.contains("if (abandoned) return"))
-    }
-
-    @Test
     fun `bookshelf preview includes placeholders only for import groups`() {
         val dao = projectFile("src/main/java/io/legado/app/data/dao/BookDao.kt").readText()
         val queryIndex = dao.indexOf("fun flowBookshelfBooks()")

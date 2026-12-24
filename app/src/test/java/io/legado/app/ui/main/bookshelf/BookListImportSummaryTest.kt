@@ -33,11 +33,11 @@ class BookListImportSummaryTest {
 
     @Test
     fun `pending import task stops when user changes source or deletes the book`() {
-        val dialog = projectFile(
-            "src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceDialog.kt"
+        val sourceChange = projectFile(
+            "src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceViewModel.kt"
         ).readText()
         assertTrue(
-            dialog.contains("BookListImportCoordinator.cancelImport(listOf(oldBook.bookUrl))")
+            sourceChange.contains("BookListImportCoordinator.prepareManualSourceChange(it.bookUrl)")
         )
         val info = projectFile(
             "src/main/java/io/legado/app/ui/book/info/BookInfoActivity.kt"
@@ -64,14 +64,6 @@ class BookListImportSummaryTest {
         assertTrue(backup.contains("appDb.bookDao.all.filterNot { it.isImportPending }"))
         val item = projectFile("src/main/java/io/legado/app/ui/main/bookshelf/BookListItem.kt").readText()
         assertTrue(item.contains("books.filterNot { it.isImportPending }"))
-    }
-
-    @Test
-    fun `import skips books already on shelf instead of replacing them`() {
-        val coordinator = projectFile(
-            "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"
-        ).readText()
-        assertTrue(coordinator.contains("appDb.bookDao.getBook(item.name, item.author) != null"))
     }
 
     @Test

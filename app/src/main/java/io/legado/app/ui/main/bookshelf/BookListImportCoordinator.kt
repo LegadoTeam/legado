@@ -4,29 +4,29 @@ import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.addType
-import io.legado.app.help.book.isImportFailed
 import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isImporting
+import io.legado.app.help.book.isType
 import io.legado.app.help.book.removeType
-import io.legado.app.help.book.savePreservingCustomCoverUrl
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.longToastOnUi
 import io.legado.app.utils.postEvent
+import io.legado.app.utils.runCatchingCancellable
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
@@ -38,6 +38,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.util.UUID
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -51,6 +52,7 @@ object BookListImportCoordinator {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val importStartMutex = Mutex()
     private val summaryMutex = Mutex()
     private val importGeneration = AtomicInteger(0)
     private var pendingSuccess = 0
@@ -58,23 +60,21 @@ object BookListImportCoordinator {
 
     private sealed class ResolveResult {
         data class Found(val book: Book) : ResolveResult()
-        object AlreadyOnShelf : ResolveResult()
         object Failed : ResolveResult()
     }
 
     /**
      * App 重启时，把上次异常中断遗留的「导入中」书籍转为「导入失败」。
      */
-    suspend fun recoverInterruptedImports() = withContext(IO) {
-        val importing = runCatching { appDb.bookDao.getImportingBooks() }.getOrDefault(emptyList())
-        if (importing.isEmpty()) return@withContext
-        importing.forEach { book ->
-            book.removeType(BookType.importing)
-            book.addType(BookType.importFailed)
-            book.canUpdate = false
+    suspend fun recoverInterruptedImports(): Unit = withContext(IO) {
+        importStartMutex.withLock {
+            runCatchingCancellable {
+                appDb.runInTransaction {
+                    appDb.bookDao.getImportingBooks().filter { activeJobs[it.bookUrl] == null }
+                        .forEach { appDb.failBookListPlaceholder(it) }
+                }
+            }.onFailure { AppLog.put("恢复书单导入中断状态失败", it) }
         }
-        runCatching { appDb.bookDao.update(*importing.toTypedArray()) }
-            .onFailure { AppLog.put("恢复书单导入中断状态失败", it) }
     }
 
     /**
@@ -90,22 +90,10 @@ object BookListImportCoordinator {
             return
         }
         scope.launch {
-            val placeholders = runCatching {
-                withContext(IO) {
-                    // books 表有 (name, author) 唯一索引且 insert 使用 REPLACE，
-                    // 必须先跳过书架已有书籍，否则占位书会覆盖掉原有书籍。
-                    val newItems = items.filterNot { item ->
-                        appDb.bookDao.getBook(item.name, item.author) != null
-                    }
-                    if (newItems.isEmpty()) {
-                        // 全部已在书架时给个明确反馈，不要让预览窗关掉后毫无动静
-                        appCtx.toastOnUi(
-                            appCtx.getString(R.string.book_list_import_all_on_shelf, items.size)
-                        )
-                        return@withContext emptyList()
-                    }
+            importStartMutex.withLock {
+                runCatchingCancellable {
                     val minOrder = appDb.bookDao.minOrder
-                    newItems.mapIndexed { index, item ->
+                    val placeholders = items.mapIndexed { index, item ->
                         Book(
                             bookUrl = "$PLACEHOLDER_PREFIX${UUID.randomUUID()}",
                             origin = "",
@@ -116,18 +104,23 @@ object BookListImportCoordinator {
                             type = BookType.importing,
                             group = targetGroupId.coerceAtLeast(0),
                             canUpdate = false,
-                        ).apply {
-                            order = minOrder - 1 - index
+                            order = minOrder - 1 - index,
+                        )
+                    }
+                    appDb.insertBookListPlaceholders(placeholders).also { inserted ->
+                        if (inserted.isEmpty()) {
+                            appCtx.toastOnUi(
+                                appCtx.getString(R.string.book_list_import_all_on_shelf, items.size)
+                            )
+                        } else {
+                            launchImport(inserted)
+                            postEvent(EventBus.BOOKSHELF_REFRESH, "")
                         }
-                    }.also { appDb.bookDao.insert(*it.toTypedArray()) }
+                    }
+                }.onFailure {
+                    AppLog.put("创建书单导入占位书籍失败", it)
+                    appCtx.toastOnUi(it.localizedMessage ?: appCtx.getString(R.string.error_get_book_info))
                 }
-            }.onFailure {
-                AppLog.put("创建书单导入占位书籍失败", it)
-                appCtx.toastOnUi(it.localizedMessage ?: appCtx.getString(R.string.error_get_book_info))
-            }.getOrNull()
-            if (placeholders != null) {
-                launchImport(placeholders)
-                postEvent(EventBus.BOOKSHELF_REFRESH, "")
             }
             withContext(Main) {
                 onEnqueued?.invoke()
@@ -140,26 +133,22 @@ object BookListImportCoordinator {
      */
     fun retryFailedBooks() {
         scope.launch {
-            val failed = runCatching {
-                withContext(IO) {
-                    val books = appDb.bookDao.getImportFailedBooks()
-                    if (books.isNotEmpty()) {
-                        books.forEach { book ->
-                            book.removeType(BookType.importFailed)
-                            book.addType(BookType.importing)
-                            book.canUpdate = false
-                        }
-                        appDb.bookDao.update(*books.toTypedArray())
-                    }
-                    books
+            importStartMutex.withLock {
+                runCatchingCancellable {
+                    val failed = appDb.runInTransaction(Callable {
+                        appDb.bookDao.getImportFailedBooks().filter { activeJobs[it.bookUrl] == null }
+                            .onEach { book ->
+                                book.removeType(BookType.importFailed)
+                                book.addType(BookType.importing)
+                                appDb.bookDao.update(book)
+                            }
+                    })
+                    launchImport(failed)
+                    if (failed.isNotEmpty()) postEvent(EventBus.BOOKSHELF_REFRESH, "")
+                }.onFailure {
+                    AppLog.put("重试书单导入失败", it)
+                    appCtx.toastOnUi(it.localizedMessage ?: appCtx.getString(R.string.error_get_book_info))
                 }
-            }.onFailure {
-                AppLog.put("重试书单导入失败", it)
-                appCtx.toastOnUi(it.localizedMessage ?: appCtx.getString(R.string.error_get_book_info))
-            }.getOrNull().orEmpty()
-            if (failed.isNotEmpty()) {
-                launchImport(failed)
-                postEvent(EventBus.BOOKSHELF_REFRESH, "")
             }
         }
     }
@@ -171,25 +160,39 @@ object BookListImportCoordinator {
         bookUrls.forEach { url -> activeJobs[url]?.cancel() }
     }
 
-    /**
-     * 恢复备份或整体重置书架前调用：停止全部后台导入并清理占位书籍，
-     * 避免恢复过程中仍有协程写入，也避免残留汇总通知。
-     */
-    suspend fun cancelAllImports() = summaryMutex.withLock {
-        importGeneration.incrementAndGet()
-        activeJobs.values.forEach { it.cancel() }
-        activeJobs.clear()
-        withContext(IO) {
-            val pending = runCatching {
-                appDb.bookDao.getImportingBooks() + appDb.bookDao.getImportFailedBooks()
-            }.getOrDefault(emptyList())
-            if (pending.isNotEmpty()) {
-                runCatching { appDb.bookDao.delete(*pending.toTypedArray()) }
-                    .onFailure { AppLog.put("清理书单导入占位书籍失败", it) }
+    /** While restoring, wait to start new imports and prevent pending manual results from writing. */
+    suspend fun withImportStartsPaused(restore: suspend () -> Unit) {
+        importStartMutex.withLock { restore() }
+    }
+
+    /** Stop old workers after backup validation; retain retryable rows in case restore fails. */
+    suspend fun cancelAllImports(): Unit = withContext(IO) {
+        summaryMutex.withLock {
+            importGeneration.incrementAndGet()
+            activeJobs.values.forEach { it.cancel() }
+            activeJobs.clear()
+            appDb.runInTransaction {
+                appDb.bookDao.getImportingBooks().forEach { appDb.failBookListPlaceholder(it) }
             }
+            pendingSuccess = 0
+            pendingFailure = 0
         }
-        pendingSuccess = 0
-        pendingFailure = 0
+    }
+
+    suspend fun clearRestoredImportPlaceholders(): Unit = withContext(IO) {
+        appDb.runInTransaction {
+            val pending = appDb.bookDao.getImportFailedBooks()
+            appDb.bookDao.delete(*pending.toTypedArray())
+        }
+    }
+
+    suspend fun prepareManualSourceChange(bookUrl: String) = importStartMutex.withLock {
+        cancelImport(listOf(bookUrl))
+        appDb.runInTransaction {
+            val current = appDb.bookDao.getBook(bookUrl)
+                ?.takeIf { it.isImportPending } ?: throw NoStackTraceException("书籍状态已变更")
+            if (current.isImporting) appDb.failBookListPlaceholder(current)
+        }
     }
 
     private fun launchImport(books: List<Book>) {
@@ -197,27 +200,40 @@ object BookListImportCoordinator {
         val semaphore = Semaphore(AppConfig.threadCount.coerceAtLeast(1))
         val success = AtomicInteger(0)
         val failure = AtomicInteger(0)
+        val generation = importGeneration.get()
         val jobs = books.map { placeholder ->
-            scope.launch {
-                val job = currentCoroutineContext()[Job]
-                if (job != null) activeJobs[placeholder.bookUrl] = job
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                val context = currentCoroutineContext()
                 try {
-                    val result = withContext(IO) {
-                        semaphore.withPermit { resolveBook(placeholder) }
+                    val result = semaphore.withPermit { resolveBook(placeholder) }
+                    when (result) {
+                        null -> Unit
+                        ResolveResult.Failed -> {
+                            if (appDb.failBookListImport(placeholder.bookUrl, context::ensureActive)) {
+                                failure.incrementAndGet()
+                            }
+                        }
+                        is ResolveResult.Found -> {
+                            val saved = appDb.completeBookListImport(
+                                placeholder.bookUrl, BookType.importing, result.book,
+                                ensureActive = context::ensureActive,
+                            )
+                            if (saved?.inserted == true) success.incrementAndGet()
+                        }
                     }
-                    currentCoroutineContext().ensureActive()
-                    commitResult(placeholder, result, success, failure)
                 } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    context.ensureActive()
                     AppLog.put("导入书籍<${placeholder.name}>出错\n${e.localizedMessage}", e)
-                    currentCoroutineContext().ensureActive()
-                    commitResult(placeholder, ResolveResult.Failed, success, failure)
-                } finally {
-                    activeJobs.remove(placeholder.bookUrl)
+                    if (appDb.failBookListImport(placeholder.bookUrl, context::ensureActive)) {
+                        failure.incrementAndGet()
+                    }
                 }
             }
+            activeJobs[placeholder.bookUrl] = job
+            job.invokeOnCompletion { activeJobs.remove(placeholder.bookUrl, job) }
+            job.start()
+            job
         }
-        val generation = importGeneration.get()
         scope.launch {
             jobs.joinAll()
             notifyIfFinished(success.get(), failure.get(), generation)
@@ -229,13 +245,7 @@ object BookListImportCoordinator {
         currentCoroutineContext().ensureActive()
         val current = appDb.bookDao.getBook(placeholder.bookUrl)
         if (current == null || !current.isImporting) return null
-        // 与原书单导入逻辑一致：书架上已有同名同作者书籍时静默跳过，不计入成功或失败。
-        // 注意排除占位书自身，否则 (name, author) 唯一索引命中的是占位书自己。
-        val existing = appDb.bookDao.getBook(placeholder.name, placeholder.author)
-        if (existing != null && existing.bookUrl != placeholder.bookUrl && !existing.isImportPending) {
-            return ResolveResult.AlreadyOnShelf
-        }
-        return runCatching { searchBook(placeholder.name, placeholder.author) }
+        return runCatchingCancellable { searchBook(current.name, current.author) }
             .fold(
                 onSuccess = { ResolveResult.Found(it) },
                 onFailure = { ResolveResult.Failed },
@@ -257,84 +267,20 @@ object BookListImportCoordinator {
      */
     suspend fun resolveFailedBook(book: Book): Book {
         val resolved = searchBook(book.name, book.author)
-        val current = appDb.bookDao.getBook(book.bookUrl)
-            ?: throw NoStackTraceException("书籍已删除")
-        require(current.isImportFailed) { "书籍状态已变更" }
-        cancelImport(listOf(book.bookUrl))
-        val existing = appDb.bookDao.getBook(resolved.name, resolved.author)
-        if (existing != null && !existing.isImportPending) {
-            appDb.bookDao.delete(current)
-            postEvent(EventBus.BOOKSHELF_REFRESH, "")
-            return existing
-        }
-        val targetGroup = current.group
-        resolved.group = targetGroup
-        resolved.order = appDb.bookDao.minOrder - 1
-        appDb.runInTransaction {
-            appDb.bookDao.delete(current)
-            resolved.savePreservingCustomCoverUrl()
-        }
-        postEvent(EventBus.BOOKSHELF_REFRESH, "")
-        return resolved
+        return completeManualImport(book.bookUrl, resolved)
     }
 
-    private fun commitResult(
-        placeholder: Book,
-        result: ResolveResult?,
-        success: AtomicInteger,
-        failure: AtomicInteger,
-    ) {
-        val current = appDb.bookDao.getBook(placeholder.bookUrl)
-        if (current == null || !current.isImporting) return
-        when (result) {
-            null -> return
-            ResolveResult.AlreadyOnShelf -> appDb.bookDao.delete(current)
-            ResolveResult.Failed -> {
-                current.removeType(BookType.importing)
-                current.addType(BookType.importFailed)
-                current.canUpdate = false
-                appDb.bookDao.update(current)
-                failure.incrementAndGet()
-            }
-            is ResolveResult.Found -> {
-                val resolved = result.book
-                val existing = appDb.bookDao.getBook(resolved.name, resolved.author)
-                if (existing != null && !existing.isImportPending) {
-                    // 书架上已有这本书，跳过，不计入成功也不计入失败
-                    appDb.bookDao.delete(current)
-                    return
-                }
-                var abandoned = false
-                val saved = kotlin.runCatching {
-                    val targetGroup = current.group
-                    resolved.group = targetGroup
-                    resolved.order = appDb.bookDao.minOrder - 1
-                    appDb.runInTransaction {
-                        // 落库前再确认占位书还在：用户可能刚好手动添加了同名同作者的书，
-                        // 占位书已被顶掉，此时必须放弃，否则会反过来覆盖用户刚加的书
-                        val stillPlaceholder = appDb.bookDao.getBook(current.bookUrl)
-                        if (stillPlaceholder == null || !stillPlaceholder.isImporting) {
-                            abandoned = true
-                            return@runInTransaction
-                        }
-                        appDb.bookDao.delete(stillPlaceholder)
-                        resolved.savePreservingCustomCoverUrl()
-                    }
-                }.onFailure {
-                    AppLog.put("保存导入书籍<${resolved.name}>失败\n${it.localizedMessage}", it)
-                    current.removeType(BookType.importing)
-                    current.addType(BookType.importFailed)
-                    current.canUpdate = false
-                    appDb.bookDao.update(current)
-                }.isSuccess
-                if (abandoned) return
-                if (saved) {
-                    success.incrementAndGet()
-                } else {
-                    failure.incrementAndGet()
-                }
-            }
-        }
+    suspend fun completeManualImport(
+        bookUrl: String,
+        resolved: Book,
+        chapters: List<BookChapter>? = null,
+    ): Book = importStartMutex.withLock {
+        val context = currentCoroutineContext()
+        val saved = appDb.completeBookListImport(
+            bookUrl, BookType.importFailed, resolved, chapters, context::ensureActive,
+        ) ?: throw NoStackTraceException("书籍状态已变更")
+        postEvent(EventBus.BOOKSHELF_REFRESH, "")
+        saved.book
     }
 
     private suspend fun notifyIfFinished(batchSuccess: Int, batchFailure: Int, generation: Int) {
@@ -363,3 +309,57 @@ object BookListImportCoordinator {
         else -> appCtx.getString(R.string.book_list_import_success, success)
     }
 }
+
+/** Only the rows this call actually inserted own background import work. */
+internal fun AppDatabase.insertBookListPlaceholders(books: List<Book>): List<Book> =
+    runInTransaction(Callable { books.filter { bookDao.insertIgnore(it) != -1L } })
+
+private fun AppDatabase.failBookListPlaceholder(book: Book) {
+    book.removeType(BookType.importing)
+    book.addType(BookType.importFailed)
+    book.canUpdate = false
+    bookDao.update(book)
+}
+
+internal fun AppDatabase.failBookListImport(
+    bookUrl: String,
+    ensureActive: () -> Unit = {},
+): Boolean = runInTransaction(Callable {
+    ensureActive()
+    val current = bookDao.getBook(bookUrl)?.takeIf { it.isImporting } ?: return@Callable false
+    failBookListPlaceholder(current)
+    ensureActive()
+    true
+})
+
+internal data class BookListImportCompletion(val book: Book, val inserted: Boolean)
+
+/** Atomically acquire the pending row and both destination identities before saving the result. */
+internal fun AppDatabase.completeBookListImport(
+    bookUrl: String,
+    @BookType.Type expectedType: Int,
+    book: Book,
+    chapters: List<BookChapter>? = null,
+    ensureActive: () -> Unit = {},
+): BookListImportCompletion? = runInTransaction(Callable {
+    ensureActive()
+    val current = bookDao.getBook(bookUrl)?.takeIf { it.isType(expectedType) } ?: return@Callable null
+    val sameName = bookDao.getBook(book.name, book.author)
+    if (sameName != null && sameName.bookUrl != bookUrl) {
+        check(chapters == null && !sameName.isImportPending) { "书籍名称和作者已存在" }
+        bookDao.delete(current)
+        ensureActive()
+        return@Callable BookListImportCompletion(sameName, inserted = false)
+    }
+    book.group = current.group
+    book.order = current.order
+    bookDao.deleteRows(current)
+    check(bookDao.insertIgnore(book) != -1L) { "书籍地址已存在" }
+    if (bookUrl != book.bookUrl) {
+        bookDao.copyNewerMemo(bookUrl, book.bookUrl)
+        bookDao.deleteMemo(bookUrl)
+    }
+    if (chapters != null) bookChapterDao.insert(*chapters.toTypedArray())
+    ensureActive()
+    BookListImportCompletion(book, inserted = true)
+})
