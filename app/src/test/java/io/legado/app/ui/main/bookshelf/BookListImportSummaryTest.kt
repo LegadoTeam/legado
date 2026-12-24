@@ -79,8 +79,10 @@ class BookListImportSummaryTest {
         val backup = projectFile("src/main/java/io/legado/app/help/storage/Backup.kt").readText()
         assertTrue(backup.contains("appDb.bookGroupDao.all.filterNot"))
         assertTrue(backup.contains("BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed"))
+        assertTrue(backup.contains("\"importGroups.json\""))
         val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt").readText()
         assertTrue(restore.contains("groups.isNotEmpty()"))
+        assertTrue(restore.contains("savedImportGroups"))
         assertTrue(restore.contains("AppDatabase.insertDefaultImportGroups("))
         assertTrue(restore.contains("AppDatabase.placeImportGroupsBehindAll("))
     }

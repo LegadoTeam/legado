@@ -49,7 +49,14 @@ import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 internal fun selectedBackupFileNames(isEnabled: (String) -> Boolean): List<String> =
     buildList {
         if (isEnabled(BackupConfig.bookshelfContentKey)) {
-            addAll(listOf("bookshelf.json", "bookGroup.json", "bookMemo.json"))
+            addAll(
+                listOf(
+                    "bookshelf.json",
+                    "bookGroup.json",
+                    "importGroups.json",
+                    "bookMemo.json",
+                )
+            )
         }
         if (isEnabled(BackupConfig.annotationContentKey)) {
             addAll(listOf("bookmark.json", "highlight.json", "highlightRule.json"))
@@ -294,12 +301,22 @@ object Backup {
             backupPath,
             writeEmpty = true
         )
-        // 「导入中」「导入失败」是本机的临时系统分组，不写入备份，老版本恢复新备份也不会多出未知分组
+        // 「导入中」「导入失败」是本机的临时系统分组，清单不写进 bookGroup.json，
+        // 老版本恢复新备份时不会多出两个未知分组
         writeListToJson(
             appDb.bookGroupDao.all.filterNot {
                 it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
             },
             "bookGroup.json",
+            backupPath
+        )
+        // 但这两个分组的顺序需要还原（用户可能拖动过），单独存一份；
+        // 老版本不认识这个文件名会直接忽略，新版本恢复时用它还原位置
+        writeListToJson(
+            appDb.bookGroupDao.all.filter {
+                it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
+            },
+            "importGroups.json",
             backupPath
         )
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
