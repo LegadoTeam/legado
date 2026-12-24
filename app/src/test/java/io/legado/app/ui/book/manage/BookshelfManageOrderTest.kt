@@ -43,7 +43,7 @@ class BookshelfManageOrderTest {
         ).readText().substringAfter("fun updateBookOrder").substringBefore("fun deleteBook")
 
         assertTrue(
-            dao.contains(
+            dao.replace(Regex("\\s+"), " ").contains(
                 "SELECT * FROM books WHERE type & \${BookType.notShelf} = 0 " +
                     "AND type & \${BookType.importing} = 0 AND type & \${BookType.importFailed} = 0 " +
                     "ORDER BY `order`"
