@@ -30,4 +30,19 @@
         <item>page</item>
         <item>sentence</item>
     </string-array>
+    <string name="system_speech_punctuation">系统朗读断句</string>
+    <string name="system_speech_punctuation_summary">用于普通系统朗读，下次播放时生效</string>
+    <string name="system_speech_punctuation_auto">自动</string>
+    <string name="system_speech_punctuation_sentence">按句末标点</string>
+    <string name="system_speech_punctuation_comma">按逗号和句末标点</string>
+    <string-array name="system_speech_punctuation_entries">
+        <item>@string/system_speech_punctuation_auto</item>
+        <item>@string/system_speech_punctuation_sentence</item>
+        <item>@string/system_speech_punctuation_comma</item>
+    </string-array>
+    <string-array name="system_speech_punctuation_values" translatable="false">
+        <item>auto</item>
+        <item>sentence</item>
+        <item>comma</item>
+    </string-array>
 </resources>

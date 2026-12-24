@@ -61,6 +61,7 @@ object PreferKey {
     const val searchResultFilter = "searchResultFilter"
     const val readAloudStart = "readAloudStart"
     const val readAloudByPage = "readAloudByPage"
+    const val systemSpeechPunctuation = "systemSpeechPunctuation"
     const val readAloudFollowManualPage = "readAloudFollowManualPage"
     const val readAloudControlsRealtime = "readAloudControlsRealtime"
     const val readAloudControlsPause = "readAloudControlsPause"
