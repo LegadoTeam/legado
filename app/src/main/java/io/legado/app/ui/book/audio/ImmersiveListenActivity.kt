@@ -216,55 +216,52 @@ class ImmersiveListenActivity :
         super.finish()
     }
 
-    /** 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。 */
+    /**
+     * 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。
+     *
+     * 承载圆形的那一层挂到窗口根视图（DecorView）上，并且只在两帧之间增删：
+     * 若在测量/布局过程中给正在遍历子 View 的 ViewGroup 增删子 View，
+     * 它会继续用缓存的子 View 数量去取（根 ConstraintLayout 报
+     * "Index 9 out of bounds for length 9"，ContentFrameLayout 直接取到 null 子 View 崩掉）。
+     */
     private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
         val cover = subtitlePager.coverBinding.ivCover
         cover.alpha = 0f
-        // 转场承载层挂到根 ConstraintLayout 的父容器，而不是当它的子 View：
-        // ConstraintWidgetContainer.layout() 先记下子 View 数量再逐个测量，
-        // 测量中把根布局的子 View 移出会继续用旧下标遍历，导致
-        // "Index 9 out of bounds for length 9" 越界崩溃。承载层放到父容器后，
-        // 过渡期间的增删完全不经过根 ConstraintLayout，动画表现保持原样。
-        val overlay = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
+        if (cover.width > 0 && cover.height > 0) {
+            cover.post { runCircleCoverEntry(bounds, angle) }
+        } else {
+            cover.doOnLayout { cover.post { runCircleCoverEntry(bounds, angle) } }
         }
-        val host = binding.root.parent as? ViewGroup ?: binding.root
-        host.addView(overlay)
-        fun removeOverlay() {
-            (overlay.parent as? ViewGroup)?.removeView(overlay)
-        }
+    }
+
+    private fun runCircleCoverEntry(bounds: IntArray, angle: Float) {
+        val cover = subtitlePager.coverBinding.ivCover
         fun releaseCover() {
             cover.alpha = 1f
-            removeOverlay()
             coverRotationController?.setSuspended(false)
         }
-        fun start() {
-            if (isFinishing || isDestroyed) {
-                releaseCover()
-                return
-            }
-            coverEntryAnimator?.cancel()
-            val animator = CircleCoverTransition.animate(
-                container = overlay,
-                drawable = cover.drawable,
-                fromScreen = bounds,
-                toScreen = CircleCoverTransition.screenBounds(cover),
-                angle = angle,
-            ) {
-                coverEntryAnimator = null
-                releaseCover()
-            }
-            if (animator == null) {
-                releaseCover()
-            } else {
-                coverEntryAnimator = animator
-            }
+        if (isFinishing || isDestroyed || cover.width <= 0 || cover.height <= 0) {
+            releaseCover()
+            return
         }
-        if (cover.width > 0 && cover.height > 0) start()
-        else cover.doOnLayout { start() }
+        // 根视图是装饰窗口，位置与窗口对齐且不参与页面内部布局，增删圆形不会影响任何布局测量
+        val host = (binding.root.rootView as? ViewGroup) ?: binding.root
+        coverEntryAnimator?.cancel()
+        val animator = CircleCoverTransition.animate(
+            container = host,
+            drawable = cover.drawable,
+            fromScreen = bounds,
+            toScreen = CircleCoverTransition.screenBounds(cover),
+            angle = angle,
+        ) {
+            coverEntryAnimator = null
+            releaseCover()
+        }
+        if (animator == null) {
+            releaseCover()
+        } else {
+            coverEntryAnimator = animator
+        }
     }
 
     /**

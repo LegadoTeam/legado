@@ -39,12 +39,15 @@ object CircleCoverTransition {
         val startLeft = fromCenterX - fromSize / 2f
         val startTop = fromCenterY - fromSize / 2f
         val targetScale = toSize.toFloat() / fromSize
+        // 无 gravity 的子 View 会按容器的 padding 落位，用 translation 补偿，保证屏幕坐标对得上
+        val padX = container.paddingLeft.toFloat()
+        val padY = container.paddingTop.toFloat()
         val ghost = CircleImageView(container.context).apply {
             scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
             setImageDrawable(drawable)
             layoutParams = FrameLayout.LayoutParams(fromSize, fromSize)
-            x = startLeft
-            y = startTop
+            translationX = startLeft - padX
+            translationY = startTop - padY
             rotation = angle
             pivotX = fromSize / 2f
             pivotY = fromSize / 2f
@@ -59,8 +62,8 @@ object CircleCoverTransition {
                 // 缩放以中心为支点，因此必须插值中心位置，再减去未缩放时的半宽
                 val centerX = fromCenterX + (toCenterX - fromCenterX) * t
                 val centerY = fromCenterY + (toCenterY - fromCenterY) * t
-                ghost.x = centerX - fromSize / 2f
-                ghost.y = centerY - fromSize / 2f
+                ghost.translationX = centerX - fromSize / 2f - padX
+                ghost.translationY = centerY - fromSize / 2f - padY
                 val scale = 1f + (targetScale - 1f) * t
                 ghost.scaleX = scale
                 ghost.scaleY = scale

@@ -78,6 +78,8 @@ class ReadAloudControls(
     private var pendingReturnBounds: IntArray? = null
     private var pendingReturnAngle = 0f
     private var returnCoverWaiting = false
+    /** 返回过渡进行中：此时不重新定位控件，避免飞行途中落点被挪动。 */
+    private var returnTransitionActive = false
     private var returnLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private val returnStartFallback = Runnable { startReturnCover() }
     private var lastCoverKey: String? = null
@@ -492,6 +494,7 @@ class ReadAloudControls(
     }
 
     private fun position() {
+        if (returnTransitionActive) return
         if (bar.width == 0 || parent.height == 0 || dragging) return
         val (left, top, right, bottom) = safeBounds()
         val dock = prefs.getBoolean(PreferKey.readAloudControlsDock, false)
@@ -668,22 +671,30 @@ class ReadAloudControls(
         if (bounds == null) return
         pendingReturnBounds = null
         val cover = binding.ivCapsuleCover
+        // 飞行期间不再重新定位控件，落点一旦算好就固定住
+        returnTransitionActive = true
+        // 圆形画在窗口根视图上：页面内部布局（内边距、状态栏变化）挪不动它，落点才不会偏
+        val host = (bar.rootView as? ViewGroup) ?: parent
         returnCoverAnimator?.cancel()
         val animator = CircleCoverTransition.animate(
-            container = parent,
+            container = host,
             drawable = cover.drawable,
             fromScreen = bounds,
             toScreen = CircleCoverTransition.screenBounds(cover),
             angle = pendingReturnAngle,
         ) {
             returnCoverAnimator = null
+            returnTransitionActive = false
             cover.alpha = 1f
+            position()
             // 圆形落定即开始自动收起计时，到点缩成小圆
             startAutoCollapseCountdown()
             resumeRotation()
         }
         if (animator == null) {
+            returnTransitionActive = false
             cover.alpha = 1f
+            position()
             startAutoCollapseCountdown()
             resumeRotation()
         } else {
@@ -704,6 +715,7 @@ class ReadAloudControls(
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
         clearReturnWait()
+        returnTransitionActive = false
         bar.removeCallbacks(autoCollapse)
         bar.removeCallbacks(resumeRotationAfterReturn)
         modeAnimator?.cancel()
