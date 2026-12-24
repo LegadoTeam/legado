@@ -28,7 +28,7 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.databinding.ActivityBookSearchBinding
-import io.legado.app.databinding.DialogEditTextBinding
+import io.legado.app.databinding.DialogSearchResultFilterBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.Selector
@@ -563,8 +563,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
     }
 
     private fun showSearchResultFilterDialog() {
-        val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
-            editView.hint = getString(R.string.search_result_filter_hint)
+        // 说明文字跟着输入框一起放在滚动区域里，弹出输入法时不会缩成一行或溢出弹窗
+        val alertBinding = DialogSearchResultFilterBinding.inflate(layoutInflater).apply {
             editView.setSingleLine(false)
             editView.minLines = 4
             editView.maxLines = 8
