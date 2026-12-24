@@ -220,18 +220,30 @@ class ImmersiveListenActivity :
     private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
         val cover = subtitlePager.coverBinding.ivCover
         cover.alpha = 0f
+        // 转场承载层挂在根 ConstraintLayout 的父容器上，而不是作为它的子 View：
+        // ConstraintWidgetContainer.layout() 会先记下子 View 数量再测量子 View，
+        // 测量过程中若根布局的子 View 被移出（过渡结束移除承载层），
+        // 就会出现 "Index 9 out of bounds for length 9" 的越界崩溃。
+        // 放到父容器后，转场期间的增删完全不经过根 ConstraintLayout。
         val overlay = FrameLayout(this).apply {
-            layoutParams = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
-        binding.root.addView(overlay)
+        val host = binding.root.parent as? ViewGroup ?: binding.root
+        host.addView(overlay)
+        fun removeOverlay() {
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }
+        fun releaseCover() {
+            cover.alpha = 1f
+            removeOverlay()
+            coverRotationController?.setSuspended(false)
+        }
         fun start() {
             if (isFinishing || isDestroyed) {
-                cover.alpha = 1f
-                binding.root.removeView(overlay)
-                coverRotationController?.setSuspended(false)
+                releaseCover()
                 return
             }
             coverEntryAnimator?.cancel()
@@ -242,21 +254,18 @@ class ImmersiveListenActivity :
                 toScreen = CircleCoverTransition.screenBounds(cover),
                 angle = angle,
             ) {
-                cover.alpha = 1f
-                binding.root.removeView(overlay)
                 coverEntryAnimator = null
-                coverRotationController?.setSuspended(false)
+                releaseCover()
             }
             if (animator == null) {
-                cover.alpha = 1f
-                binding.root.removeView(overlay)
-                coverRotationController?.setSuspended(false)
+                releaseCover()
             } else {
                 coverEntryAnimator = animator
             }
         }
-        if (cover.width > 0 && cover.height > 0) start()
-        else cover.doOnLayout { start() }
+        // 等这一轮测量/布局结束再启动过渡，避免在布局过程中改动视图树
+        if (cover.width > 0 && cover.height > 0) cover.post { start() }
+        else cover.doOnLayout { cover.post { start() } }
     }
 
     /**
