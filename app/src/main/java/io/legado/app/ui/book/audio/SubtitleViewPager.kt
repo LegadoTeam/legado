@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.audio
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -53,6 +54,19 @@ class SubtitleViewPager @JvmOverloads constructor(
         viewPager.setCurrentItem(item, smoothScroll)
     }
 
+    fun addOnPageChangeCallback(callback: ViewPager2.OnPageChangeCallback) {
+        viewPager.registerOnPageChangeCallback(callback)
+    }
+
+    /** 横向手势接管前取消子 View 正在进行的拖拽，避免 LyricViewX 选中横线与百分比残留。 */
+    private fun cancelChildTouch() {
+        val now = SystemClock.uptimeMillis()
+        MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, downX, downY, 0).apply {
+            viewPager.dispatchTouchEvent(this)
+            recycle()
+        }
+    }
+
     /** 无字幕时禁止切页；有字幕时仍需横向位移达到阈值才切换。 */
     fun setSwipeAllowed(allowed: Boolean) {
         swipeAllowed = allowed
@@ -83,6 +97,7 @@ class SubtitleViewPager @JvmOverloads constructor(
                     } else if (absX >= horizontalThreshold && absX > absY * 1.2f) {
                         deciding = false
                         swipeConsumed = true
+                        cancelChildTouch()
                         val target = currentItem + if (dx < 0f) 1 else -1
                         if (target in 0..1) setCurrentItem(target, true)
                         return true

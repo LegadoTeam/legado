@@ -6,8 +6,9 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
@@ -36,6 +37,8 @@ class AudioSubtitlePager(
 
     private val pagerAdapter = CoverAndSubtitleAdapter()
     private val subtitleAdapter = SubtitleAdapter()
+    /** 分页切换回调：true 表示切到完整字幕页，false 表示切回封面页。 */
+    var onPageChanged: ((Boolean) -> Unit)? = null
     private var lines: List<String> = emptyList()
     private var activeIndex = -1
     private var userInteracting = false
@@ -57,6 +60,24 @@ class AudioSubtitlePager(
         pager.adapter = pagerAdapter
         pager.offscreenPageLimit = 1
         pager.setSwipeAllowed(false)
+        pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                val showingList = position == 1
+                if (showingList) {
+                    // 进入字幕页立即定位当前播放项，不依赖 3 秒空闲自动回位
+                    userInteracting = false
+                    lastUserTouchAt = 0L
+                    scrollToActive(smooth = false)
+                    subtitleBinding.rvSubtitleList.doOnLayout {
+                        if (isShowingSubtitleList) scrollToActive(smooth = false)
+                    }
+                    scheduleAutoReturn()
+                } else {
+                    subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+                }
+                onPageChanged?.invoke(showingList)
+            }
+        })
         subtitleBinding.rvSubtitleList.apply {
             layoutManager = LinearLayoutManager(pager.context)
             adapter = subtitleAdapter
@@ -155,7 +176,8 @@ class AudioSubtitlePager(
             recyclerView.smoothScrollBy(
                 0,
                 view.top - offset,
-                DecelerateInterpolator(),
+                // 标准 ease-in-out 缓动，避免线性/急停式滚动的突兀感
+                PathInterpolator(0.4f, 0f, 0.2f, 1f),
                 SCROLL_DURATION_MS,
             )
         } else {
@@ -207,7 +229,7 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean) {
             binding.tvSubtitleItem.apply {
                 this.text = text.ifEmpty { " " }
-                textSize = if (active) 16f else 14f
+                textSize = if (active) 18f else 16f
                 setTextColor(if (active) accent else normalTextColor)
                 typeface = if (active) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
                 background = if (active) highlight else null

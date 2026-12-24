@@ -8,9 +8,10 @@
     android:ellipsize="end"
     android:gravity="center_vertical"
     android:maxLines="3"
+    android:lineSpacingExtra="4dp"
     android:paddingStart="12dp"
-    android:paddingTop="10dp"
+    android:paddingTop="14dp"
     android:paddingEnd="12dp"
-    android:paddingBottom="10dp"
+    android:paddingBottom="14dp"
     android:textColor="@color/md_white_1000"
-    android:textSize="15sp" />
+    android:textSize="16sp" />

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
@@ -104,6 +105,14 @@ class ImmersiveListenActivity :
     private val subtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             seekToParagraphIndex(index)
+        }.also { pager ->
+            pager.onPageChanged = { showingList ->
+                if (!showingList) {
+                    // 切回封面页时清除拖拽横线与百分比，并强制对齐当前播放字幕
+                    hideDragPercentImmediately()
+                    lyricViewX.post { forceLyricToCurrent() }
+                }
+            }
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -194,17 +203,22 @@ class ImmersiveListenActivity :
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 只过渡位置与尺寸，旋转角度由两端封面保持一致，避免旋转开启时卡顿或乱跳
-        window.sharedElementEnterTransition = TransitionSet().apply {
-            addTransition(ChangeBounds())
-            duration = 320L
-        }.addListener(object : Transition.TransitionListener {
+        // 只过渡位置与尺寸；返回转场也显式设为 ChangeBounds，
+        // 避免默认 move 转场附带 ChangeTransform 与封面旋转叠加造成回退乱跳。
+        val coverTransition = {
+            TransitionSet().apply {
+                addTransition(ChangeBounds())
+                duration = 320L
+            }
+        }
+        window.sharedElementEnterTransition = coverTransition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
             override fun onTransitionEnd(transition: Transition) = resumeCoverRotationAfterTransition()
             override fun onTransitionCancel(transition: Transition) = resumeCoverRotationAfterTransition()
             override fun onTransitionPause(transition: Transition) = Unit
             override fun onTransitionResume(transition: Transition) = Unit
         })
+        window.sharedElementReturnTransition = coverTransition()
         super.onCreate(savedInstanceState)
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
             postponeEnterTransition()
@@ -223,13 +237,45 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
-            setResult(
-                RESULT_OK,
-                Intent().putExtra(EXTRA_COVER_ROTATION, coverRotationController?.currentAngle ?: 0f),
-            )
+        val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
+        val onSubtitleList = subtitlePager.isShowingSubtitleList
+        // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
+        // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
+        val usedCoverTransition = hasSharedElement && !onSubtitleList
+        val coverBounds = coverBoundsOnScreen()
+        fun doFinish(angle: Float) {
+            if (isFinishing || isDestroyed) return
+            val data = Intent()
+                .putExtra(EXTRA_COVER_ROTATION, angle)
+                .putExtra(EXTRA_USED_COVER_TRANSITION, usedCoverTransition)
+                .putExtra(EXTRA_COVER_BOUNDS, coverBounds)
+            setResult(RESULT_OK, data)
+            if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
         }
-        supportFinishAfterTransition()
+        val controller = coverRotationController
+        if (controller == null) doFinish(0f) else controller.settleToUpright(::doFinish)
+    }
+
+    /**
+     * 大封面的屏幕位置统一换算为「封面页居中显示」时的坐标：
+     * 停在完整字幕页时封面页位于屏外左侧，直接取 getLocationOnScreen 会导致缩回动画从屏外飞入。
+     */
+    private fun coverBoundsOnScreen(): IntArray {
+        val view = subtitlePager.coverBinding.ivCover
+        val page = subtitlePager.coverBinding.root
+        val pager = binding.playerPager
+        val viewPos = intArrayOf(0, 0)
+        val pagePos = intArrayOf(0, 0)
+        val pagerPos = intArrayOf(0, 0)
+        view.getLocationOnScreen(viewPos)
+        page.getLocationOnScreen(pagePos)
+        pager.getLocationOnScreen(pagerPos)
+        return intArrayOf(
+            pagerPos[0] + viewPos[0] - pagePos[0],
+            pagerPos[1] + viewPos[1] - pagePos[1],
+            view.width,
+            view.height,
+        )
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
@@ -663,6 +709,21 @@ class ImmersiveListenActivity :
         dragPercentView?.gone()
         scrollOffsetField = null
         floatFieldSnapshot = emptyMap()
+        // 结束 LyricViewX 内部拖拽态，清掉残留的时间横线
+        val now = SystemClock.uptimeMillis()
+        MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).apply {
+            lyricViewX.dispatchTouchEvent(this)
+            recycle()
+        }
+    }
+
+    /** 强制把圆形页字幕对齐到当前播放段落；先错位再归位以绕过 LyricViewX 的同位置跳过。 */
+    private fun forceLyricToCurrent() {
+        if (!lyricOn || currentSpeechParagraph < 0 || currentParagraphs.isEmpty()) return
+        val current = currentSpeechParagraph.coerceIn(0, currentParagraphs.lastIndex)
+        val nudge = if (current > 0) current - 1 else (current + 1).coerceAtMost(currentParagraphs.lastIndex)
+        lyricViewX.updateTime(nudge * 1000L, true)
+        lyricViewX.updateTime(current * 1000L, true)
     }
 
     private fun loadSubtitles(paragraphs: List<String>, key: String) {
@@ -882,6 +943,8 @@ class ImmersiveListenActivity :
 
     companion object {
         const val EXTRA_COVER_ROTATION = CoverRotationController.EXTRA_COVER_ROTATION
+        const val EXTRA_USED_COVER_TRANSITION = "usedCoverTransition"
+        const val EXTRA_COVER_BOUNDS = "coverBoundsOnScreen"
     }
 
     override fun observeLiveBus() {

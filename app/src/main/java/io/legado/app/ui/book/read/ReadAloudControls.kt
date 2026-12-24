@@ -5,13 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -19,6 +14,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -36,6 +32,7 @@ import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
@@ -59,14 +56,13 @@ class ReadAloudControls(
     private var movement = 0f
     private var wasFollowing = true
     private var running = false
-    private var actionTint: Int? = null
-    private val pauseFeedback = binding.ivPauseAloud.background
     private var dragging = false
     private var downX = 0f
     private var downY = 0f
     private var initialX = 0f
     private var initialY = 0f
     private var immersiveMode = false
+    private var transitionPending = false
     private var collapsed = false
     private var capsuleExpanded = 1f
     private var barWidth = 0
@@ -77,6 +73,7 @@ class ReadAloudControls(
     private var capsuleGap = 0
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
+    private var returnCoverAnimator: ValueAnimator? = null
     private var lastCoverKey: String? = null
     private val capsuleRotation = CoverRotationController(
         binding.ivCapsuleCover,
@@ -116,9 +113,11 @@ class ReadAloudControls(
         }
         binding.ivCapsuleCover.setOnClickListener {
             resetAutoCollapse()
+            if (transitionPending) return@setOnClickListener
             if (collapsed || capsuleExpanded < 1f) {
                 animateCollapse(false)
             } else {
+                transitionPending = true
                 openImmersive(binding.ivCapsuleCover, capsuleRotation.currentAngle)
             }
         }
@@ -153,6 +152,8 @@ class ReadAloudControls(
         bar.isVisible = shouldShow
         if (!shouldShow) {
             bar.removeCallbacks(autoCollapse)
+            collapseAnimator?.cancel()
+            collapseAnimator = null
             return
         }
         if (immersive) loadCapsuleCover()
@@ -179,37 +180,9 @@ class ReadAloudControls(
         binding.ivCapsuleStop.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        // At low opacity the reader text can show directly through labels and icons.
-        val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
-        val tint = if (opacity < .65f) ColorUtils.withAlpha(contrast, .85f * (1f - opacity / .65f)) else null
+        // 不额外给文字或图标加独立底色：低透明度时统一由浮窗背景透明度控制，避免突兀色块
         for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
             label.setTextColor(foreground)
-            if (actionTint == tint) continue
-            if (tint != null) {
-                // Protect only the glyph area, leaving the user's bar opacity intact.
-                label.text = SpannableString(label.text.toString()).apply {
-                    setSpan(BackgroundColorSpan(tint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
-            } else {
-                label.text = label.text.toString()
-                label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            }
-        }
-        if (actionTint != tint) {
-            fun iconBacking() = tint?.let { color ->
-                GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(color)
-                }
-            }
-            binding.ivBackToSpeech.background = iconBacking()
-            binding.ivReadFromHere.background = iconBacking()
-            binding.ivPauseAloud.background = iconBacking()?.let { circle ->
-                val feedback = pauseFeedback?.constantState?.newDrawable(context.resources)
-                if (feedback == null) circle else LayerDrawable(arrayOf(circle, feedback))
-            } ?: pauseFeedback
-            actionTint = tint
         }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         if (immersive != immersiveMode) {
@@ -231,7 +204,11 @@ class ReadAloudControls(
             position()
         }
         capsuleRotation.sync()
-        if (!immersive) bar.removeCallbacks(autoCollapse)
+        if (!immersive) {
+            bar.removeCallbacks(autoCollapse)
+            collapseAnimator?.cancel()
+            collapseAnimator = null
+        }
     }
 
     private fun loadCapsuleCover() {
@@ -248,6 +225,8 @@ class ReadAloudControls(
         val to = if (immersive) capsule else legacy
         val fromWidth = barWidth.takeIf { it > 0 } ?: bar.width
         modeAnimator?.cancel()
+        collapseAnimator?.cancel()
+        collapseAnimator = null
         collapsed = false
         capsuleExpanded = 1f
         immersiveMode = immersive
@@ -337,10 +316,9 @@ class ReadAloudControls(
                 this.height = height
             }
             val showPause = binding.ivPauseAloud.isVisible
-            // 收紧凑型胶囊宽度，让「原进度 / 从本页听」的图标与文字和留白更协调；
-            // 仍按用户设置的控件宽度等比缩放，大小调节逻辑保持不变。
+            // 收紧凑型胶囊宽度，仍按用户设置的控件宽度等比缩放，大小调节逻辑保持不变。
             barWidth = if (showPause) height else
-                (width * .72f).roundToInt().coerceAtLeast(height * 2)
+                (width * .74f).roundToInt().coerceAtLeast(height * 2)
             barHeight = height
             applyBarSize(barWidth, height)
             binding.ivPauseAloud.apply {
@@ -350,29 +328,31 @@ class ReadAloudControls(
                 val padding = scaled(12f)
                 setPadding(padding, padding, padding, padding)
             }
+            // 外框两端对称留白 + 两个等权半区居中，使左右圆角到「图标+文字」的空白视觉一致
+            legacy.setPaddingRelative(scaled(8f), 0, scaled(8f), 0)
             val compact = scale < .65f
             listOf(binding.llBackToSpeech, binding.llReadFromHere).forEach {
                 it.minimumHeight = 0
                 it.gravity = android.view.Gravity.CENTER
                 it.updateLayoutParams { this.height = height }
-                val padding = scaled(if (compact) 1f else 2f)
+                val padding = scaled(2f)
                 it.setPaddingRelative(padding, 0, padding, 0)
             }
             listOf(binding.ivBackToSpeech, binding.ivReadFromHere).forEach {
                 it.isVisible = !compact
-                val icon = scaled(if (compact) 16f else 24f)
+                val icon = scaled(if (compact) 14f else 20f)
                 it.updateLayoutParams { this.width = icon; this.height = icon }
             }
             binding.vBarDivider.updateLayoutParams {
                 this.width = scaled(1f).coerceAtLeast(1)
-                this.height = scaled(20f)
+                this.height = scaled(18f)
             }
             listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
                 text.includeFontPadding = false
                 text.updateLayoutParams<LinearLayout.LayoutParams> {
                     this.width = LinearLayout.LayoutParams.WRAP_CONTENT
                     weight = 0f
-                    marginStart = if (compact) 0 else scaled(7f)
+                    marginStart = if (compact) 0 else scaled(6f)
                     this.height = height
                 }
                 // 固定按控件尺寸一次计算字号；反复配置 AutoSize 会在切换/重建时累积缩小字号。
@@ -381,7 +361,7 @@ class ReadAloudControls(
                 )
                 text.setTextSize(
                     TypedValue.COMPLEX_UNIT_PX,
-                    ((if (compact) 22f else 17f) * scale *
+                    ((if (compact) 19f else 14f) * scale *
                         context.resources.displayMetrics.density).coerceAtLeast(1f),
                 )
             }
@@ -397,6 +377,7 @@ class ReadAloudControls(
     }
 
     private fun applyCapsuleExpansion() {
+        if (!immersiveMode) return
         val progress = capsuleExpanded
         val target = capsuleCollapsedWidth +
             ((capsuleExpandedWidth - capsuleCollapsedWidth) * progress).roundToInt()
@@ -440,6 +421,7 @@ class ReadAloudControls(
             duration = 260L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
+                if (!immersiveMode) return@addUpdateListener
                 capsuleExpanded = it.animatedValue as Float
                 applyCapsuleExpansion()
                 position()
@@ -568,6 +550,10 @@ class ReadAloudControls(
         wasFollowing = ReadAloud.followReadAloudPosition
     }
 
+    /** 共享元素转场前把封面角度平滑归正并冻结旋转，结束后通过 [resumeRotation] 恢复。 */
+    fun settleRotationForTransition(onSettled: (Float) -> Unit) =
+        capsuleRotation.settleToUpright(onSettled)
+
     /** 共享元素转场期间冻结封面旋转，转场结束后再恢复，避免与转场动画同时驱动角度。 */
     fun pauseRotationForTransition() = capsuleRotation.setSuspended(true)
 
@@ -579,6 +565,7 @@ class ReadAloudControls(
 
     /** 从沉浸听书返回正文时先展开控件，再按无操作时间自动收起。 */
     fun onReturnFromImmersive() {
+        transitionPending = false
         if (!immersiveMode) {
             resumeRotation()
             return
@@ -590,6 +577,73 @@ class ReadAloudControls(
         bar.postDelayed(resumeRotationAfterReturn, 360L)
     }
 
+    /**
+     * 从菜单入口进入沉浸页没有进入共享元素；若返回时沉浸胶囊可见，
+     * 用临时圆形封面把大封面缩放移动回小封面，补足退出过渡。
+     */
+    fun animateCoverReturn(bounds: IntArray, angle: Float) {
+        if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) return
+        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0) return
+        val cover = binding.ivCapsuleCover
+        if (cover.width <= 0 || cover.height <= 0) return
+        val parentPos = intArrayOf(0, 0)
+        parent.getLocationOnScreen(parentPos)
+        val startSize = minOf(bounds[2], bounds[3]).toFloat()
+        val startX = bounds[0] - parentPos[0] + (bounds[2] - startSize) / 2f
+        val startY = bounds[1] - parentPos[1] + (bounds[3] - startSize) / 2f
+        val endSize = minOf(cover.width, cover.height).toFloat()
+        val coverPos = intArrayOf(0, 0)
+        cover.getLocationOnScreen(coverPos)
+        val endX = coverPos[0] - parentPos[0] + (cover.width - endSize) / 2f
+        val endY = coverPos[1] - parentPos[1] + (cover.height - endSize) / 2f
+        val ghost = CircleImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageDrawable(cover.drawable)
+            layoutParams = FrameLayout.LayoutParams(startSize.roundToInt(), startSize.roundToInt())
+            x = startX
+            y = startY
+            rotation = angle
+        }
+        parent.addView(ghost)
+        cover.alpha = 0f
+        bar.alpha = 0f
+        val endAngle = capsuleRotation.currentAngle
+        returnCoverAnimator?.cancel()
+        returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                val size = startSize + (endSize - startSize) * t
+                ghost.updateLayoutParams<FrameLayout.LayoutParams> {
+                    width = size.roundToInt()
+                    height = size.roundToInt()
+                }
+                ghost.x = startX + (endX - startX) * t
+                ghost.y = startY + (endY - startY) * t
+                ghost.rotation = angle + (endAngle - angle) * t
+                bar.alpha = t
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    parent.removeView(ghost)
+                    cover.alpha = 1f
+                    bar.alpha = 1f
+                    returnCoverAnimator = null
+                    capsuleRotation.sync()
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    parent.removeView(ghost)
+                    cover.alpha = 1f
+                    bar.alpha = 1f
+                    returnCoverAnimator = null
+                }
+            })
+            start()
+        }
+    }
+
     fun dispose() {
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
@@ -598,6 +652,7 @@ class ReadAloudControls(
         bar.removeCallbacks(resumeRotationAfterReturn)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
+        returnCoverAnimator?.cancel()
         capsuleRotation.dispose()
     }
 }

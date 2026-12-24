@@ -1,5 +1,7 @@
 package io.legado.app.help
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -52,6 +54,50 @@ class CoverRotationController(
         if (!value.isFinite()) return
         angle = value
         cover.rotation = angle
+    }
+
+    /**
+     * 共享元素转场前把封面平滑归正到最近的 360° 整数倍并暂停旋转。
+     * 旋转角归正后封面外接框与 View bounds 重合，避免转场缩放时越界乱跳；
+     * 调用方在转场结束后通过 [setSuspended] false 恢复旋转。
+     */
+    fun settleToUpright(onSettled: (Float) -> Unit = {}) {
+        rotationAnimator?.cancel()
+        rotationAnimator = null
+        settleAnimator?.cancel()
+        settleAnimator = null
+        rotating = false
+        // 直接置位，避免 setSuspended(true) 取消正在进行的归正动画
+        suspended = true
+        val target = (angle / 360f).roundToInt() * 360f
+        val distance = abs(target - angle)
+        if (distance < .5f) {
+            angle = target
+            cover.rotation = angle
+            onSettled(angle)
+            return
+        }
+        settleAnimator = ValueAnimator.ofFloat(angle, target).apply {
+            duration = (160L + distance / 360f * 180f).toLong().coerceIn(160L, 340L)
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                angle = it.animatedValue as Float
+                cover.rotation = angle
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    angle = target
+                    cover.rotation = angle
+                    settleAnimator = null
+                    onSettled(angle)
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    settleAnimator = null
+                }
+            })
+            start()
+        }
     }
 
     /** 播放状态或偏好发生变化时调用，保持动画状态与设置一致。 */

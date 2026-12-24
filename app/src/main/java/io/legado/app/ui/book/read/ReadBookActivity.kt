@@ -334,11 +334,24 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
     private val immersiveListenLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val angle = result.data?.getFloatExtra(
+            val data = result.data
+            val angle = data?.getFloatExtra(
                 ImmersiveListenActivity.EXTRA_COVER_ROTATION,
                 Float.NaN,
             )
             if (angle != null && angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
+            // 从字幕列表页返回时没有共享元素转场，在这里补做展开与旋转恢复
+            if (data?.getBooleanExtra(
+                    ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
+                    true,
+                ) == false
+            ) {
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotation()
+                data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)?.let { bounds ->
+                    aloudControls.animateCoverReturn(bounds, angle ?: 0f)
+                }
+            }
         }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
     /** 仅在服务尚无有效位置时，回退到同一朗读章节的进度。 */
@@ -2270,37 +2283,48 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 无论封面旋转开关是否开启，两个封面的位置与角度过渡都保持连贯。
      */
     private fun openImmersiveListenFromCover(cover: View, angle: Float) {
-        if (ReadBook.book == null) return
-        val transitionName = "immersive_cover"
-        ViewCompat.setTransitionName(cover, transitionName)
-        // 只过渡封面位置与尺寸，不做旋转角度插值：
-        // 两端封面保持同一角度，避免旋转开启时转场抖动或回退乱跳。
-        val transition = {
-            TransitionSet().apply {
-                addTransition(ChangeBounds())
-                duration = 320L
-            }
+        if (ReadBook.book == null) {
+            aloudControls.onReturnFromImmersive()
+            aloudControls.resumeRotation()
+            return
         }
-        window.sharedElementExitTransition = transition()
-        window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
-            override fun onTransitionStart(transition: Transition) = Unit
-            override fun onTransitionEnd(transition: Transition) {
+        // 先将小封面角度平滑归正到 360° 整数倍，使旋转中的封面外接框与 View bounds 重合，
+        // 否则 ChangeBounds 缩放时旋转外接框会越出控件并出现回弹乱跳。
+        aloudControls.settleRotationForTransition { settledAngle ->
+            if (isFinishing || isDestroyed) {
                 aloudControls.onReturnFromImmersive()
                 aloudControls.resumeRotation()
+                return@settleRotationForTransition
             }
-            override fun onTransitionCancel(transition: Transition) {
-                aloudControls.onReturnFromImmersive()
-                aloudControls.resumeRotation()
+            val transitionName = "immersive_cover"
+            ViewCompat.setTransitionName(cover, transitionName)
+            // 只过渡封面位置与尺寸；两端封面角度一致且已归正，避免旋转开启时卡顿或乱跳
+            val transition = {
+                TransitionSet().apply {
+                    addTransition(ChangeBounds())
+                    duration = 320L
+                }
             }
-            override fun onTransitionPause(transition: Transition) = Unit
-            override fun onTransitionResume(transition: Transition) = Unit
-        })
-        aloudControls.pauseRotationForTransition()
-        val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
-            putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
+            window.sharedElementExitTransition = transition()
+            window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
+                override fun onTransitionStart(transition: Transition) = Unit
+                override fun onTransitionEnd(transition: Transition) {
+                    aloudControls.onReturnFromImmersive()
+                    aloudControls.resumeRotation()
+                }
+                override fun onTransitionCancel(transition: Transition) {
+                    aloudControls.onReturnFromImmersive()
+                    aloudControls.resumeRotation()
+                }
+                override fun onTransitionPause(transition: Transition) = Unit
+                override fun onTransitionResume(transition: Transition) = Unit
+            })
+            val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
+                putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, settledAngle)
+            }
+            val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
+            immersiveListenLauncher.launch(intent, options)
         }
-        val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
-        immersiveListenLauncher.launch(intent, options)
     }
 
     /**
