@@ -49,6 +49,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -184,16 +185,7 @@ class BottomWebViewDialogShowTest {
                 }
                 val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
                 try {
-                    val visible = bounds.intersect(0, 0, frame.width, frame.height) &&
-                        (bounds.top until bounds.bottom step 8).any { y ->
-                            fun pixel(part: Int) = frame.getPixel(bounds.left + bounds.width() * part / 6, y)
-                            val red = pixel(1)
-                            val green = pixel(3)
-                            val blue = pixel(5)
-                            Color.red(red) - Color.blue(red) > 60 &&
-                                Color.green(green) - Color.red(green) > 60 &&
-                                Color.blue(blue) - Color.green(blue) > 60
-                        }
+                    val visible = hasHeicStripes(frame, bounds)
                     if (visible || SystemClock.uptimeMillis() >= deadline) {
                         File(dir, "dialog-heic.png").outputStream().use {
                             assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
@@ -213,6 +205,182 @@ class BottomWebViewDialogShowTest {
             }.commit()
         }
     }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun heicFirstVisibleFrameAndSameUrlReopen() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        val httpArrivals = ConcurrentLinkedQueue<Long>()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri != "/visible-stripes.HEIC") {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }
+                httpArrivals.add(SystemClock.elapsedRealtimeNanos())
+                return newFixedLengthResponse(Response.Status.OK, "image/heic", heic.inputStream(), heic.size.toLong())
+            }
+        }
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val previousCronet = preferences.all[PreferKey.cronet] as Boolean?
+        val dir = instrumentation.targetContext.getExternalFilesDir("ui-regression")
+        val report = File(dir, "dialog-heic-frames.txt")
+        var previousWeb: WebView? = null
+        var previousClient: WebViewClient? = null
+        server.start()
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val image = "$base/visible-stripes.HEIC?v=${UUID.randomUUID()}"
+            report.writeText(
+                "fixtureBytes=${heic.size} transport=OkHttp-loopback expectedSize=1024x512\n" +
+                    "cold=first request for a new URL; the process and codec may already be warm\n" +
+                    "frame=first screenshot with all stripes after DOM onload and visual-state callback\n" +
+                    "bitmapWait includes Glide scheduling, retrieval and decode; serverArrival is not download time\n"
+            )
+
+            fun openAndMeasure(label: String) {
+                val arrivalsBefore = httpArrivals.size
+                val timings = ConcurrentLinkedQueue<BottomWebViewDialog.HeifLoadTiming>()
+                val prefix = "heic-$label:"
+                val browser = BottomWebViewDialog(source.bookSourceUrl, 0, "$base/page", """
+                    <html><head><title>$label</title>
+                    <meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                    <body style="margin:0"><img style="display:block;width:100%;height:auto"
+                        onload="document.title='$prefix' + this.naturalWidth + 'x' + this.naturalHeight
+                            + ':' + Math.round(performance.now() * 1000)"
+                        onerror="document.title='${prefix}error'" src="$image"></body></html>
+                """.trimIndent()).apply { heifLoadObserver = { timings.add(it) } }
+                var openedAt = 0L
+                scenario!!.onActivity {
+                    openedAt = SystemClock.elapsedRealtimeNanos()
+                    browser.show(it.supportFragmentManager, "heic-frame-$label")
+                }
+                try {
+                    lateinit var web: WebView
+                    lateinit var title: String
+                    var reusedWebView = false
+                    assertTrue("The real img must finish loading in the $label popup", awaitCondition(15_000) {
+                        val group = browser.view?.findViewById<android.view.ViewGroup>(
+                            io.legado.app.R.id.web_view_container
+                        )
+                        val current = group?.getChildAt(0) as? WebView ?: return@awaitCondition false
+                        val currentTitle = current.title.orEmpty()
+                        if (!currentTitle.startsWith(prefix)) return@awaitCondition false
+                        web = current
+                        title = currentTitle
+                        reusedWebView = current === previousWeb
+                        assertTrue("A reopened popup needs a new WebView client",
+                            current.webViewClient !== previousClient)
+                        previousWeb = current
+                        previousClient = current.webViewClient
+                        true
+                    })
+                    val imageState = title.removePrefix(prefix)
+                    assertEquals("1024x512", imageState.substringBefore(':'))
+                    val domLoadUs = imageState.substringAfter(':').toLong()
+                    val frameAt = captureHeicFrame(web, File(dir, "dialog-heic-$label-frame.png"))
+                    val arrivals = httpArrivals.toList().drop(arrivalsBefore)
+                    val intercepted = timings.toList()
+                    val renderer = when {
+                        intercepted.isNotEmpty() -> "app_intercept_observed"
+                        arrivals.isEmpty() -> "chromium_reuse_without_intercept"
+                        else -> "chromium_http_without_intercept"
+                    }
+                    report.appendText(buildString {
+                        appendLine("$label imageSize=1024x512 sameWebViewAsPreviousOpen=$reusedWebView " +
+                            "domOnloadAfterNavigationUs=$domLoadUs visibleFrameAfterOpenUs=${micros(openedAt, frameAt)} " +
+                            "http=${arrivals.size} serverArrivalAfterOpenUs=${arrivals.map { micros(openedAt, it) }} " +
+                            "intercepted=${intercepted.size} renderer=$renderer")
+                        intercepted.forEach { timing ->
+                            val bitmapRequestedAt = timing.bitmapRequestedAtNanos
+                            val bitmapReadyAt = timing.bitmapReadyAtNanos
+                            val pngEncodedAt = timing.pngEncodedAtNanos
+                            val path = when {
+                                timing.pngBytes == null -> "fallback"
+                                pngEncodedAt != null -> "converted_png"
+                                else -> "client_png_hit_or_shared_conversion"
+                            }
+                            appendLine("  path=$path glide=${timing.glideDataSource} pngBytes=${timing.pngBytes} " +
+                                "interceptAfterOpenUs=${micros(openedAt, timing.interceptedAtNanos)} " +
+                                "bitmapWaitUs=${micros(bitmapRequestedAt, bitmapReadyAt)} " +
+                                "pngEncodeUs=${micros(timing.pngStartedAtNanos, pngEncodedAt)} " +
+                                "interceptTotalUs=${micros(timing.interceptedAtNanos, timing.responseReadyAtNanos)}")
+                        }
+                    })
+                    if (label == "cold") {
+                        assertEquals("The new URL must fetch the fixture once", 1, arrivals.size)
+                        val conversion = intercepted.single { it.pngEncodedAtNanos != null }
+                        assertTrue("Cold display must use the measured Glide to PNG path",
+                            conversion.glideDataSource != null && (conversion.pngBytes ?: 0) > 0)
+                    }
+                } finally {
+                    scenario!!.onActivity { browser.dismissNow() }
+                }
+            }
+
+            openAndMeasure("cold")
+            openAndMeasure("reopen")
+        } finally {
+            server.stop()
+            preferences.edit().apply {
+                if (previousCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, previousCronet)
+            }.commit()
+        }
+    }
+
+    private fun micros(start: Long?, end: Long?): Long? =
+        if (start != null && end != null) (end - start) / 1_000 else null
+
+    private fun captureHeicFrame(web: WebView, output: File): Long {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val visualStateReady = CountDownLatch(1)
+        scenario!!.onActivity {
+            web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    visualStateReady.countDown()
+                }
+            })
+        }
+        assertTrue("The image DOM state must reach the compositor", visualStateReady.await(5, TimeUnit.SECONDS))
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (true) {
+            val bounds = Rect()
+            scenario!!.onActivity {
+                val xy = IntArray(2)
+                web.getLocationOnScreen(xy)
+                bounds.set(xy[0], xy[1], xy[0] + web.width, xy[1] + web.height)
+            }
+            val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            val capturedAt = SystemClock.elapsedRealtimeNanos()
+            try {
+                if (hasHeicStripes(frame, bounds)) {
+                    output.outputStream().use { assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    return capturedAt
+                }
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    val missing = output.resolveSibling("${output.nameWithoutExtension}-missing.png")
+                    missing.outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    throw AssertionError("HEIC stripes not visible in $bounds")
+                }
+            } finally {
+                frame.recycle()
+            }
+            SystemClock.sleep(50)
+        }
+    }
+
+    private fun hasHeicStripes(frame: Bitmap, bounds: Rect): Boolean =
+        bounds.intersect(0, 0, frame.width, frame.height) &&
+            (bounds.top until bounds.bottom step 8).any { y ->
+                fun pixel(part: Int) = frame.getPixel(bounds.left + bounds.width() * part / 6, y)
+                val red = pixel(1)
+                val green = pixel(3)
+                val blue = pixel(5)
+                Color.red(red) - Color.blue(red) > 60 &&
+                    Color.green(green) - Color.red(green) > 60 &&
+                    Color.blue(blue) - Color.green(blue) > 60
+            }
 
     @Test
     fun repeatedCustomCallbacksFetchOneDynamicPageAndCanReopen() {
