@@ -141,15 +141,22 @@ class AudioSubtitlePager(
         if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
         val previous = activeIndex
         activeIndex = index
-        if (previous in lines.indices && previous != index) subtitleAdapter.notifyItemChanged(previous)
-        if (index in lines.indices) {
-            subtitleAdapter.notifyItemChanged(index)
-            val idle = !userInteracting &&
-                SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
-            if (scrollToActive || (isShowingSubtitleList && idle)) {
-                scrollToActive(smooth = scrollToActive)
-            }
+        // 直接更新 ViewHolder 高亮，不调用 notifyItemChanged：
+        // 避免高亮切换触发 RecyclerView 重新布局，与平滑滚动叠加造成选中段落和其他段落不同步
+        updateHighlight(previous, active = false)
+        updateHighlight(index, active = true)
+        val idle = !userInteracting &&
+            SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
+        if (scrollToActive || (isShowingSubtitleList && idle)) {
+            scrollToActive(smooth = scrollToActive)
         }
+    }
+
+    private fun updateHighlight(index: Int, active: Boolean) {
+        if (index !in lines.indices) return
+        val holder = subtitleBinding.rvSubtitleList
+            .findViewHolderForAdapterPosition(index) as? SubtitleViewHolder ?: return
+        holder.setActive(active)
     }
 
     fun showSubtitleList() {
@@ -181,9 +188,10 @@ class AudioSubtitlePager(
     private fun scrollToActive(smooth: Boolean) {
         val index = activeIndex
         if (index !in lines.indices) return
-        // 取消可能排队中的自动回位，保证同一时刻只有一次滚动驱动
+        // 取消排队中的自动回位与正在进行的滚动，保证同一时刻只有一次滚动驱动
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
+        recyclerView.stopScroll()
         val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
         val offset = (recyclerView.height * .32f).roundToInt()
         if (smooth && index in layoutManager.findFirstVisibleItemPosition()..
@@ -246,10 +254,6 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean) {
             binding.tvSubtitleItem.apply {
                 this.text = text.ifEmpty { " " }
-                // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
-                setTextColor(if (active) accent else normalTextColor)
-                typeface = android.graphics.Typeface.DEFAULT
-                background = if (active) highlight else null
                 setOnClickListener {
                     val position = bindingAdapterPosition
                     if (position == RecyclerView.NO_POSITION) return@setOnClickListener
@@ -259,6 +263,16 @@ class AudioSubtitlePager(
                     setActiveIndex(position)
                     onSelectSubtitle(position)
                 }
+            }
+            setActive(active)
+        }
+
+        fun setActive(active: Boolean) {
+            binding.tvSubtitleItem.apply {
+                // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
+                setTextColor(if (active) accent else normalTextColor)
+                typeface = android.graphics.Typeface.DEFAULT
+                background = if (active) highlight else null
             }
         }
     }
