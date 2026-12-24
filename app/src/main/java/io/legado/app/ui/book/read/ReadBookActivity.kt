@@ -924,6 +924,16 @@ class ReadBookActivity : BaseReadBookActivity(),
         networkChangedListener.unRegister()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // 沉浸听书已经完全铺满前台，这时才在后台把胶囊无动画展开到位：
+        // 从朗读菜单进入时用户不会在沉浸页出现前看到一次展开动作，
+        // 返回时控件已经就是展开状态，按钮全都在位。
+        if (BaseReadAloudService.immersiveListenActive) {
+            aloudControls.expandCapsuleForImmersive()
+        }
+    }
+
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.book_read, menu)
         menu.iconItemOnLongClick(R.id.menu_change_source) {
@@ -2262,9 +2272,8 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
-        // 沉浸听书在前台期间胶囊保持展开，返回时直接就是展开状态，不需要现场展开
-        aloudControls.expandCapsuleForImmersive()
-        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
+        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡；
+        // 胶囊的展开放到沉浸页铺满前台之后（onStop），不在进入前动它
         immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }
 
@@ -2279,8 +2288,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
         aloudControls.freezeRotationForTransition()
-        // 先进沉浸页前把胶囊展开到位，沉浸页在前台时它就已经是展开状态
-        aloudControls.expandCapsuleForImmersive()
         val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
             putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
             putExtra(ImmersiveListenActivity.EXTRA_FROM_COVER_BOUNDS, bounds)

@@ -210,12 +210,6 @@ class ReadAloudControls(
             updateSize(immersive)
             position()
         }
-        // 沉浸听书在前台期间胶囊始终保持完全展开：返回时直接就是展开状态，不再现场展开
-        if (immersive && BaseReadAloudService.immersiveListenActive &&
-            (collapsed || capsuleExpanded < 1f)
-        ) {
-            expandCapsuleForImmersive()
-        }
         capsuleRotation.sync()
         if (!immersive) {
             bar.removeCallbacks(autoCollapse)
