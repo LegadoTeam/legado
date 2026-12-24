@@ -210,6 +210,7 @@ class ImmersiveListenActivity :
         onBackPressedDispatcher.addCallback(this) { supportFinishAfterTransition() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
+            if (intent.hasExtra(EXTRA_COVER_ROTATION)) startPostponedEnterTransition()
             super.finish()
             return
         }

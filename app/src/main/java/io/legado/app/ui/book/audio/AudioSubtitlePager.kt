@@ -45,6 +45,7 @@ class AudioSubtitlePager(
         subtitleBinding.root.layoutParams = pageParams()
         pager.adapter = CoverAndSubtitleAdapter()
         pager.offscreenPageLimit = 1
+        pager.isUserInputEnabled = false
         subtitleBinding.rvSubtitleList.apply {
             layoutManager = LinearLayoutManager(pager.context)
             adapter = subtitleAdapter
@@ -55,6 +56,9 @@ class AudioSubtitlePager(
         if (lines == newLines) return
         lines = newLines
         subtitleAdapter.notifyDataSetChanged()
+        // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
+        // 导致复用同一预加载封面视图时发生重复 attach。
+        pager.isUserInputEnabled = lines.isNotEmpty()
         if (lines.isEmpty() && pager.currentItem != 0) {
             pager.setCurrentItem(0, false)
         }
@@ -85,7 +89,7 @@ class AudioSubtitlePager(
         get() = lines.isNotEmpty() && pager.currentItem == 1
 
     private inner class CoverAndSubtitleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        override fun getItemCount(): Int = if (lines.isEmpty()) 1 else 2
+        override fun getItemCount(): Int = 2
 
         override fun getItemViewType(position: Int): Int = position
 
