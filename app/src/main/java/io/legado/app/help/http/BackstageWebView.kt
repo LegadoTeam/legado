@@ -8,16 +8,17 @@ import android.os.Looper
 import android.util.AndroidRuntimeException
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.Keep
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.CacheManager
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -28,6 +29,7 @@ import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.webView.WebJsExtensions.Companion.getInjectionString
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
+import io.legado.app.help.webView.WebJsExtensions.Companion.nameRuleResult
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.help.webView.toWebViewRequestConfig
@@ -128,8 +130,9 @@ class BackstageWebView(
                             }
                         }
                     }
-                    result?.let {
-                        CacheManager.put("webview_result", it)
+                    if (isRule && result != null) {
+                        val bridge = RuleResultBridge(result, navigationContext)
+                        webView.addJavascriptInterface(bridge, nameRuleResult)
                     }
                     webView.loadDataWithBaseURL(url, html, "text/html", getEncoding(), url)
                 }
@@ -206,6 +209,16 @@ class BackstageWebView(
         }
     }
 
+    // Keep the original string with the page that owns it, including during redirects.
+    @Keep
+    private class RuleResultBridge(
+        private val result: String,
+        private val navigationContext: CoroutineContext
+    ) {
+        @JavascriptInterface
+        fun read(): String? = result.takeIf { navigationContext.isActive }
+    }
+
     private inner class HtmlWebViewClient(
         private val navigationContext: CoroutineContext
     ) : WebViewClient() {
@@ -229,8 +242,8 @@ class BackstageWebView(
         override fun onPageFinished(view: WebView, url: String) {
             if (!ownsWebView(view, navigationContext)) return
             setCookie(url)
-            result?.let {
-                view.evaluateJavascript("window.result = $nameCache.getFromMemory('webview_result')", null)
+            if (isRule && !html.isNullOrEmpty() && result != null) {
+                view.evaluateJavascript("window.result = window.$nameRuleResult.read(); void 0;", null)
             }
             val runnable = runnable ?: EvalJsRunnable(view, url, getJs()).also {
                 runnable = it

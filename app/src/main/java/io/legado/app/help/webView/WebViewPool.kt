@@ -85,6 +85,7 @@ object WebViewPool {
             removeJavascriptInterface(WebJsExtensions.nameJava)
             removeJavascriptInterface(WebJsExtensions.nameSource)
             removeJavascriptInterface(WebJsExtensions.nameCache)
+            removeJavascriptInterface(WebJsExtensions.nameRuleResult)
             clearFocus() //清除焦点
             isNestedScrollingEnabled = false
             setOnLongClickListener(null)
