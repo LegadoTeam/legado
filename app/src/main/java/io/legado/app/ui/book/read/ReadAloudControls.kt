@@ -310,7 +310,7 @@ class ReadAloudControls(
         if (immersive) {
             val padding = scaled(4f)
             val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
-            val button = (height * .72f).roundToInt().coerceAtLeast(20.dpToPx())
+            val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
             capsuleCollapsedWidth = cover + padding * 2
             capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
@@ -337,7 +337,10 @@ class ReadAloudControls(
                 this.height = height
             }
             val showPause = binding.ivPauseAloud.isVisible
-            barWidth = if (showPause) height else width
+            // 收紧凑型胶囊宽度，让「原进度 / 从本页听」的图标与文字和留白更协调；
+            // 仍按用户设置的控件宽度等比缩放，大小调节逻辑保持不变。
+            barWidth = if (showPause) height else
+                (width * .72f).roundToInt().coerceAtLeast(height * 2)
             barHeight = height
             applyBarSize(barWidth, height)
             binding.ivPauseAloud.apply {
@@ -352,12 +355,13 @@ class ReadAloudControls(
                 it.minimumHeight = 0
                 it.gravity = android.view.Gravity.CENTER
                 it.updateLayoutParams { this.height = height }
-                val padding = scaled(if (compact) 2f else 4f)
+                val padding = scaled(if (compact) 1f else 2f)
                 it.setPaddingRelative(padding, 0, padding, 0)
             }
             listOf(binding.ivBackToSpeech, binding.ivReadFromHere).forEach {
                 it.isVisible = !compact
-                it.updateLayoutParams { this.width = scaled(20f); this.height = scaled(20f) }
+                val icon = scaled(if (compact) 16f else 24f)
+                it.updateLayoutParams { this.width = icon; this.height = icon }
             }
             binding.vBarDivider.updateLayoutParams {
                 this.width = scaled(1f).coerceAtLeast(1)
@@ -368,17 +372,17 @@ class ReadAloudControls(
                 text.updateLayoutParams<LinearLayout.LayoutParams> {
                     this.width = LinearLayout.LayoutParams.WRAP_CONTENT
                     weight = 0f
-                    marginStart = if (compact) 0 else scaled(6f)
+                    marginStart = if (compact) 0 else scaled(7f)
                     this.height = height
                 }
-                // Fit complete labels inside the scaled background, including larger system fonts.
-                val textPixels = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_SP,
-                    (if (compact) 22f else 14f) * scale,
-                    context.resources.displayMetrics,
-                ).roundToInt().coerceAtLeast(2)
-                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                    text, 1, textPixels, 1, TypedValue.COMPLEX_UNIT_PX,
+                // 固定按控件尺寸一次计算字号；反复配置 AutoSize 会在切换/重建时累积缩小字号。
+                TextViewCompat.setAutoSizeTextTypeWithDefaults(
+                    text, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE,
+                )
+                text.setTextSize(
+                    TypedValue.COMPLEX_UNIT_PX,
+                    ((if (compact) 22f else 17f) * scale *
+                        context.resources.displayMetrics.density).coerceAtLeast(1f),
                 )
             }
         }
@@ -564,11 +568,34 @@ class ReadAloudControls(
         wasFollowing = ReadAloud.followReadAloudPosition
     }
 
+    /** 共享元素转场期间冻结封面旋转，转场结束后再恢复，避免与转场动画同时驱动角度。 */
+    fun pauseRotationForTransition() = capsuleRotation.setSuspended(true)
+
+    fun resumeRotation() = capsuleRotation.setSuspended(false)
+
+    fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
+
+    private val resumeRotationAfterReturn = Runnable { resumeRotation() }
+
+    /** 从沉浸听书返回正文时先展开控件，再按无操作时间自动收起。 */
+    fun onReturnFromImmersive() {
+        if (!immersiveMode) {
+            resumeRotation()
+            return
+        }
+        if (collapsed || capsuleExpanded < 1f) animateCollapse(false)
+        else resetAutoCollapse()
+        // 若返回共享元素转场未触发结束监听，也在转场时长后兜底恢复旋转
+        bar.removeCallbacks(resumeRotationAfterReturn)
+        bar.postDelayed(resumeRotationAfterReturn, 360L)
+    }
+
     fun dispose() {
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
         bar.removeCallbacks(autoCollapse)
+        bar.removeCallbacks(resumeRotationAfterReturn)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
         capsuleRotation.dispose()

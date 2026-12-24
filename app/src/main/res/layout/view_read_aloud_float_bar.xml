@@ -121,23 +121,23 @@
 
         <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/iv_capsule_pause"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:layout_marginStart="4dp"
             android:background="@drawable/selector_circle_btn_bg"
             android:contentDescription="@string/pause"
-            android:padding="7dp"
+            android:padding="6dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_pause_24dp" />
 
         <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/iv_capsule_stop"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:layout_marginStart="4dp"
             android:background="@drawable/selector_circle_btn_bg"
             android:contentDescription="@string/stop"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_baseline_close" />
     </LinearLayout>

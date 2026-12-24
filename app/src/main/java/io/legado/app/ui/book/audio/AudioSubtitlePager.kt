@@ -1,13 +1,15 @@
 package io.legado.app.ui.book.audio
 
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.viewpager2.widget.ViewPager2
 import io.legado.app.R
 import io.legado.app.databinding.ItemAudioSubtitleBinding
 import io.legado.app.databinding.ViewAudioCoverPageBinding
@@ -15,14 +17,15 @@ import io.legado.app.databinding.ViewAudioSubtitlePageBinding
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.dpToPx
+import kotlin.math.roundToInt
 
 /**
  * 听书与沉浸听书共用的横向分页：
  * 第 0 页是旋转封面与当前字幕，向左滑到第 1 页展示全部字幕并可直接点选播放。
- * 没有字幕时只有封面页，不显示可滑动的分页。
+ * 没有字幕时禁止切页；用户停止滑动 [IDLE_RETURN_MS] 后自动回到当前播放字幕。
  */
 class AudioSubtitlePager(
-    pagerView: ViewPager2?,
+    pagerView: SubtitleViewPager?,
     private val onSelectSubtitle: (Int) -> Unit,
 ) {
     private val pager = requireNotNull(pagerView)
@@ -31,9 +34,17 @@ class AudioSubtitlePager(
     val subtitleBinding: ViewAudioSubtitlePageBinding =
         ViewAudioSubtitlePageBinding.inflate(LayoutInflater.from(pager.context))
 
+    private val pagerAdapter = CoverAndSubtitleAdapter()
     private val subtitleAdapter = SubtitleAdapter()
     private var lines: List<String> = emptyList()
     private var activeIndex = -1
+    private var userInteracting = false
+    private var lastUserTouchAt = 0L
+    private val autoReturnToActive = Runnable {
+        if (!isShowingSubtitleList || userInteracting) return@Runnable
+        if (SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS) return@Runnable
+        scrollToActive(smooth = true)
+    }
 
     init {
         // 预加载的页面视图需要在 ViewPager2 内部 RecyclerView 中以全尺寸布局
@@ -43,12 +54,35 @@ class AudioSubtitlePager(
         )
         coverBinding.root.layoutParams = pageParams()
         subtitleBinding.root.layoutParams = pageParams()
-        pager.adapter = CoverAndSubtitleAdapter()
+        pager.adapter = pagerAdapter
         pager.offscreenPageLimit = 1
-        pager.isUserInputEnabled = false
+        pager.setSwipeAllowed(false)
         subtitleBinding.rvSubtitleList.apply {
             layoutManager = LinearLayoutManager(pager.context)
             adapter = subtitleAdapter
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        userInteracting = true
+                        noteUserActivity()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        userInteracting = false
+                        noteUserActivity()
+                        scheduleAutoReturn()
+                    }
+                }
+                false
+            }
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    when (newState) {
+                        RecyclerView.SCROLL_STATE_DRAGGING,
+                        RecyclerView.SCROLL_STATE_SETTING_UP -> noteUserActivity(),
+                        RecyclerView.SCROLL_STATE_IDLE -> scheduleAutoReturn(),
+                    }
+                }
+            })
         }
     }
 
@@ -58,9 +92,13 @@ class AudioSubtitlePager(
         subtitleAdapter.notifyDataSetChanged()
         // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
         // 导致复用同一预加载封面视图时发生重复 attach。
-        pager.isUserInputEnabled = lines.isNotEmpty()
-        if (lines.isEmpty() && pager.currentItem != 0) {
-            pager.setCurrentItem(0, false)
+        pager.setSwipeAllowed(lines.isNotEmpty())
+        if (lines.isEmpty()) {
+            if (pager.currentItem != 0) pager.setCurrentItem(0, false)
+            subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+        } else if (activeIndex !in lines.indices) {
+            activeIndex = -1
+            subtitleBinding.rvSubtitleList.scrollToPosition(0)
         }
     }
 
@@ -71,14 +109,19 @@ class AudioSubtitlePager(
         if (previous in lines.indices && previous != index) subtitleAdapter.notifyItemChanged(previous)
         if (index in lines.indices) {
             subtitleAdapter.notifyItemChanged(index)
-            if (scrollToActive) {
-                subtitleBinding.rvSubtitleList.scrollToPosition(index)
+            val idle = !userInteracting &&
+                SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
+            if (scrollToActive || (isShowingSubtitleList && idle)) {
+                scrollToActive(smooth = scrollToActive)
             }
         }
     }
 
     fun showSubtitleList() {
-        if (lines.isNotEmpty()) pager.setCurrentItem(1, true)
+        if (lines.isNotEmpty()) {
+            pager.setCurrentItem(1, true)
+            scrollToActive(smooth = false)
+        }
     }
 
     fun showCover() {
@@ -87,6 +130,39 @@ class AudioSubtitlePager(
 
     val isShowingSubtitleList: Boolean
         get() = lines.isNotEmpty() && pager.currentItem == 1
+
+    private fun noteUserActivity() {
+        lastUserTouchAt = SystemClock.uptimeMillis()
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+    }
+
+    private fun scheduleAutoReturn() {
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+        if (isShowingSubtitleList && activeIndex in lines.indices) {
+            subtitleBinding.rvSubtitleList.postDelayed(autoReturnToActive, IDLE_RETURN_MS)
+        }
+    }
+
+    private fun scrollToActive(smooth: Boolean) {
+        val index = activeIndex
+        if (index !in lines.indices) return
+        val recyclerView = subtitleBinding.rvSubtitleList
+        val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
+        val offset = (recyclerView.height * .32f).roundToInt()
+        if (smooth && index in layoutManager.findFirstVisibleItemPosition()..
+            layoutManager.findLastVisibleItemPosition()
+        ) {
+            val view = layoutManager.findViewByPosition(index) ?: return
+            recyclerView.smoothScrollBy(
+                0,
+                view.top - offset,
+                DecelerateInterpolator(),
+                SCROLL_DURATION_MS,
+            )
+        } else {
+            layoutManager.scrollToPositionWithOffset(index, offset)
+        }
+    }
 
     private inner class CoverAndSubtitleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         override fun getItemCount(): Int = 2
@@ -139,5 +215,11 @@ class AudioSubtitlePager(
                 setOnClickListener { onSelectSubtitle(bindingAdapterPosition) }
             }
         }
+    }
+
+    companion object {
+        /** 对齐 MD3 胶囊的无操作时长，连续滑动期间不打断用户操作。 */
+        private const val IDLE_RETURN_MS = 3000L
+        private const val SCROLL_DURATION_MS = 520
     }
 }

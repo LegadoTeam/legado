@@ -14,7 +14,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.transition.ChangeBounds
-import android.transition.ChangeTransform
+import android.transition.Transition
 import android.transition.TransitionSet
 import androidx.activity.addCallback
 import androidx.core.app.ActivityOptionsCompat
@@ -332,6 +332,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             openImmersive = { cover, angle -> openImmersiveListenFromCover(cover, angle) },
         )
     }
+    private val immersiveListenLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val angle = result.data?.getFloatExtra(
+                ImmersiveListenActivity.EXTRA_COVER_ROTATION,
+                Float.NaN,
+            )
+            if (angle != null && angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
+        }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
     /** 仅在服务尚无有效位置时，回退到同一朗读章节的进度。 */
     private var lastReadAloudChapterStart = -1
@@ -820,6 +828,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         val returningFromImmersive =
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
+        if (returningFromImmersive) aloudControls.onReturnFromImmersive()
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
         updateParagraphMode()
@@ -2264,16 +2273,34 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (ReadBook.book == null) return
         val transitionName = "immersive_cover"
         ViewCompat.setTransitionName(cover, transitionName)
-        window.sharedElementExitTransition = TransitionSet().apply {
-            addTransition(ChangeBounds())
-            addTransition(ChangeTransform())
-            duration = 320L
+        // 只过渡封面位置与尺寸，不做旋转角度插值：
+        // 两端封面保持同一角度，避免旋转开启时转场抖动或回退乱跳。
+        val transition = {
+            TransitionSet().apply {
+                addTransition(ChangeBounds())
+                duration = 320L
+            }
         }
+        window.sharedElementExitTransition = transition()
+        window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
+            override fun onTransitionStart(transition: Transition) = Unit
+            override fun onTransitionEnd(transition: Transition) {
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotation()
+            }
+            override fun onTransitionCancel(transition: Transition) {
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotation()
+            }
+            override fun onTransitionPause(transition: Transition) = Unit
+            override fun onTransitionResume(transition: Transition) = Unit
+        })
+        aloudControls.pauseRotationForTransition()
         val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
             putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
         }
         val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
-        startActivity(intent, options.toBundle())
+        immersiveListenLauncher.launch(intent, options.toBundle())
     }
 
     /**

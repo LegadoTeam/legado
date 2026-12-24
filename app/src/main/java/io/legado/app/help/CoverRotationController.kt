@@ -24,6 +24,7 @@ class CoverRotationController(
     private var settleAnimator: ValueAnimator? = null
     private var rotating = false
     private var rotationEnabled = true
+    private var suspended = false
 
     init {
         cover.rotation = angle
@@ -32,9 +33,38 @@ class CoverRotationController(
     /** 当前角度，用于打开沉浸听书时做封面过渡的连续衔接。 */
     val currentAngle: Float get() = angle
 
+    /** 共享元素转场期间冻结旋转：避免控制器与转场动画同时驱动同一角度造成卡顿或跳变。 */
+    fun setSuspended(value: Boolean) {
+        suspended = value
+        if (value) {
+            rotationAnimator?.cancel()
+            rotationAnimator = null
+            settleAnimator?.cancel()
+            settleAnimator = null
+            rotating = false
+        } else {
+            sync()
+        }
+    }
+
+    /** 从另一个页面返回时恢复该页面封面的旋转角度。 */
+    fun setAngle(value: Float) {
+        if (!value.isFinite()) return
+        angle = value
+        cover.rotation = angle
+    }
+
     /** 播放状态或偏好发生变化时调用，保持动画状态与设置一致。 */
     fun sync() {
         rotationEnabled = AppConfig.coverRotation
+        if (suspended) {
+            rotationAnimator?.cancel()
+            rotationAnimator = null
+            settleAnimator?.cancel()
+            settleAnimator = null
+            rotating = false
+            return
+        }
         if (rotationEnabled && isPlaying()) {
             startRotation()
         } else {

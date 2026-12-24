@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.audio
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.util.TypedValue
@@ -19,7 +20,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import android.transition.ChangeBounds
-import android.transition.ChangeTransform
+import android.transition.Transition
 import android.transition.TransitionSet
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
@@ -103,7 +104,6 @@ class ImmersiveListenActivity :
     private val subtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             seekToParagraphIndex(index)
-            binding.playerPager?.setCurrentItem(0, true)
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -194,20 +194,44 @@ class ImmersiveListenActivity :
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 从阅读页旋转封面进入时，共享元素同时插值位置与旋转角度，避免封面跳正或闪断
+        // 只过渡位置与尺寸，旋转角度由两端封面保持一致，避免旋转开启时卡顿或乱跳
         window.sharedElementEnterTransition = TransitionSet().apply {
             addTransition(ChangeBounds())
-            addTransition(ChangeTransform())
             duration = 320L
-        }
+        }.addListener(object : Transition.TransitionListener {
+            override fun onTransitionStart(transition: Transition) = Unit
+            override fun onTransitionEnd(transition: Transition) = resumeCoverRotationAfterTransition()
+            override fun onTransitionCancel(transition: Transition) = resumeCoverRotationAfterTransition()
+            override fun onTransitionPause(transition: Transition) = Unit
+            override fun onTransitionResume(transition: Transition) = Unit
+        })
         super.onCreate(savedInstanceState)
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
             postponeEnterTransition()
         }
     }
 
+    private fun resumeCoverRotationAfterTransition() {
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) coverRotationController?.setSuspended(false)
+    }
+
+    private var finishingWithTransition = false
+
+    override fun finish() {
+        if (finishingWithTransition) {
+            super.finish()
+            return
+        }
+        finishingWithTransition = true
+        setResult(
+            RESULT_OK,
+            Intent().putExtra(EXTRA_COVER_ROTATION, coverRotationController?.currentAngle ?: 0f),
+        )
+        supportFinishAfterTransition()
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        onBackPressedDispatcher.addCallback(this) { supportFinishAfterTransition() }
+        onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
             if (intent.hasExtra(EXTRA_COVER_ROTATION)) startPostponedEnterTransition()
@@ -300,7 +324,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
-        ).also { it.sync() }
+        ).also { it.setSuspended(intent.hasExtra(EXTRA_COVER_ROTATION)) }
     }
 
     private fun upSpeedDisplay() {

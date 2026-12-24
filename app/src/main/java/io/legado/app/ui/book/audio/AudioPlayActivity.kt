@@ -101,7 +101,6 @@ class AudioPlayActivity :
             val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
             AudioPlay.adjustProgress(time.toInt())
             playButton(false)
-            binding.playerPager?.setCurrentItem(0, true)
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
