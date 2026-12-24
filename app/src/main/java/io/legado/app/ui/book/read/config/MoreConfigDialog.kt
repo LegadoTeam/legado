@@ -170,6 +170,10 @@ class MoreConfigDialog : BasePrefDialogFragment() {
                     (activity as? ReadBookActivity)?.upBookmarkIndicator()
                 }
 
+                PreferKey.mirrorPlainTextByLine -> {
+                    (activity as? ReadBookActivity)?.reapplyMirrorMode()
+                }
+
                 PreferKey.optimizeRender -> {
                     ChapterProvider.upStyle()
                     ReadBook.callBack?.upPageAnim(true)

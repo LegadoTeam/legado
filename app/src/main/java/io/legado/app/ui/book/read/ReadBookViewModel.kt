@@ -577,6 +577,23 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     /**
+     * 镜像开关切换后立刻生效
+     */
+    fun reapplyMirrorMode() {
+        val book = ReadBook.book ?: return
+        val chapterIndex = ReadBook.durChapterIndex
+        val mirrorPlainTextByLine = AppConfig.mirrorPlainTextByLine
+        execute {
+            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+                ?: return@execute
+            if (BookHelp.reapplyMirrorMode(book, chapter, mirrorPlainTextByLine) &&
+                ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapterIndex) {
+                ReadBook.loadContent(chapterIndex, resetPageOffset = false)
+            }
+        }
+    }
+
+    /**
      * 内容搜索跳转
      */
     fun searchResultPositions(

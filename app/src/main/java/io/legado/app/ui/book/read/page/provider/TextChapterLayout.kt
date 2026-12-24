@@ -1332,16 +1332,14 @@ class TextChapterLayout(
             var (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
             //镜像只改列的顺序,行长与行区间不变,章节偏移仍指向同一行
             val mirrorLine = mirrorPlainTextLines && !isTitle && !isTitleNumber && !tableRow &&
-                lineText.none { it == srcReplaceChar || it == reviewChar } &&
-                //含图片占位或残留标记的行整行不动,避免把标记拆散
+                //含残留标记的行整行不动,避免把标记拆散
                 !isReaderMarkupContent(lineText)
             if (mirrorLine) {
-                val indentSize = if (lineIndex == 0 && isFirstLine) paragraphIndent.length else 0
-                val mirrored = mirrorLineColumns(words, widths, indentSize)
+                val mirrored = mirrorLineColumns(words, widths)
                 words = mirrored.first
                 widths = mirrored.second
             }
-            val lineIndentWidth = if (lineIndex == 0 && isFirstLine && !isTitle) {
+            val lineIndentWidth = if (!mirrorLine && lineIndex == 0 && isFirstLine && !isTitle) {
                 if (textFullJustify) {
                     paragraphIndent.length * indentCharWidth
                 } else {
@@ -1366,21 +1364,19 @@ class TextChapterLayout(
                 //末行的行尾就是段尾,压了只会让右边界无故缩进
                 compressor?.compressLineEnd(words, widths, lineStart)
             }
-            //挤压过的列窄于字宽,整行一次性绘制会按原字宽排字,须退回逐列绘制
+            //挤压过的列窄于字宽,整行一次性绘制会按原字宽排字,须退回逐列绘制;
+            //镜像行的列顺序与整行字符串不一致,同样只能逐列绘制
             val drawOffsets = if (mirrorLine) null else compressor?.lineDrawOffsets(words, lineStart)
-            if (drawOffsets != null) {
-                textLine.compressedPunctuation = true
-            }
-            if (mirrorLine) {
-                //镜像后的列顺序与整行字符串不一致,只能逐列绘制
+            if (drawOffsets != null || mirrorLine) {
                 textLine.compressedPunctuation = true
             }
             val desiredWidth = widths.fastSum()
             textLine.text = if (mirrorLine) words.joinToString("") else lineText
-            //镜像行不再套用标点悬挂/挤压与替换符定位,统一按列绘制
-            val lineSrcList = if (mirrorLine) null else srcList
-            val lineClickList = if (mirrorLine) null else clickList
+            //镜像行不再套用标点悬挂/挤压,按列绘制并整行右对齐
             val lineHangingWidth = if (mirrorLine) 0f else hangingWidth
+            //段评/图片占位符在镜像后落在行的另一端,取用顺序要跟显示顺序一致
+            val lineSrcList = if (mirrorLine) takeReversedPlaceholders(words, srcList) else srcList
+            val lineClickList = if (mirrorLine) takeReversedPlaceholders(words, clickList) else clickList
             val titleStartX = when {
                 !isTitle -> null
                 emptyContent || isVolumeTitle ||
@@ -1398,7 +1394,14 @@ class TextChapterLayout(
                 }
                 else -> null
             }
-            when (lineIndex) {
+            if (mirrorLine) {
+                //整行右对齐: 首行缩进随镜像移到了行尾,段落末端(含段评图标)贴右边界
+                addCharsToLineNatural(
+                    book, lineStartX, textLine, words,
+                    (lineAvailableWidth - desiredWidth).coerceAtLeast(0f), false,
+                    widths, lineSrcList, lineClickList, 0f, null, lineAvailableWidth
+                )
+            } else when (lineIndex) {
                 0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {
                     //多行的第一行 非标题
                     addCharsToLineFirst(
@@ -1897,32 +1900,43 @@ class TextChapterLayout(
     }
 
     /**
-     * 按渲染行镜像: 首行缩进留在行首,其余列从右往左,列内逐字倒序并镜像成对标点。
-     * 只调换列的顺序与内容,每列宽度随字走,行长不变。
+     * 按渲染行镜像: 整行从右往左,首行缩进也跟着移到行尾,
+     * 列内逐字倒序并镜像成对标点。每列宽度随字走,行长不变。
      */
     private fun mirrorLineColumns(
         words: List<String>,
         widths: List<Float>,
-        indentSize: Int,
     ): Pair<ArrayList<String>, ArrayList<Float>> {
-        var indentCount = 0
-        while (indentCount < indentSize && indentCount < words.size && words[indentCount].isBlank()) {
-            indentCount++
-        }
-        val bodySize = words.size - indentCount
-        if (bodySize <= 1) return ArrayList(words) to ArrayList(widths)
+        if (words.size <= 1) return ArrayList(words) to ArrayList(widths)
         val mirroredWords = ArrayList<String>(words.size)
         val mirroredWidths = ArrayList<Float>(widths.size)
-        for (index in 0 until indentCount) {
-            mirroredWords.add(words[index])
+        for (index in words.indices.reversed()) {
+            val word = words[index]
+            //图片/段评占位符要原样保留: reviewStr 本身是成对标点,换掉就画不出气泡也接不上点击
+            mirroredWords.add(
+                if (word == srcReplaceStr || word == reviewStr) word else mirrorDisplayCluster(word)
+            )
             mirroredWidths.add(widths[index])
         }
-        for (index in 0 until bodySize) {
-            val source = words.size - 1 - index
-            mirroredWords.add(mirrorDisplayCluster(words[source]))
-            mirroredWidths.add(widths[source])
-        }
         return mirroredWords to mirroredWidths
+    }
+
+    /**
+     * 镜像行里的图片/段评占位符按显示顺序取用:
+     * 从段落列表头部按本行占位符个数取走,再倒序交给绘制
+     */
+    private fun <T> takeReversedPlaceholders(
+        words: List<String>,
+        placeholders: LinkedList<T>?,
+    ): LinkedList<T>? {
+        if (placeholders.isNullOrEmpty()) return placeholders
+        val count = words.count { it == srcReplaceStr || it == reviewStr }
+        if (count <= 1) return placeholders
+        val taken = ArrayList<T>(count)
+        repeat(count) {
+            if (placeholders.isNotEmpty()) taken.add(placeholders.removeFirst())
+        }
+        return LinkedList(taken.asReversed())
     }
 
     private fun measureTextSplit(

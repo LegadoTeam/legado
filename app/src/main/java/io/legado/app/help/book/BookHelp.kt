@@ -331,6 +331,23 @@ object BookHelp {
         }.getOrDefault(false)
     }
 
+    /**
+     * 镜像开关切换后立刻按新方式重排当前章节: 先回到原文,再按新模式应用
+     */
+    fun reapplyMirrorMode(
+        book: Book,
+        chapter: BookChapter,
+        mirrorPlainTextByLine: Boolean,
+    ): Boolean {
+        val wasMirrored = isContentMirrored(book, chapter)
+        //整段反转本身就对应「开关关闭」的显示,只有镜像状态跟开关不一致才需要重排
+        if (wasMirrored == mirrorPlainTextByLine) return false
+        if (!isContentReversed(book, chapter) && !wasMirrored) return false
+        //先回到原文,再按新模式应用;关掉按行镜像时停在原文
+        if (!reverseContent(book, chapter)) return false
+        return !mirrorPlainTextByLine || reverseContent(book, chapter, true)
+    }
+
     fun reverseContent(
         book: Book,
         chapter: BookChapter,

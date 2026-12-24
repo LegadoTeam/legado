@@ -3341,6 +3341,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.readView.curPage.showBookmarkIndicator(false)
     }
 
+    /**
+     * 镜像开关切换后立刻生效
+     */
+    fun reapplyMirrorMode() = viewModel.reapplyMirrorMode()
+
     fun upBookmarkIndicator() {
         val pageView = binding.readView.curPage
         val textPage = pageView.textPage

@@ -580,6 +580,30 @@ class ContentReversalCacheTest {
         assertEquals(content, BookHelp.getContent(book, chapter))
     }
 
+    @Test fun togglingTheMirrorSwitchReappliesTheCurrentChapterImmediately() = withChapter { book, chapter ->
+        val content = "甲乙丙\n丁戊"
+        BookHelp.saveText(book, chapter, content)
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        //开关打开: 整段反转立刻换成排版层逐行镜像,正文恢复原样
+        assertTrue(BookHelp.reapplyMirrorMode(book, chapter, mirrorPlainTextByLine = true))
+        assertTrue(BookHelp.isContentMirrored(book, chapter))
+        assertFalse(BookHelp.isContentReversed(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+        //开关关闭: 镜像立刻撤掉,停在原文
+        assertTrue(BookHelp.reapplyMirrorMode(book, chapter, mirrorPlainTextByLine = false))
+        assertFalse(BookHelp.isContentMirrored(book, chapter))
+        assertFalse(BookHelp.isContentReversed(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+        //原文未反转的章节无事可做
+        assertFalse(BookHelp.reapplyMirrorMode(book, chapter, mirrorPlainTextByLine = true))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+
+        //整段反转的章节关掉开关不改动,反转状态保留
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        assertFalse(BookHelp.reapplyMirrorMode(book, chapter, mirrorPlainTextByLine = false))
+        assertTrue(BookHelp.isContentReversed(book, chapter))
+    }
+
     @Test fun htmlChaptersAreReversedInsteadOfMirrored() = withChapter { book, chapter ->
         val content = "<usehtml>甲乙</usehtml>"
         BookHelp.saveText(book, chapter, content)

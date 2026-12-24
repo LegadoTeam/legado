@@ -640,18 +640,28 @@ class ContentReversalUiTest {
         assertPlainTextOrder(".drihT", "!enil tsriF")
         screenshot("content-reversal-plain-whole-chapter")
 
+        //打开开关就该立刻换成本行镜像,不用再把反转内容关一次再开
         setLineMirroring(true)
-        reverseFromMenu(true, content)
-        reverseFromMenu(false, content)
-        assertTrue(BookHelp.isContentMirrored(book, chapters[0]))
+        await("line mirroring applied without touching the reversal switch") {
+            BookHelp.isContentMirrored(book, chapters[0]) &&
+                !BookHelp.isContentReversed(book, chapters[0])
+        }
+        awaitRenderedLineText("!enil tsriF")
         //正文保持原样,镜像只体现在排版后的行上
         assertPlainTextOrder("First line!", "Third.")
         assertRenderedLineText("!enil tsriF", "drihT")
+        openOverflow()
+        assertReverseCheck(true)
+        pressBack()
         screenshot("content-reversal-plain-line-mirror")
 
+        //关掉开关同样立刻生效: 直接回到原文
         setLineMirroring(false)
-        reverseFromMenu(true, content)
-        assertFalse(BookHelp.isContentMirrored(book, chapters[0]))
+        await("line mirroring removed live") {
+            !BookHelp.isContentMirrored(book, chapters[0]) &&
+                !BookHelp.isContentReversed(book, chapters[0])
+        }
+        awaitRenderedLineText("First line!")
         assertPlainTextOrder("First line!", "Third.")
         assertRenderedLineText("First line!", "Third.")
         screenshot("content-reversal-plain-restored")
@@ -749,6 +759,15 @@ class ContentReversalUiTest {
         scenario!!.onActivity {
             val rendered = checkNotNull(ReadBook.curTextChapter).getContent()
             assertTrue(rendered, rendered.indexOf(first) in 0 until rendered.indexOf(second))
+        }
+    }
+
+    private fun awaitRenderedLineText(expected: String) {
+        await("rendered line text contains $expected") {
+            val rendered = ReadBook.curTextChapter?.pages
+                ?.flatMap { it.lines }
+                ?.joinToString("\n") { it.text }
+            rendered?.contains(expected) == true
         }
     }
 
