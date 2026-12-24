@@ -3,6 +3,7 @@ package io.legado.app.help.http
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.annotation.Keep
+import com.script.ScriptBindings
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.http.api.CookieManagerInterface
@@ -35,6 +36,26 @@ internal class TaskCookieStore private constructor(
 
     private fun key(url: String) = "$scope:cookie:" + NetworkUtils.getSubDomain(url)
     private fun active() = prefs.getString("task:$taskId", null) == scope
+
+    // SharedJsScope serializes creation by library. Clearing the login detaches the
+    // slot even when a library is still loading. Never run scripts under this lock.
+    internal class LibrarySlot(val key: String) {
+        var bindings: ScriptBindings? = null
+    }
+
+    @JvmSynthetic
+    internal fun librarySlot(library: String): LibrarySlot = synchronized(lock) {
+        check(active()) { "任务的隔离状态已变更" }
+        libraries[scope]?.takeIf { it.key == library }
+            ?: LibrarySlot(library).also { libraries[scope] = it }
+    }
+
+    @JvmSynthetic
+    internal fun clearLibrary(library: String): Boolean = synchronized(lock) {
+        if (!active()) return@synchronized false
+        if (libraries[scope]?.key == library) libraries.remove(scope)
+        true
+    }
 
     internal var loginHeader: String?
         get() = if (active()) prefs.getString("$scope:login", null) else null
@@ -192,6 +213,9 @@ internal class TaskCookieStore private constructor(
             appCtx.getSharedPreferences("auto_task_cookies", Context.MODE_PRIVATE)
         }
         private val sessions = mutableMapOf<String, List<Cookie>>()
+        // One current library per opted-in task. A global LRU could evict another
+        // active task's explicit globals just because more tasks ran.
+        private val libraries = mutableMapOf<String, LibrarySlot>()
 
         @JvmSynthetic
         fun forTask(id: String, automatic: Boolean): TaskCookieStore? =
@@ -200,6 +224,7 @@ internal class TaskCookieStore private constructor(
         private fun removeScope(scope: String, edit: SharedPreferences.Editor) {
             prefs.all.keys.filter { it.startsWith("$scope:") }.forEach { edit.remove(it) }
             sessions.keys.removeAll { it.startsWith("$scope:") }
+            libraries.remove(scope)
         }
 
         @JvmSynthetic
