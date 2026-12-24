@@ -49,6 +49,9 @@ jobs:
       - name: Build co-existence APK
         run: |
           sed -i "s/'.release'/'.releaseA'/" app/build.gradle
+          if [ -f "$GITHUB_WORKSPACE/app/google-services.json" ]; then
+            sed -i 's/.release/.releaseA/' "$GITHUB_WORKSPACE/app/google-services.json"
+          fi
           ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
           mkdir -p apkA
           cp app/build/outputs/apk/app/release/*.apk apkA/
