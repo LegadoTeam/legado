@@ -300,12 +300,13 @@ class ReadAloudControls(
     private fun updateSize(immersive: Boolean) {
         val width = minOf(
             readAloudControlWidth(prefs).dpToPx(),
-            (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()),
+            (parent.width - 32.dpToPx()).coerceAtLeast(MIN_BAR_WIDTH.dpToPx()),
         )
         val scale = width / 288f.dpToPx()
         // 首版高度取「用户宽度 ÷ 6」，长条实际显示宽度是「用户宽度 × 0.74」，
         // 所以外形是 4.44 : 1（288 → 213 × 48）；宽度恢复成用户全宽后，
-        // 高度按同一外形放大（288 → 288 × 65），既不拉长也不压扁
+        // 高度按同一外形放大（288 → 288 × 65），既不拉长也不压扁。
+        // 宽度下限取 120dp：85dp 时按比例只有 19dp 高，装不下胶囊里最小 20dp 的封面与按钮
         val height = (width / BAR_LEGACY_SHRINK / BAR_LEGACY_DIVISOR).roundToInt().coerceAtLeast(1)
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
@@ -726,9 +727,11 @@ class ReadAloudControls(
 private const val BAR_LEGACY_SHRINK = .74f
 /** 首版高度取「用户宽度 ÷ 6」，配合收窄系数即 4.44 : 1 的外形。 */
 private const val BAR_LEGACY_DIVISOR = 6f
+/** 最小宽度：再窄的话按比例算出的高度放不下胶囊里 20dp 的封面与按钮。 */
+private const val MIN_BAR_WIDTH = 120
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(
         PreferKey.readAloudControlsWidth,
         prefs.getInt(PreferKey.readAloudControlsSize, 48).coerceIn(48, 72) * 6,
-    ).coerceIn(85, 432)
+    ).coerceIn(MIN_BAR_WIDTH, 432)

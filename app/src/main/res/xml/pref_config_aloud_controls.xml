@@ -45,7 +45,7 @@
         android:title="@string/read_aloud_controls_size"
         android:summary="@string/read_aloud_controls_size_summary"
         android:max="432"
-        app:min="85"
+        app:min="120"
         app:seekBarIncrement="1"
         app:showSeekBarValue="true"
         app:iconSpaceReserved="false" />
