@@ -18,6 +18,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.SourceType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.databinding.DialogCustomGroupBinding
@@ -70,6 +71,9 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
     private val adapter by lazy { SourcesAdapter(requireContext()) }
     private var sourceListReady = false
     private var pendingReplacementRefresh: Pair<String, String?>? = null
+    private val sourceEditor = ImportSourceEditor(
+        this, SourceType.book, { viewModel.originalSourceJson(it) }, ::onCodeSave
+    )
     private val replaceRuleActivity =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) {
@@ -152,6 +156,7 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
             binding.rotateLoading.gone()
             if (it > 0) {
                 sourceListReady = true
+                sourceEditor.onSourcesReady()
                 binding.ivEmpty.gone()
                 binding.tvMsg.gone()
                 refreshSources()
@@ -581,6 +586,15 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                     cbSourceName.isChecked = !cbSourceName.isChecked
                     viewModel.setSelection(position, cbSourceName.isChecked)
                     upSelectText()
+                }
+                cbSourceName.setOnLongClickListener {
+                    if (viewModel.sourceUpdatePending.value == true) {
+                        return@setOnLongClickListener true
+                    }
+                    val position = getItem(holder.bindingAdapterPosition)
+                        ?: return@setOnLongClickListener true
+                    if (viewModel.canImportSource(position)) sourceEditor.open(position)
+                    true
                 }
                 tvOpen.setOnClickListener {
                     if (viewModel.sourceUpdatePending.value == true) {
