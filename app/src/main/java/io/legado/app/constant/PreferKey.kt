@@ -329,4 +329,5 @@ object PreferKey {
     const val bottomBarSkin = "bottomBarSkin"
     const val importingGroupName = "importingGroupName"
     const val importFailedGroupName = "importFailedGroupName"
+    const val importGroupOrderPlaced = "importGroupOrderPlaced"
 }

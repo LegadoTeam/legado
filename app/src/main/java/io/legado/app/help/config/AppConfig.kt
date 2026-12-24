@@ -1382,6 +1382,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         set(value) {
             appCtx.putPrefString(PreferKey.importFailedGroupName, value)
         }
+
+    /** 老版本升级时把「导入中」「导入失败」排到「全部」之后，只做一次，之后随用户拖动 */
+    var importGroupOrderPlaced
+        get() = appCtx.getPrefBoolean(PreferKey.importGroupOrderPlaced, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.importGroupOrderPlaced, value)
+        }
 }
 
 internal fun normalizeJsSourceApiToken(value: String?): String? {

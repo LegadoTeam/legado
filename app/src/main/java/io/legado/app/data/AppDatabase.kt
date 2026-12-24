@@ -348,23 +348,27 @@ abstract class AppDatabase : RoomDatabase() {
                     AppConfig.importFailedGroupName = name
                 }
             }
-            // 老用户数据迁移：分组确保存在后把整体顺序规整一次，
-            // 让「导入中」「导入失败」紧跟「全部」，之后手动拖动也会被拉回
-            runCatching {
-                normalizeImportGroupOrder(db)
-            }.onFailure {
-                AppLog.put("迁移书单导入分组顺序失败", it)
+            // 老版本升级时把两个分组排到「全部」之后，只迁移一次；
+            // 之后和「全部」一样，用户想拖到哪就拖到哪，不再干预
+            if (!AppConfig.importGroupOrderPlaced) {
+                val placed = runCatching {
+                    placeImportGroupsBehindAll(db)
+                }.onFailure {
+                    AppLog.put("迁移书单导入分组顺序失败", it)
+                }.isSuccess
+                if (placed) AppConfig.importGroupOrderPlaced = true
             }
         }
 
         /**
-         * 把 book_groups 的顺序整体规整一次（相当于一次性的顺序迁移）：
-         * 「导入中」「导入失败」固定插在「全部」之后，其余分组保持用户原有相对顺序，
-         * 顺序值统一压成连续的 1..n，避免反复拖动后数值无限增大。
+         * 把「导入中」「导入失败」插到「全部」之后，其余分组保持原有相对顺序，
+         * 顺序值统一压成连续的 1..n，避免数值无限增大。
+         * 只用于老版本升级的一次性迁移和恢复备份后的重建，日常打开数据库不会调用，
+         * 用户之后的拖动排序会原样保留。
          * 只更新 `order` 字段，不增删分组、不改分组名、不碰书籍数据；
          * 顺序本来就正确时一条 SQL 都不会执行。
          */
-        private fun normalizeImportGroupOrder(db: SupportSQLiteDatabase) {
+        internal fun placeImportGroupsBehindAll(db: SupportSQLiteDatabase) {
             val ordered = ArrayList<Long>()
             val currentOrder = HashMap<Long, Int>()
             db.query("SELECT groupId, `order` FROM book_groups ORDER BY `order`, groupId")

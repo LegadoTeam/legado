@@ -45,6 +45,7 @@ import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.normalizeLegacyPersistedCover
 import io.legado.app.help.book.upType
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.BookshelfReadProgressMode
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -364,7 +365,11 @@ object Restore {
                 appDb.bookGroupDao.insert(*groups.toTypedArray())
             }
             runCatching {
-                AppDatabase.insertDefaultImportGroups(appDb.openHelper.writableDatabase)
+                val db = appDb.openHelper.writableDatabase
+                AppDatabase.insertDefaultImportGroups(db)
+                // 备份里没有这两个临时分组，重建后按默认位置放到「全部」之后，之后随用户拖动
+                AppDatabase.placeImportGroupsBehindAll(db)
+                AppConfig.importGroupOrderPlaced = true
             }.onFailure {
                 AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
             }

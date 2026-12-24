@@ -82,6 +82,7 @@ class BookListImportSummaryTest {
         val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt").readText()
         assertTrue(restore.contains("groups.isNotEmpty()"))
         assertTrue(restore.contains("AppDatabase.insertDefaultImportGroups("))
+        assertTrue(restore.contains("AppDatabase.placeImportGroupsBehindAll("))
     }
 
     private fun projectFile(pathInApp: String): File =
