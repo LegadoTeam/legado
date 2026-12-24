@@ -331,10 +331,17 @@ object BookListImportCoordinator {
             pendingFailure = 0
             if (s + f > 0) {
                 postEvent(EventBus.BOOKSHELF_REFRESH, "")
-                appCtx.longToastOnUi(
-                    appCtx.getString(R.string.book_list_import_summary, s, f)
-                )
+                appCtx.longToastOnUi(importSummaryText(s, f))
             }
         }
+    }
+
+    /** 只提示数量：成功x本，失败x本 / 成功x本 / 失败x本 */
+    private fun importSummaryText(success: Int, failure: Int): String = when {
+        success > 0 && failure > 0 ->
+            appCtx.getString(R.string.book_list_import_summary, success, failure)
+
+        failure > 0 -> appCtx.getString(R.string.book_list_import_only_failed, failure)
+        else -> appCtx.getString(R.string.book_list_import_success, success)
     }
 }

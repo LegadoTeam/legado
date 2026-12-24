@@ -1915,7 +1915,9 @@
     <string name="book_list_import_select_all">Select all</string>
     <string name="book_list_import_deselect_all">Deselect all</string>
     <string name="book_list_import_selected_count">%1$d / %2$d selected</string>
-    <string name="book_list_import_summary">%1$d books imported and added to the bookshelf\n%2$d books failed, please handle manually</string>
+    <string name="book_list_import_summary">%1$d succeeded, %2$d failed</string>
+    <string name="book_list_import_success">%1$d succeeded</string>
+    <string name="book_list_import_only_failed">%1$d failed</string>
     <string name="no_book_selected">No books selected</string>
     <string name="import_book_list_empty">No books in the list</string>
 </resources>

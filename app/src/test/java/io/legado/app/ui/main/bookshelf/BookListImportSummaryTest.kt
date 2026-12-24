@@ -1,0 +1,35 @@
+package io.legado.app.ui.main.bookshelf
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class BookListImportSummaryTest {
+
+    @Test
+    fun `import summary only reports counts in three forms`() {
+        val coordinator = projectFile(
+            "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"
+        ).readText()
+        assertTrue(coordinator.contains("R.string.book_list_import_summary, success, failure"))
+        assertTrue(coordinator.contains("R.string.book_list_import_success, success"))
+        assertTrue(coordinator.contains("R.string.book_list_import_only_failed, failure"))
+        assertTrue(coordinator.contains("appCtx.longToastOnUi(importSummaryText(s, f))"))
+
+        val zh = projectFile("src/main/res/values-zh/strings.xml").readText()
+        assertTrue(zh.contains(">成功%1\$d本，失败%2\$d本<"))
+        assertTrue(zh.contains(">成功%1\$d本<"))
+        assertTrue(zh.contains(">失败%1\$d本<"))
+    }
+
+    @Test
+    fun `import pending books skip source type mismatch dialog`() {
+        val dialog = projectFile(
+            "src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceDialog.kt"
+        ).readText()
+        assertTrue(dialog.contains("oldBook?.isImportPending == true"))
+    }
+
+    private fun projectFile(pathInApp: String): File =
+        sequenceOf(File(pathInApp), File("app/$pathInApp")).first(File::exists)
+}

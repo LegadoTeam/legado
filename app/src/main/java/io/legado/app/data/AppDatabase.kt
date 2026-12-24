@@ -313,9 +313,33 @@ abstract class AppDatabase : RoomDatabase() {
                     }
                 }
             }
+            // 两个导入分组固定排在「全部」后面
+            val allOrder = queryGroupOrder(db, BookGroup.IdAll) ?: -10
+            if (!AppConfig.importGroupOrderFixed) {
+                // 老版本里导入分组的 order 会让它们排到「全部」前面，升级后一次性挪到「全部」之后，
+                // 其余分组统一后移两支，保持用户原有相对顺序
+                runCatching {
+                    db.execSQL(
+                        "UPDATE book_groups SET `order` = `order` + 2 " +
+                            "WHERE `order` > ? AND groupId NOT IN (?, ?)",
+                        arrayOf(allOrder, BookGroup.IdImporting, BookGroup.IdImportFailed)
+                    )
+                    db.execSQL(
+                        "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
+                        arrayOf(allOrder + 1, BookGroup.IdImporting)
+                    )
+                    db.execSQL(
+                        "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
+                        arrayOf(allOrder + 2, BookGroup.IdImportFailed)
+                    )
+                    AppConfig.importGroupOrderFixed = true
+                }.onFailure {
+                    AppLog.put("修正书单导入分组顺序失败", it)
+                }
+            }
             val groups = listOf(
-                Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, -3),
-                Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, -2),
+                Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, allOrder + 1),
+                Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, allOrder + 2),
             )
             groups.forEach { (groupId, baseName, order) ->
                 val existing = db.query(
@@ -348,6 +372,12 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
         }
+
+        private fun queryGroupOrder(db: SupportSQLiteDatabase, groupId: Long): Int? =
+            db.query(
+                "SELECT `order` FROM book_groups WHERE groupId = ?",
+                arrayOf(groupId.toString())
+            ).use { cursor -> if (cursor.moveToNext()) cursor.getInt(0) else null }
 
     }
 
