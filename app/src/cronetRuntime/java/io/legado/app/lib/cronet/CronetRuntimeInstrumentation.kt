@@ -10,9 +10,14 @@ import android.system.Os
 import android.util.Base64
 import androidx.annotation.Keep
 import androidx.preference.PreferenceManager
+import fi.iki.elonen.NanoHTTPD
 import io.legado.app.BuildConfig
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.http.CookieManager
+import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.Cronet
+import io.legado.app.help.http.TaskCookieRequest
+import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.help.http.getProxyClient
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.lib.webdav.Authorization
@@ -40,6 +45,7 @@ import java.net.ServerSocket
 import java.net.URL
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -215,6 +221,7 @@ class CronetRuntimeInstrumentation : Instrumentation() {
                 }
                 served.get(30, TimeUnit.SECONDS)
             }
+            verifyTaskCookies(client)
             val engine = requireNotNull(cronetEngine)
             check(engine is CronetUrlRequestContext) { "Cronet selected a non-native engine: ${engine.javaClass}" }
             val version = engine.versionString
@@ -241,6 +248,7 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             evidence.parentFile!!.mkdirs()
             evidence.writeText("cachedBefore=$cachedBefore\nconcurrentInstallers=8\n" +
                 "webDav=authenticated,encoded-paths,cronet-first,on-off-on\n" +
+                "taskCookies=isolated,manual-only\n" +
                 "productionClientToggle=off,on,off,on\nordinaryRequests=${ordinaryRequests.get()}\n" +
                 "firstInstallFailures=$firstInstallFailures\n" +
                 "loadFailureRecovery=${!cachedBefore}\ncomponentFiles=${storage.size}\n" +
@@ -262,6 +270,42 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             executor.shutdownNow()
             client.dispatcher.executorService.shutdownNow()
             client.connectionPool.evictAll()
+        }
+    }
+
+    private fun verifyTaskCookies(client: OkHttpClient) {
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val echo = if ("cookiejar" in session.headers) "leaked" else session.headers["cookie"] ?: "none"
+                return newFixedLengthResponse(Response.Status.OK, "text/plain", echo).apply {
+                    addHeader("Set-Cookie", "sid=${session.uri.drop(1)}; Path=/")
+                }
+            }
+        }
+        val id = UUID.randomUUID().toString()
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val ordinary = CookieStore.getCookie(base)
+            TaskCookieStore.configure(id, true)
+            val task = requireNotNull(TaskCookieStore.forTask(id, true))
+            val manual = requireNotNull(TaskCookieStore.forTask(id, false))
+            fun echo(store: TaskCookieStore, path: String): String {
+                val url = "$base/$path".toHttpUrl()
+                val request = Request.Builder().url(url)
+                    .header(CookieManager.cookieJarHeader, "1")
+                    .tag(TaskCookieRequest::class.java, TaskCookieRequest(store, url, null))
+                    .build()
+                return client.newCall(request).execute().use { it.body.string() }
+            }
+            task.setCookie(base, "sid=first")
+            assertEquals("sid=first", echo(task, "second"))
+            assertEquals("none", echo(manual, "ignored"))
+            assertEquals("sid=second", task.getCookie(base))
+            assertEquals(ordinary, CookieStore.getCookie(base))
+        } finally {
+            server.stop()
+            TaskCookieStore.configure(id, false)
         }
     }
 

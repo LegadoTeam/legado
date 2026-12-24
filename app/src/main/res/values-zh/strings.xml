@@ -1699,6 +1699,7 @@
     <string name="auto_task_header">请求头</string>
     <string name="auto_task_js_lib">共享 JavaScript 库</string>
     <string name="auto_task_concurrent_rate">并发率</string>
+    <string name="auto_task_isolate_cookies">本机隔离该任务的 Cookie（关闭时清空隔离数据）</string>
     <string name="auto_task_cookie_jar">Cookie 管理</string>
     <string name="auto_task_name_required">请输入任务名称</string>
     <string name="auto_task_cron_invalid">请输入有效的五段 Cron 计划</string>

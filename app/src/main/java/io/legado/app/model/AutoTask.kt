@@ -6,6 +6,7 @@ import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.CacheManager
+import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
@@ -99,6 +100,7 @@ object AutoTask {
         return name to ((action["bookAuthor"] as? String).orEmpty())
     }
 
+    @Synchronized
     fun buildSource(task: AutoTaskRule): BookSource {
         return BookSource(
             bookSourceUrl = "$SOURCE_KEY:${task.id}",
@@ -111,6 +113,7 @@ object AutoTask {
             jsLib = task.jsLib
             concurrentRate = task.concurrentRate
             enabledCookieJar = task.enabledCookieJar
+            isolatedCookies = TaskCookieStore.forTask(task.id, task.enabledCookieJar)
         }
     }
 
@@ -121,7 +124,9 @@ object AutoTask {
             existingRules = rules,
             read = { CacheManager.get(LEGACY_RULES_KEY) },
             persist = { legacyRules ->
-                appDb.autoTaskRuleDao.upsert(*legacyRules.toTypedArray())
+                replaceRules(legacyRules) {
+                    appDb.autoTaskRuleDao.upsert(*legacyRules.toTypedArray())
+                }
             },
             clear = { CacheManager.delete(LEGACY_RULES_KEY) }
         )
@@ -149,7 +154,11 @@ object AutoTask {
         return appDb.autoTaskRuleDao.getById(id)
     }
 
-    fun upsert(rule: AutoTaskRule, context: Context = appCtx): AutoTaskRule {
+    fun upsert(
+        rule: AutoTaskRule,
+        context: Context = appCtx,
+        isolateCookies: Boolean? = null
+    ): AutoTaskRule {
         val saved = synchronized(this) {
             all()
             val existing = appDb.autoTaskRuleDao.getById(rule.id)
@@ -166,6 +175,7 @@ object AutoTask {
                 )
             }
             appDb.autoTaskRuleDao.upsert(value)
+            isolateCookies?.let { TaskCookieStore.configure(value.id, it) }
             value
         }
         AutoTaskScheduler.refresh(context)
@@ -179,11 +189,33 @@ object AutoTask {
         if (rules.isEmpty()) return emptyList()
         val saved = synchronized(this) {
             val imported = prepareImportedAutoTasks(all(), rules)
-            appDb.autoTaskRuleDao.upsert(*imported.toTypedArray())
+            replaceRules(imported) {
+                appDb.autoTaskRuleDao.upsert(*imported.toTypedArray())
+            }
             imported
         }
         AutoTaskScheduler.refresh(context)
         return saved
+    }
+
+    // Imported IDs identify records, not credentials. Keep the local opt-in but retire
+    // the previous namespace before replacing any executable or login configuration.
+    @Synchronized
+    internal fun replaceRules(rules: List<AutoTaskRule>, write: () -> Unit) {
+        fun AutoTaskRule.identity() = executionSnapshot().copy(
+            cron = null, enable = false, lastRunAt = 0L
+        )
+        val replaced = rules.associateBy { it.id }.values.mapNotNull { incoming ->
+            val id = incoming.id
+            if (TaskCookieStore.forTask(id, false) == null) return@mapNotNull null
+            id.takeIf { appDb.autoTaskRuleDao.getById(id)?.identity() != incoming.identity() }
+        }
+        appDb.runInTransaction {
+            // A failed write leaves login data untouched. Persist the fresh scopes
+            // before Room publishes the changes, rolling back if rotation fails.
+            write()
+            TaskCookieStore.rotate(replaced)
+        }
     }
 
     fun delete(ids: Collection<String>, context: Context = appCtx) {
@@ -191,6 +223,7 @@ object AutoTask {
         synchronized(this) {
             all()
             appDb.autoTaskRuleDao.deleteByIds(ids)
+            ids.forEach { TaskCookieStore.configure(it, false) }
         }
         AutoTaskScheduler.refresh(context)
     }

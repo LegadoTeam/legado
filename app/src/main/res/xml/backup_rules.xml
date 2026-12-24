@@ -12,4 +12,10 @@
     <exclude
         domain="sharedpref"
         path="service_auto_start.xml.bak" />
+    <exclude
+        domain="sharedpref"
+        path="auto_task_cookies.xml" />
+    <exclude
+        domain="sharedpref"
+        path="auto_task_cookies.xml.bak" />
 </full-backup-content>
