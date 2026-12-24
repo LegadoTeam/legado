@@ -2,13 +2,6 @@
 <androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="settingsTwoPane"
-        android:summary="@string/settings_two_pane_summary"
-        android:title="@string/settings_two_pane"
-        app:iconSpaceReserved="false" />
-
     <io.legado.app.lib.prefs.IconListPreference
         android:defaultValue="ic_launcher"
         android:entries="@array/icon_names"
@@ -23,6 +16,13 @@
         android:key="welcomeStyle"
         android:title="@string/welcome_style"
         android:summary="@string/welcome_style_summary" />
+
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="settingsTwoPane"
+        android:summary="@string/settings_two_pane_summary"
+        android:title="@string/settings_two_pane"
+        app:iconSpaceReserved="false" />
 
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="true"

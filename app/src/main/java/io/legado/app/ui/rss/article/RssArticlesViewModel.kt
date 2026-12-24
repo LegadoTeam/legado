@@ -9,12 +9,14 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
+import io.legado.app.help.config.AppConfig
 import io.legado.app.model.rss.Rss
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 
 
 internal sealed interface RssArticlesLoadResult {
@@ -59,6 +61,12 @@ class RssArticlesViewModel(application: Application) : BaseViewModel(application
     }
 
     fun articles(origin: String): Flow<List<RssArticle>> {
+        if (!AppConfig.enableRssReadRecord) {
+            if (searchKey == null) {
+                return appDb.rssArticleDao.flowByOriginSortWithoutHistory(origin, sortName)
+            }
+            return searchArticles.map { list -> list.map { it.copy(read = false) } }
+        }
         if (searchKey == null) return appDb.rssArticleDao.flowByOriginSort(origin, sortName)
         // 与普通分类的 LEFT JOIN 一致，历史记录以链接为主键，跨源共享已读状态。
         return searchArticles.combine(appDb.invalidationTracker.createFlow("rssReadRecords")) { items, _ ->

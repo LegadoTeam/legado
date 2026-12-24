@@ -1,16 +1,23 @@
 package io.legado.app.ui.book.explore
 
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
+import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.viewModels
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.tabs.TabLayout
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.data.entities.SearchBook
@@ -43,7 +50,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
     private val loadMoreViewTop by lazy { LoadMoreView(this) }
     private var oldPage = -1
     private var isClearAll = false
-    private val categoryTabs = arrayListOf<Pair<ExploreCategory, TabLayout.Tab>>()
+    private val categoryTabs = arrayListOf<Pair<ExploreCategory, TextView>>()
     private var renderedCategories: List<ExploreCategory>? = null
     private var menuCategories: MenuItem? = null
     private var menuReadRecord: MenuItem? = null
@@ -162,81 +169,129 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         val categories = viewModel.categoriesData.value.orEmpty().map {
             ExploreCategory(it.title, it.url.orEmpty())
         }
+        val wasVisible = binding.categoriesContainer.isVisible
         binding.categoriesContainer.isVisible = show && categories.isNotEmpty()
-        if (!show || categories == renderedCategories) return
+        if (!show) return
+        if (categories == renderedCategories) {
+            if (!wasVisible && categories.isNotEmpty()) updateCategorySelection()
+            return
+        }
         renderedCategories = categories
         binding.categoriesContainer.removeAllViews()
         categoryTabs.clear()
         splitExploreCategoryRows(categories).forEach { row ->
-            val tabs = TabLayout(this).apply {
-                tabMode = TabLayout.MODE_SCROLLABLE
-                tabGravity = TabLayout.GRAVITY_START
-                minimumHeight = 40.dpToPx()
-                setPadding(0, 0, 0, 0)
-                setTabTextColors(getCompatColor(R.color.primaryText), accentColor)
-                setSelectedTabIndicatorColor(accentColor)
-                setTabIndicatorFullWidth(false)
+            val scrollView = HorizontalScrollView(this).apply {
+                overScrollMode = View.OVER_SCROLL_NEVER
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = 6.dpToPx()
+                    bottomMargin = 6.dpToPx()
+                }
+            }
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
             }
             row.forEach { category ->
-                val tab = tabs.newTab().setText(category.title).setTag(category)
-                tabs.addTab(tab, false)
+                val tab = createCategoryTab(category)
+                rowLayout.addView(tab)
                 categoryTabs.add(category to tab)
             }
-            (tabs.getChildAt(0) as? ViewGroup)?.let { tabStrip ->
-                for (index in 0 until tabStrip.childCount) {
-                    tabStrip.getChildAt(index).apply {
-                        setPadding(12.dpToPx(), 0, 12.dpToPx(), 0)
-                        minimumHeight = 40.dpToPx()
-                    }
-                }
-            }
-            tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-                override fun onTabSelected(tab: TabLayout.Tab) {
-                    val category = tab.tag as ExploreCategory
-                    if (category != viewModel.categoryData.value) {
-                        clearCategorySelection()
-                        isClearAll = false
-                        binding.recyclerView.scrollToPosition(0)
-                        viewModel.switchCategory(category)
-                    }
-                }
-
-                override fun onTabUnselected(tab: TabLayout.Tab) = Unit
-                override fun onTabReselected(tab: TabLayout.Tab) = Unit
-            })
-            binding.categoriesContainer.addView(tabs, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
+            scrollView.addView(rowLayout)
+            binding.categoriesContainer.addView(scrollView)
         }
         updateCategorySelection()
+    }
+
+    private fun createCategoryTab(category: ExploreCategory): TextView {
+        return TextView(this).apply {
+            text = category.title
+            gravity = Gravity.CENTER
+            textSize = 14f
+            background = createCategoryTabBackground()
+            setTextColor(createCategoryTabTextColors())
+            setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
+            isSelected = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = 6.dpToPx()
+            }
+            setOnClickListener {
+                if (category == viewModel.categoryData.value) {
+                    scrollTabIntoView(this)
+                } else {
+                    isClearAll = false
+                    binding.recyclerView.scrollToPosition(0)
+                    viewModel.switchCategory(category)
+                }
+            }
+        }
+    }
+
+    private fun createCategoryTabBackground(): Drawable {
+        val radius = 16f.dpToPx()
+        val strokeWidth = 1f.dpToPx()
+        val selectedDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setStroke(strokeWidth.toInt(), accentColor)
+        }
+        val defaultDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_selected), selectedDrawable)
+            addState(intArrayOf(), defaultDrawable)
+        }
+    }
+
+    private fun createCategoryTabTextColors(): ColorStateList {
+        return ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
+            intArrayOf(accentColor, getCompatColor(R.color.primaryText))
+        )
     }
 
     private fun updateCategorySelection() {
         clearCategorySelection()
         val selected = viewModel.categoryData.value
         categoryTabs.firstOrNull { it.first == selected }?.second?.let { tab ->
-            tab.parent?.post {
-                if (viewModel.categoryData.value == selected) {
-                    clearCategorySelection()
-                    tab.parent?.setSelectedTabIndicatorColor(accentColor)
-                    tab.select()
-                }
-            }
+            tab.isSelected = true
+            scrollTabIntoView(tab)
+        }
+    }
+
+    /** 把选中的分类胶囊滚动到可视区，尽量居中展示，避免贴在屏幕最左/最右边缘。 */
+    private fun scrollTabIntoView(tab: TextView) {
+        val rowLayout = tab.parent as? ViewGroup ?: return
+        val scrollView = rowLayout.parent as? HorizontalScrollView ?: return
+        scrollView.doOnPreDraw {
+            if (!tab.isSelected || !tab.isShown) return@doOnPreDraw
+            val tabCenter = tab.left + tab.width / 2
+            val viewCenter = scrollView.width / 2
+            // 目标滚动距离：让选中胶囊落在可视区水平中心。
+            var target = tabCenter - viewCenter
+            // 两端钳制：内容不足一屏或已到边缘时，不超出可滚动范围。
+            val maxScroll = (rowLayout.width - scrollView.width).coerceAtLeast(0)
+            target = target.coerceIn(0, maxScroll)
+            scrollView.smoothScrollTo(target, 0)
         }
     }
 
     private fun clearCategorySelection() {
-        categoryTabs.mapNotNull { it.second.parent }.distinct().forEach { tabs ->
-            // selectTab(null) leaves the indicator drawn; tint it directly to keep it hidden.
-            tabs.getTabSelectedIndicator().setTint(Color.TRANSPARENT)
-            tabs.getChildAt(0)?.invalidate()
-            for (index in 0 until tabs.tabCount) {
-                tabs.getTabAt(index)?.view?.apply {
-                    isSelected = false
-                    isActivated = false
-                }
-            }
-            tabs.selectTab(null)
+        categoryTabs.forEach { (_, tab) ->
+            tab.isSelected = false
+            tab.isActivated = false
         }
     }
 

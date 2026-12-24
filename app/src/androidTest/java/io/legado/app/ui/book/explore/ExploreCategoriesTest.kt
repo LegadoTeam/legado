@@ -2,11 +2,11 @@ package io.legado.app.ui.book.explore
 
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -15,7 +15,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.android.material.tabs.TabLayout
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
@@ -214,12 +213,14 @@ class ExploreCategoriesTest {
         awaitActivity { it.ui.categoriesContainer.childCount == 3 }
         scenario!!.onActivity {
             assertTrue(AppConfig.showExploreCategories)
-            assertEquals(listOf(8, 7, 7), rows(it).map { tabs -> tabs.tabCount })
-            assertTrue(rows(it).all { tabs -> tabs.tabMode == TabLayout.MODE_SCROLLABLE })
-            assertTrue(rows(it).all { tabs -> tabs.minimumHeight <= 40.dpToPx() })
-            assertTrue(rows(it).all { tabs ->
-                (tabs.getChildAt(0) as ViewGroup).children.all { tab ->
-                    tab.paddingLeft == 12.dpToPx() && tab.paddingRight == 12.dpToPx()
+            assertEquals(listOf(8, 7, 7), rows(it).map { row -> row.childCount })
+            assertTrue(rows(it).all { row ->
+                row.children.all { tab ->
+                    tab is TextView &&
+                        tab.paddingLeft == 12.dpToPx() &&
+                        tab.paddingRight == 12.dpToPx() &&
+                        tab.paddingTop == 6.dpToPx() &&
+                        tab.paddingBottom == 6.dpToPx()
                 }
             })
             val categoriesLocation = IntArray(2)
@@ -306,15 +307,10 @@ class ExploreCategoriesTest {
             toggleCategories(it)
         }
         awaitActivity { it.ui.categoriesContainer.childCount == 3 }
-        scenario!!.onActivity { rows(it)[0].getTabAt(1)!!.select() }
+        scenario!!.onActivity { rows(it)[0].getChildAt(1).performClick() }
         assertTrue("Slow category request started", slowStarted.await(15, TimeUnit.SECONDS))
-        scenario!!.onActivity { rows(it)[1].getTabAt(0)!!.select() }
-        awaitActivity {
-            rows(it).map { tabs -> tabs.selectedTabPosition } == listOf(-1, 0, -1) &&
-                rows(it).flatMap { tabs -> (0 until tabs.tabCount).mapNotNull { tabs.getTabAt(it)?.view } }
-                    .count { view -> view.isSelected || view.isActivated } == 1 &&
-                rows(it).map(::indicatorVisible) == listOf(false, true, false)
-        }
+        scenario!!.onActivity { rows(it)[1].getChildAt(0).performClick() }
+        awaitActivity { selectedPills(it) == listOf(false, true, false) }
         awaitActivity { it.model.getLoadedBooks().firstOrNull()?.name?.startsWith("Category 8") == true }
         releaseSlow.countDown()
         assertTrue(slowFinished.await(15, TimeUnit.SECONDS))
@@ -332,13 +328,51 @@ class ExploreCategoriesTest {
             assertEquals(2, it.model.pageLiveData.value)
             assertEquals(40, it.model.getLoadedBooks().size)
             assertEquals(40, (it.ui.recyclerView.adapter as ExploreShowAdapter).getActualItemCount())
-            assertEquals(listOf(-1, 0, -1), rows(it).map { tabs -> tabs.selectedTabPosition })
-            assertEquals(1, rows(it).flatMap { tabs ->
-                (0 until tabs.tabCount).mapNotNull { tabs.getTabAt(it)?.view }
-            }.count { view -> view.isSelected || view.isActivated })
-            assertEquals(listOf(false, true, false), rows(it).map(::indicatorVisible))
+            assertEquals(listOf(false, true, false), selectedPills(it))
         }
         screenshot("explore-category-restored")
+    }
+
+    @Test
+    fun reopeningCategoriesCentersTheSelectedPillAndClampsAtTheEnds() {
+        scenario!!.onActivity { toggleCategories(it) }
+        awaitActivity { it.ui.categoriesContainer.childCount == 3 && rows(it).first().width > 0 }
+        scenario!!.onActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            // 宽屏上也要保证选中项可以滚出可视区。
+            row.children.forEach { tab -> tab.minimumWidth = viewport.width / 3 }
+            row.getChildAt(4).performClick()
+        }
+        fun awaitCentered() = awaitActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            val tab = row.getChildAt(4)
+            tab.isSelected && viewport.scrollX > 0 &&
+                tab.left + tab.width / 2 - viewport.scrollX == viewport.width / 2
+        }
+        awaitCentered()
+        scenario!!.onActivity {
+            val row = rows(it).first()
+            (row.parent as HorizontalScrollView).scrollTo(0, 0)
+            assertTrue(row.getChildAt(4).left >= (row.parent as HorizontalScrollView).width)
+            toggleCategories(it)
+            assertFalse(it.ui.categoriesContainer.isVisible)
+            toggleCategories(it)
+        }
+        awaitCentered()
+        screenshot("explore-category-recentered")
+        scenario!!.onActivity { rows(it).first().getChildAt(7).performClick() }
+        awaitActivity {
+            val row = rows(it).first()
+            val viewport = row.parent as HorizontalScrollView
+            row.getChildAt(7).isSelected && viewport.scrollX == row.width - viewport.width
+        }
+        scenario!!.onActivity { rows(it).first().getChildAt(0).performClick() }
+        awaitActivity {
+            val row = rows(it).first()
+            row.getChildAt(0).isSelected && (row.parent as HorizontalScrollView).scrollX == 0
+        }
     }
 
     @Test
@@ -346,23 +380,19 @@ class ExploreCategoriesTest {
         scenario!!.onActivity { toggleCategories(it) }
         awaitActivity { it.ui.categoriesContainer.childCount == 3 }
         fun awaitSelectedRow(row: Int) = awaitActivity {
-            rows(it).map { tabs -> tabs.selectedTabPosition } ==
-                List(3) { index -> if (index == row) 0 else -1 } &&
-                rows(it).flatMap { tabs -> (0 until tabs.tabCount).mapNotNull { tabs.getTabAt(it)?.view } }
-                    .count { view -> view.isSelected || view.isActivated } == 1 &&
-                rows(it).map(::indicatorVisible) == List(3) { index -> index == row }
+            selectedPills(it) == List(3) { index -> index == row }
         }
         awaitSelectedRow(0)
         for (row in listOf(1, 2, 0)) {
-            scenario!!.onActivity { rows(it)[row].getTabAt(0)!!.view.performClick() }
+            scenario!!.onActivity { rows(it)[row].getChildAt(0).performClick() }
             awaitSelectedRow(row)
         }
         scenario!!.onActivity {
-            rows(it)[1].getTabAt(0)!!.view.performClick()
-            rows(it)[2].getTabAt(0)!!.view.performClick()
+            rows(it)[1].getChildAt(0).performClick()
+            rows(it)[2].getChildAt(0).performClick()
         }
         awaitSelectedRow(2)
-        screenshot("explore-category-single-indicator")
+        screenshot("explore-category-single-pill")
     }
 
     @Test
@@ -403,23 +433,15 @@ class ExploreCategoriesTest {
     }
 
     private fun rows(activity: ExploreShowActivity) =
-        activity.ui.categoriesContainer.children.map { it as TabLayout }.toList()
+        activity.ui.categoriesContainer.children.map {
+            (it as HorizontalScrollView).getChildAt(0) as LinearLayout
+        }.toList()
 
-    private fun indicatorVisible(tabs: TabLayout): Boolean {
-        val strip = tabs.getChildAt(0)
-        if (strip.width == 0 || strip.height == 0) return false
-        val bitmap = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888)
-        try {
-            val canvas = Canvas(bitmap)
-            strip.draw(canvas) // Let TabLayout resolve the indicator's drawing bounds.
-            bitmap.eraseColor(Color.TRANSPARENT)
-            tabs.getTabSelectedIndicator().draw(canvas)
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            return pixels.any { Color.alpha(it) != 0 }
-        } finally {
-            bitmap.recycle()
-        }
+    private fun selectedPills(activity: ExploreShowActivity): List<Boolean> {
+        val pills = rows(activity).flatMap { row -> row.children.toList() }
+        assertEquals(1, pills.count { it.isSelected || it.isActivated })
+        assertTrue(pills.none { it.isPressed })
+        return rows(activity).map { row -> row.children.any { it.isSelected } }
     }
 
     private fun toggleCategories(activity: ExploreShowActivity) {

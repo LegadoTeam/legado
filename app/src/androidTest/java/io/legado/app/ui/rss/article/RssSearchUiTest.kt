@@ -198,6 +198,27 @@ class RssSearchUiTest {
     }
 
     @Test
+    fun disablingHistoryHidesReadStateInCategoryAndSearchWithoutErasingIt() {
+        launch()
+        val records = appDb.rssReadRecordDao
+        records.insertRecord(RssReadRecord(record = post(1), origin = source.sourceUrl))
+        awaitPage(null, "feed", 30, firstRead = true)
+
+        preferences.edit().putBoolean(PreferKey.enableRssReadRecord, false).commit()
+        scenario.recreate()
+        awaitPage(null, "feed", 30, firstRead = false)
+        submit("B")
+        awaitPage("B", "B", 30, firstRead = false)
+        assertTrue(records.getRecord(post(1), source.sourceUrl) != null)
+
+        preferences.edit().putBoolean(PreferKey.enableRssReadRecord, true).commit()
+        scenario.recreate()
+        awaitPage("B", "B", 30, firstRead = true)
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        awaitPage(null, "feed", 30, firstRead = true)
+    }
+
+    @Test
     fun searchAndCategoryShareReadStateForTheSameLinkAcrossSources() {
         launch()
         val otherOrigin = "${source.sourceUrl}/other"
