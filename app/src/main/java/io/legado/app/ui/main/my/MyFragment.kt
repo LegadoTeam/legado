@@ -26,7 +26,6 @@ import io.legado.app.lib.theme.primaryColor
 import io.legado.app.service.McpService
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.service.WebService
-import io.legado.app.ui.about.checkAppUpdate
 import io.legado.app.ui.about.AboutActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.autoTask.AutoTaskActivity
@@ -51,6 +50,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 private const val RESULT_EXIT_MAIN = Activity.RESULT_FIRST_USER
+private val retiredUpdateItems = setOf("check_update", "check_beta_update")
 
 class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInterface {
 
@@ -100,6 +100,15 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
 
         fun showCustomization() = onDisplayPreferenceDialog(customization)
 
+        private fun refreshCustomization(preferences: SharedPreferences?) {
+            val stored = preferences?.getStringSet(PreferKey.myMoreItems, emptySet()).orEmpty()
+            val selected = stored - retiredUpdateItems
+            if (selected != stored || selected != customization.values) {
+                customization.values = selected
+            }
+            applyVisibility()
+        }
+
         private fun applyVisibility(group: PreferenceGroup = preferenceScreen) {
             val moreItems = customization.values
             repeat(group.preferenceCount) { index ->
@@ -138,11 +147,11 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 dialogTitle = getString(R.string.my_more_items)
                 entries = available.map { it.title }.toTypedArray()
                 entryValues = available.map { it.key }.toTypedArray()
-                setDefaultValue(setOf("check_update", "check_beta_update"))
+                setDefaultValue(emptySet<String>())
                 isVisible = false
             }
             preferenceScreen.addPreference(customization)
-            applyVisibility()
+            refreshCustomization(preferenceManager.sharedPreferences)
             // 仅用户操作发送指令，服务状态回写不能触发第二次启动。
             findPreference<SwitchPreference>(PreferKey.webService)?.let { web ->
                 web.setOnPreferenceChangeListener { _, enabled ->
@@ -215,9 +224,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
         override fun onResume() {
             super.onResume()
             preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
-            customization.values = preferenceManager.sharedPreferences?.getStringSet(PreferKey.myMoreItems,
-                setOf("check_update", "check_beta_update")).orEmpty()
-            applyVisibility()
+            refreshCustomization(preferenceManager.sharedPreferences)
         }
 
         override fun onPause() {
@@ -230,11 +237,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
             key: String?
         ) {
             when (key) {
-                PreferKey.myMoreItems -> {
-                    customization.values = sharedPreferences?.getStringSet(key,
-                        setOf("check_update", "check_beta_update")).orEmpty()
-                    applyVisibility()
-                }
+                PreferKey.myMoreItems -> refreshCustomization(sharedPreferences)
                 PreferKey.autoTaskService -> {
                     val appContext = requireContext().applicationContext
                     if (appContext.getPrefBoolean(PreferKey.autoTaskService)) {
@@ -253,8 +256,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 "myMore" -> openMore.launch(
                     Intent(requireContext(), ConfigActivity::class.java).putExtra("configTag", ConfigTag.MY_MORE)
                 )
-                "check_update" -> checkAppUpdate()
-                "check_beta_update" -> checkAppUpdate(beta = true)
                 "bookSourceManage" -> startActivity<BookSourceActivity>()
                 "autoTaskManage" -> startActivity<AutoTaskActivity>()
                 "replaceManage" -> startActivity<ReplaceRuleActivity>()
