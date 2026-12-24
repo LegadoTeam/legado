@@ -19,7 +19,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.CacheManager
 import io.legado.app.help.JsExtensions
 import io.legado.app.help.http.BackstageWebView
-import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.cookieStore
 import io.legado.app.help.source.getShareScope
 import io.legado.app.help.source.getSharedGlobalStateKey
 import io.legado.app.model.BatchContentContext
@@ -190,6 +190,7 @@ class AnalyzeRule(
                 javaScript = jsStr,
                 headerMap = runScriptWithContext(coroutineContext) { getSource()?.getHeaderMap(true) },
                 tag = getSource()?.getKey(),
+                source = getSource(),
                 cacheFirst = true,
                 timeout = 10000,
                 result = GSON.toJson(result),
@@ -896,7 +897,7 @@ class AnalyzeRule(
     fun evalJS(jsStr: String, result: Any? = null): Any? {
         val bindings = buildScriptBindings { bindings ->
             bindings["java"] = this
-            bindings["cookie"] = CookieStore
+            bindings["cookie"] = source.cookieStore
             bindings["cache"] = CacheManager
             bindings["source"] = source
             bindings["book"] = book

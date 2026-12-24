@@ -312,7 +312,11 @@ object BookHelp {
         }.getOrDefault(false)
     }
 
-    fun reverseContent(book: Book, chapter: BookChapter): Boolean {
+    fun reverseContent(
+        book: Book,
+        chapter: BookChapter,
+        mirrorPlainTextByLine: Boolean = false,
+    ): Boolean {
         val folderName = book.getFolderName()
         val fileName = contentSaveFileName(book, chapter) ?: chapter.getFileName()
         val file = downloadDir.getFile(cacheFolderName, folderName, fileName)
@@ -326,7 +330,7 @@ object BookHelp {
             // Restore the original verbatim, even when reversing plain text
             // happened to create a sequence that looks like reader markup.
             val reversed = if (wasReversed) marker.readText().substringAfter('\n')
-                else reverseContentText(content)
+                else reverseContentText(content, mirrorPlainTextByLine)
             // Prepare the undo data before changing the cache. The fingerprint
             // only becomes valid after the atomic content write succeeds.
             if (!wasReversed) {

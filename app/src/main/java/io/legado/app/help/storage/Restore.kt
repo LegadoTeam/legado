@@ -54,6 +54,7 @@ import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.http.CookieStore
 import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
+import io.legado.app.model.AutoTask
 import io.legado.app.model.BookCover
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AutoTaskScheduler
@@ -705,7 +706,9 @@ object Restore {
         restoreBackupMediaDirectory(File(path), appCtx.externalFiles, readRecordCoverDirectory).getOrThrow()
         backgroundRestoreResult?.getOrThrow()
         if (!restoredAutoTasks.isNullOrEmpty()) {
-            appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
+            AutoTask.replaceRules(restoredAutoTasks) {
+                appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
+            }
         }
         if (!lanTransfer) BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
         restoredPreferences?.let(BackupConfig::restoreContentSelection)

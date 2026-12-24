@@ -13,6 +13,12 @@
         <exclude
             domain="sharedpref"
             path="service_auto_start.xml.bak" />
+        <exclude
+            domain="sharedpref"
+            path="auto_task_cookies.xml" />
+        <exclude
+            domain="sharedpref"
+            path="auto_task_cookies.xml.bak" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -27,5 +33,11 @@
         <exclude
             domain="sharedpref"
             path="service_auto_start.xml.bak" />
+        <exclude
+            domain="sharedpref"
+            path="auto_task_cookies.xml" />
+        <exclude
+            domain="sharedpref"
+            path="auto_task_cookies.xml.bak" />
     </device-transfer>
 </data-extraction-rules>
