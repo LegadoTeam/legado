@@ -515,9 +515,10 @@ class AutoTaskBatchInstrumentedTest {
         val results = mutableListOf<String?>()
         var now = LocalDateTime.of(2026, 6, 1, 12, 1)
             .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        var elapsed = 0L
         suspend fun runBatch(afterRead: () -> Unit = {}): Boolean {
             val checkpoint = AutoTaskCheckpoint(isolated)
-            return AutoTaskBatch(now = { now }).run(
+            return AutoTaskBatch(elapsedMs = { elapsed }, now = { now }).run(
                 rules = rules,
                 previous = checkpoint.load(),
                 save = checkpoint::save,
@@ -544,6 +545,10 @@ class AutoTaskBatchInstrumentedTest {
 
             now += 10 * 60_000L
             assertTrue(rules.none { AutoTaskSchedulePolicy.isDue(it, now) })
+            // A slow Room read leaves less time than a full script timeout.
+            assertTrue(runBatch { elapsed += 30_001L })
+            assertTrue(results.isEmpty())
+            assertEquals(listOf(0L, 0L), AutoTaskCheckpoint(isolated).load().values.toList())
             assertFalse(runBatch())
             assertEquals(listOf("first", "second"), results)
             assertFalse(AutoTaskCheckpoint.hasUnstarted(isolated))

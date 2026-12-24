@@ -43,6 +43,8 @@ internal class AutoTaskBatch(
         execute: suspend (AutoTaskRule) -> AutoTaskRunner.Result,
         record: (AutoTaskRule, AutoTaskRunner.Result?) -> Unit
     ): Boolean {
+        val start = elapsedMs()
+        fun canStartTask() = elapsedMs() - start <= batchBudgetMs - taskTimeoutMs
         val byKey = rules.filter { it.enable }.associateBy {
             currentCoroutineContext().ensureActive()
             it.executionKey()
@@ -65,7 +67,6 @@ internal class AutoTaskBatch(
             }
         }
 
-        val start = elapsedMs()
         // A first run is only discoverable during its grace period. A stop or database
         // error in the first read must leave it queued, without marking it attempted.
         // Later runs can still be rediscovered from their previous attempt time.
@@ -79,7 +80,7 @@ internal class AutoTaskBatch(
             currentCoroutineContext().ensureActive()
             if (!enabled()) return false
             // Don't turn the last few seconds of the batch into a spurious task timeout.
-            if (elapsedMs() - start > batchBudgetMs - taskTimeoutMs) break
+            if (!canStartTask()) break
             val queued = byKey.getValue(key)
             val task = read(queued.id)
             currentCoroutineContext().ensureActive()
@@ -89,11 +90,20 @@ internal class AutoTaskBatch(
                 changed = true
                 continue
             }
+            // Room may have blocked while another task or an import was writing.
+            if (!canStartTask()) break
             pending[key] = now()
             save(pending)
             changed = false
             currentCoroutineContext().ensureActive()
             if (!enabled()) return false
+            if (!canStartTask()) {
+                // Only this live job knows the save finished before we invoked the script.
+                // Leave the occurrence unstarted. Never rewind an ambiguous earlier attempt.
+                pending[key] = 0L
+                changed = true
+                break
+            }
             val result = try {
                 withTimeoutOrNull(taskTimeoutMs) {
                     execute(task).also { currentCoroutineContext().ensureActive() }

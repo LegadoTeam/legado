@@ -33,6 +33,7 @@ class AutoTaskBatchTest {
     private suspend fun runBatch(
         timeout: Long = 90_000L,
         read: (String) -> AutoTaskRule? = rules::get,
+        afterSave: () -> Unit = {},
         execute: suspend (AutoTaskRule) -> AutoTaskRunner.Result = { ok }
     ) = AutoTaskBatch(timeout, 120_000, { elapsed }, { now }).run(
         rules = rules.values.toList(),
@@ -40,6 +41,7 @@ class AutoTaskBatchTest {
         save = {
             saved = it.toMap()
             writes.add(it.values.toList())
+            afterSave()
         },
         enabled = { enabled },
         read = read,
@@ -52,6 +54,36 @@ class AutoTaskBatchTest {
             rules[task.id] = task.copy(lastRunAt = now)
         }
     )
+
+    @Test
+    fun slowReadOrSaveRetainsAnUnstartedTaskEvenAfterFirstRunGrace() = runBlocking {
+        rules.replaceAll { _, task -> task.copy(cron = "0 12 * * *") }
+        assertTrue(runBatch(read = { id ->
+            elapsed += 30_001
+            rules[id]
+        }))
+        assertTrue(calls.isEmpty())
+        assertEquals(listOf(listOf(0L, 0L, 0L)), writes)
+
+        now += 10 * 60_000L
+        assertTrue(rules.values.none { AutoTaskSchedulePolicy.isDue(it, now) })
+        assertTrue(runBatch(afterSave = { elapsed += 30_001 }))
+        assertTrue(calls.isEmpty())
+        assertTrue(results.isEmpty())
+        assertEquals(listOf(now, 0L, 0L), writes[1])
+        assertEquals(listOf(0L, 0L, 0L), writes[2])
+
+        // Exactly one full timeout remains. Admit the head but leave the tail queued.
+        assertTrue(runBatch(read = { id ->
+            elapsed += 30_000
+            rules[id]
+        }))
+        assertEquals(listOf("a"), calls)
+        assertEquals(listOf(0L, 0L), saved.values.toList())
+        assertFalse(runBatch())
+        assertEquals(listOf("a", "b", "c"), calls)
+        assertTrue(saved.isEmpty())
+    }
 
     @Test
     fun stopDuringFirstReadPreservesTheQueueBeyondFirstRunGrace() = runBlocking {
