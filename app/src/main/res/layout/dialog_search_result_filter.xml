@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/search_result_filter_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:overScrollMode="ifContentScrolls"
@@ -16,6 +16,7 @@
             android:id="@+id/tv_hint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:labelFor="@id/edit_view"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:text="@string/search_result_filter_hint"
@@ -34,8 +35,7 @@
                 android:paddingStart="12dp"
                 android:paddingTop="6dp"
                 android:paddingEnd="12dp"
-                android:paddingBottom="6dp"
-                tools:ignore="SpeakableTextPresentCheck,TouchTargetSizeCheck" />
+                android:paddingBottom="6dp" />
 
         </io.legado.app.ui.widget.text.TextInputLayout>
 
