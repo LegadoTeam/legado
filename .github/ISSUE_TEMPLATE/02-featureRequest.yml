@@ -105,4 +105,5 @@ body:
     id: demo
     attributes:
       label: 补充材料
+      description: 如采用了 AI 提出的具体方案或起草的内容，请在此简述用途。
       placeholder: 可拖入草图、截图或可借鉴的产品链接。
