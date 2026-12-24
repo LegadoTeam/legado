@@ -207,11 +207,7 @@ interface BookDao {
     @get:Query("SELECT * FROM books")
     val all: List<Book>
 
-    @get:Query(
-        "SELECT * FROM books WHERE type & ${BookType.notShelf} = 0 " +
-            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0 " +
-            "ORDER BY `order`"
-    )
+    @get:Query("SELECT * FROM books WHERE type & ${BookType.notShelf} = 0 AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0 ORDER BY `order`")
     val allShelfByOrder: List<Book>
 
     @Query("SELECT bookUrl, name, origin, originName, type FROM books")
