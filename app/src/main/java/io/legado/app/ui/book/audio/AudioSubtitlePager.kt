@@ -87,6 +87,8 @@ class AudioSubtitlePager(
         subtitleBinding.rvSubtitleList.apply {
             layoutManager = LinearLayoutManager(pager.context)
             adapter = subtitleAdapter
+            // 关闭 item 变更动画，选中高亮即时生效，避免与列表平滑滚动叠加造成割裂
+            itemAnimator = null
             doOnLayout { rv ->
                 // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
                 val bottomSpace = (rv.height * .62f).roundToInt()
@@ -179,6 +181,8 @@ class AudioSubtitlePager(
     private fun scrollToActive(smooth: Boolean) {
         val index = activeIndex
         if (index !in lines.indices) return
+        // 取消可能排队中的自动回位，保证同一时刻只有一次滚动驱动
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
         val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
         val offset = (recyclerView.height * .32f).roundToInt()
@@ -242,9 +246,9 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean) {
             binding.tvSubtitleItem.apply {
                 this.text = text.ifEmpty { " " }
-                // 选中与未选中保持同一字号，避免高亮切换改变行高导致列表抖动
+                // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
                 setTextColor(if (active) accent else normalTextColor)
-                typeface = if (active) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                typeface = android.graphics.Typeface.DEFAULT
                 background = if (active) highlight else null
                 setOnClickListener {
                     val position = bindingAdapterPosition

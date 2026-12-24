@@ -14,7 +14,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -24,6 +23,7 @@ import androidx.core.widget.TextViewCompat
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
+import io.legado.app.help.CircleCoverTransition
 import io.legado.app.help.CoverRotationController
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
@@ -32,7 +32,6 @@ import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
@@ -43,7 +42,7 @@ import kotlin.math.roundToInt
 class ReadAloudControls(
     private val binding: ViewReadAloudFloatBarBinding,
     private val refresh: () -> Unit,
-    private val openImmersive: (View, Float) -> Unit = { _, _ -> },
+    private val openImmersive: (IntArray, Float) -> Unit = { _, _ -> },
 ) : SharedPreferences.OnSharedPreferenceChangeListener {
     private val bar = binding.root
     private val context = bar.context
@@ -118,7 +117,10 @@ class ReadAloudControls(
                 animateCollapse(false)
             } else {
                 transitionPending = true
-                openImmersive(binding.ivCapsuleCover, capsuleRotation.currentAngle)
+                openImmersive(
+                    CircleCoverTransition.screenBounds(binding.ivCapsuleCover),
+                    capsuleRotation.currentAngle,
+                )
             }
         }
     }
@@ -573,73 +575,55 @@ class ReadAloudControls(
         bar.postDelayed(resumeRotationAfterReturn, 360L)
     }
 
+    /** 返回前把胶囊一次展开到位，避免圆形过渡期间小封面位置随展开动画移动。 */
+    fun prepareCapsuleForReturn() {
+        transitionPending = false
+        if (!immersiveMode) return
+        collapseAnimator?.cancel()
+        collapseAnimator = null
+        collapsed = false
+        capsuleExpanded = 1f
+        applyCapsuleExpansion()
+        position()
+        bar.removeCallbacks(autoCollapse)
+    }
+
+    /** 从沉浸听书退出时冻结小封面旋转，等待圆形过渡结束后从同一角度续转。 */
+    fun freezeRotationForTransition() = capsuleRotation.setSuspended(true)
+
     /**
-     * 从菜单入口进入沉浸页没有进入共享元素；若返回时沉浸胶囊可见，
-     * 用临时圆形封面把大封面缩放移动回小封面，补足退出过渡。
+     * 纯圆形大→小过渡：先算好起止两个圆的位置与直径，
+     * 动画只做位移和等比缩放，角度保持不变，结束后从该角度恢复旋转。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
         if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) return
-        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0) return
         val cover = binding.ivCapsuleCover
         if (cover.width <= 0 || cover.height <= 0) return
-        val parentPos = intArrayOf(0, 0)
-        parent.getLocationOnScreen(parentPos)
-        val startSize = minOf(bounds[2], bounds[3]).toFloat()
-        val startX = bounds[0] - parentPos[0] + (bounds[2] - startSize) / 2f
-        val startY = bounds[1] - parentPos[1] + (bounds[3] - startSize) / 2f
-        val endSize = minOf(cover.width, cover.height).toFloat()
-        val coverPos = intArrayOf(0, 0)
-        cover.getLocationOnScreen(coverPos)
-        val endX = coverPos[0] - parentPos[0] + (cover.width - endSize) / 2f
-        val endY = coverPos[1] - parentPos[1] + (cover.height - endSize) / 2f
-        val ghost = CircleImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageDrawable(cover.drawable)
-            layoutParams = FrameLayout.LayoutParams(startSize.roundToInt(), startSize.roundToInt())
-            x = startX
-            y = startY
-            rotation = angle
-        }
-        parent.addView(ghost)
+        val target = CircleCoverTransition.screenBounds(cover)
         cover.alpha = 0f
         bar.alpha = 0f
-        // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
-        pauseRotationForTransition()
-        val endAngle = capsuleRotation.currentAngle
+        freezeRotationForTransition()
         returnCoverAnimator?.cancel()
-        returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                val size = startSize + (endSize - startSize) * t
-                ghost.updateLayoutParams<FrameLayout.LayoutParams> {
-                    width = size.roundToInt()
-                    height = size.roundToInt()
-                }
-                ghost.x = startX + (endX - startX) * t
-                ghost.y = startY + (endY - startY) * t
-                ghost.rotation = angle + (endAngle - angle) * t
-                bar.alpha = t
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    parent.removeView(ghost)
-                    cover.alpha = 1f
-                    bar.alpha = 1f
-                    returnCoverAnimator = null
-                    resumeRotation()
-                }
-
-                override fun onAnimationCancel(animation: Animator) {
-                    parent.removeView(ghost)
-                    cover.alpha = 1f
-                    bar.alpha = 1f
-                    returnCoverAnimator = null
-                    resumeRotation()
-                }
-            })
-            start()
+        val animator = CircleCoverTransition.animate(
+            container = parent,
+            drawable = cover.drawable,
+            fromScreen = bounds,
+            toScreen = target,
+            angle = angle,
+        ) {
+            cover.alpha = 1f
+            bar.alpha = 1f
+            returnCoverAnimator = null
+            resetAutoCollapse()
+            resumeRotation()
+        }
+        if (animator == null) {
+            cover.alpha = 1f
+            bar.alpha = 1f
+            resetAutoCollapse()
+            resumeRotation()
+        } else {
+            returnCoverAnimator = animator
         }
     }
 

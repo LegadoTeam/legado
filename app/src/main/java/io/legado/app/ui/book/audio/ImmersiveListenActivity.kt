@@ -11,6 +11,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.addCallback
@@ -20,8 +22,6 @@ import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
-import android.transition.ChangeBounds
-import android.transition.TransitionSet
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
 import com.dirror.lyricviewx.OnPlayClickListener
@@ -39,6 +39,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.databinding.ActivityAudioPlayBinding
+import io.legado.app.help.CircleCoverTransition
 import io.legado.app.help.CoverRotationController
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
@@ -193,23 +194,7 @@ class ImmersiveListenActivity :
             }
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        // 只过渡位置与尺寸；返回转场也显式设为 ChangeBounds，
-        // 避免默认 move 转场附带 ChangeTransform 与封面旋转叠加造成回退乱跳。
-        val coverTransition = {
-            TransitionSet().apply {
-                addTransition(ChangeBounds())
-                duration = 320L
-            }
-        }
-        window.sharedElementEnterTransition = coverTransition()
-        window.sharedElementReturnTransition = coverTransition()
-        super.onCreate(savedInstanceState)
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
-            postponeEnterTransition()
-        }
-    }
-
+    private var coverEntryAnimator: android.animation.Animator? = null
     private var finishingWithTransition = false
 
     override fun finish() {
@@ -218,23 +203,60 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
-        val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
-        val onSubtitleList = subtitlePager.isShowingSubtitleList
-        // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
-        // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
-        val usedCoverTransition = hasSharedElement && !onSubtitleList
-        val coverBounds = coverBoundsOnScreen()
-        fun doFinish(angle: Float) {
-            if (isFinishing || isDestroyed) return
-            val data = Intent()
+        coverEntryAnimator?.cancel()
+        // 冻结大封面旋转并把当前角度与居中位置交给阅读页，由纯圆形过渡缩回小封面
+        val angle = coverRotationController?.currentAngle ?: 0f
+        coverRotationController?.setSuspended(true)
+        setResult(
+            RESULT_OK,
+            Intent()
                 .putExtra(EXTRA_COVER_ROTATION, angle)
-                .putExtra(EXTRA_USED_COVER_TRANSITION, usedCoverTransition)
-                .putExtra(EXTRA_COVER_BOUNDS, coverBounds)
-            setResult(RESULT_OK, data)
-            if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
+                .putExtra(EXTRA_COVER_BOUNDS, coverBoundsOnScreen()),
+        )
+        super.finish()
+    }
+
+    /** 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。 */
+    private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
+        val cover = subtitlePager.coverBinding.ivCover
+        cover.alpha = 0f
+        val overlay = FrameLayout(this).apply {
+            layoutParams = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
         }
-        // 原角度回传，缩到小封面后由阅读页从该角度无缝续转
-        doFinish(coverRotationController?.currentAngle ?: 0f)
+        binding.root.addView(overlay)
+        fun start() {
+            if (isFinishing || isDestroyed) {
+                cover.alpha = 1f
+                binding.root.removeView(overlay)
+                coverRotationController?.setSuspended(false)
+                return
+            }
+            coverEntryAnimator?.cancel()
+            val animator = CircleCoverTransition.animate(
+                container = overlay,
+                drawable = cover.drawable,
+                fromScreen = bounds,
+                toScreen = CircleCoverTransition.screenBounds(cover),
+                angle = angle,
+            ) {
+                cover.alpha = 1f
+                binding.root.removeView(overlay)
+                coverEntryAnimator = null
+                coverRotationController?.setSuspended(false)
+            }
+            if (animator == null) {
+                cover.alpha = 1f
+                binding.root.removeView(overlay)
+                coverRotationController?.setSuspended(false)
+            } else {
+                coverEntryAnimator = animator
+            }
+        }
+        if (cover.width > 0 && cover.height > 0) start()
+        else cover.doOnLayout { start() }
     }
 
     /**
@@ -263,7 +285,6 @@ class ImmersiveListenActivity :
         onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
-            if (intent.hasExtra(EXTRA_COVER_ROTATION)) startPostponedEnterTransition()
             super.finish()
             return
         }
@@ -277,9 +298,6 @@ class ImmersiveListenActivity :
                 lyricViewX.post { forceLyricToCurrent() }
             }
         }
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
-            subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
-        }
         BaseReadAloudService.immersiveListenActive = true
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
             AudioPlay.pause(this)
@@ -287,6 +305,9 @@ class ImmersiveListenActivity :
         initView()
         initListener()
         upBookInfo()
+        intent.getIntArrayExtra(EXTRA_FROM_COVER_BOUNDS)?.let { bounds ->
+            startCircleCoverEntry(bounds, intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f))
+        }
         if (!BaseReadAloudService.isRun) {
             ReadAloud.play(this, play = true)
         }
@@ -362,7 +383,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
-        ).also { it.sync() }
+        ).also { it.setSuspended(intent.hasExtra(EXTRA_FROM_COVER_BOUNDS)) }
     }
 
     private fun upSpeedDisplay() {
@@ -939,7 +960,7 @@ class ImmersiveListenActivity :
 
     companion object {
         const val EXTRA_COVER_ROTATION = CoverRotationController.EXTRA_COVER_ROTATION
-        const val EXTRA_USED_COVER_TRANSITION = "usedCoverTransition"
+        const val EXTRA_FROM_COVER_BOUNDS = "fromCoverBoundsOnScreen"
         const val EXTRA_COVER_BOUNDS = "coverBoundsOnScreen"
     }
 
