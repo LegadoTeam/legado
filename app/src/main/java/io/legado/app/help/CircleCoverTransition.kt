@@ -52,7 +52,8 @@ object CircleCoverTransition {
         container.addView(ghost)
         return ValueAnimator.ofFloat(0f, 1f).apply {
             duration = DURATION_MS
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            // MD3 强调减速曲线：起步利落、收尾柔和，避免匀速感
+            interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
             addUpdateListener {
                 val t = it.animatedValue as Float
                 // 缩放以中心为支点，因此必须插值中心位置，再减去未缩放时的半宽
@@ -85,5 +86,5 @@ object CircleCoverTransition {
         return intArrayOf(location[0], location[1], view.width, view.height)
     }
 
-    private const val DURATION_MS = 320L
+    private const val DURATION_MS = 360L
 }

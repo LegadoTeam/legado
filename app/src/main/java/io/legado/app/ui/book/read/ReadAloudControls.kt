@@ -78,7 +78,11 @@ class ReadAloudControls(
         binding.ivCapsuleCover,
         isPlaying = { BaseReadAloudService.isPlay() },
     )
-    private val autoCollapse = Runnable { animateCollapse(true) }
+    private val autoCollapse = Runnable {
+        // 沉浸听书在前台时保持展开状态，返回后再重新开始计时收起
+        if (BaseReadAloudService.immersiveListenActive) return@Runnable
+        animateCollapse(true)
+    }
     private val layoutListener = View.OnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
         if (view === parent && right - left != oldRight - oldLeft && bar.isVisible) {
             updateSize(immersiveMode)
@@ -409,6 +413,7 @@ class ReadAloudControls(
 
     private fun resetAutoCollapse() {
         bar.removeCallbacks(autoCollapse)
+        if (BaseReadAloudService.immersiveListenActive) return
         if (immersiveMode && bar.isVisible && !dragging) {
             bar.postDelayed(autoCollapse, 3000L)
         }
@@ -561,16 +566,14 @@ class ReadAloudControls(
 
     private val resumeRotationAfterReturn = Runnable { resumeRotation() }
 
-    /** 从沉浸听书返回正文时先展开控件，再按无操作时间自动收起。 */
+    /** 从沉浸听书返回正文：沉浸期间保持展开，这里只恢复旋转并重新开始自动收起计时。 */
     fun onReturnFromImmersive() {
         transitionPending = false
         if (!immersiveMode) {
             resumeRotation()
             return
         }
-        if (collapsed || capsuleExpanded < 1f) animateCollapse(false)
-        else resetAutoCollapse()
-        // 若返回共享元素转场未触发结束监听，也在转场时长后兜底恢复旋转
+        resetAutoCollapse()
         bar.removeCallbacks(resumeRotationAfterReturn)
         bar.postDelayed(resumeRotationAfterReturn, 360L)
     }

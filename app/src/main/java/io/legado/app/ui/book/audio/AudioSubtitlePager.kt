@@ -194,17 +194,22 @@ class AudioSubtitlePager(
         recyclerView.stopScroll()
         val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
         val offset = (recyclerView.height * .32f).roundToInt()
-        if (smooth && index in layoutManager.findFirstVisibleItemPosition()..
-            layoutManager.findLastVisibleItemPosition()
-        ) {
+        if (smooth) {
+            // 目标不在可见区时先放到视口下沿，再统一走同一条平滑滚动曲线，避免突然跳变
+            if (layoutManager.findViewByPosition(index) == null) {
+                layoutManager.scrollToPositionWithOffset(index, recyclerView.height)
+            }
             val view = layoutManager.findViewByPosition(index) ?: return
-            recyclerView.smoothScrollBy(
-                0,
-                view.top - offset,
-                // 标准 ease-in-out 缓动，避免线性/急停式滚动的突兀感
-                PathInterpolator(0.4f, 0f, 0.2f, 1f),
-                SCROLL_DURATION_MS,
-            )
+            val dy = view.top - offset
+            if (dy != 0) {
+                recyclerView.smoothScrollBy(
+                    0,
+                    dy,
+                    // 强调减速曲线：起步顺滑、收尾柔和不突兀
+                    PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
+                    SCROLL_DURATION_MS,
+                )
+            }
         } else {
             layoutManager.scrollToPositionWithOffset(index, offset)
         }
