@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.View
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -124,7 +125,7 @@ class ParagraphReadSettingsUiTest {
             val fragment = settings(activity)!!
             assertNotNull(fragment.findPreference<Preference>(PreferKey.screenOrientation))
             keys.forEach { key -> assertNull(key, fragment.findPreference<Preference>(key)) }
-            val entry = fragment.preferenceScreen.getPreference(0)
+            val entry = fragment.findPreference<Preference>("paragraphReadConfig")!!
             assertEquals("paragraphReadConfig", entry.key)
             assertEquals(activity.getString(R.string.paragraph_read_settings), entry.title.toString())
             assertEquals(activity.getString(R.string.paragraph_read_mode_summary), entry.summary.toString())
@@ -179,6 +180,19 @@ class ParagraphReadSettingsUiTest {
     private fun openSettings() {
         onActivity { MoreConfigDialog().showNow(it.supportFragmentManager, "paragraph-settings-root") }
         await("regular reader settings") { settings(it)?.isResumed == true }
+        onActivity { activity ->
+            val fragment = settings(activity)!!
+            val screen = fragment.preferenceScreen
+            val entry = (0 until screen.preferenceCount).first {
+                screen.getPreference(it).key == "paragraphReadConfig"
+            }
+            val heading = (0 until entry).last {
+                screen.getPreference(it) is PreferenceCategory
+            }
+            assertEquals(activity.getString(R.string.other),
+                screen.getPreference(heading).title)
+            fragment.scrollToPreference("paragraphReadConfig")
+        }
         onView(withText(R.string.paragraph_read_settings)).inRoot(isDialog()).perform(click())
         await("nested paragraph settings") {
             paragraphDialog(it)?.childFragmentManager?.fragments?.singleOrNull()?.isResumed == true

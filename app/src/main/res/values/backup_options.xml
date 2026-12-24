@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="backup_content_local_books">Local books in the app folder (requires bookshelf)</string>
+    <string name="backup_content_local_books">Local books in the app folder</string>
     <string name="restored_local_book_unavailable">The restored book is missing or has changed. Restore the backup again.</string>
     <string name="backup_local_only">Local backup only</string>
     <string name="backup_local_webdav">Local and WebDav backup</string>

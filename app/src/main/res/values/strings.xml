@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="paragraph_read_mode">Paragraph reading mode</string>
-    <string name="paragraph_read_settings">Paragraph reading settings</string>
-    <string name="paragraph_read_mode_summary">Read complete paragraphs and images as separate screen reader items. Applies to all books.</string>
+    <string name="paragraph_read_settings">Paragraph reading mode</string>
+    <string name="paragraph_read_mode_summary">Screen reader enhancement with each paragraph and image as a separate focus.</string>
     <string name="paragraph_read_controls">Show paragraph reading controls</string>
     <string name="paragraph_read_progress">Show paragraph reading progress</string>
     <string name="paragraph_read_chapter_swipe">Swipe between chapters at list edges</string>

@@ -449,7 +449,8 @@ class MouseWheelScrollTest {
                 PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,
                 PreferKey.simulationCancelOnReverse to R.string.reader_settings_gestures,
                 "customReaderMenu" to R.string.reader_settings_menus,
-                PreferKey.autoChangeSource to R.string.other
+                PreferKey.autoChangeSource to R.string.other,
+                "paragraphReadConfig" to R.string.other
             )
             val headings = rows.filterIsInstance<PreferenceCategory>()
             assertEquals(

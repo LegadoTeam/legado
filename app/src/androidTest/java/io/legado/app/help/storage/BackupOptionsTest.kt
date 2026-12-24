@@ -1121,6 +1121,61 @@ class BackupOptionsTest {
         pressBack()
     }
 
+    @Test fun restoringDisabledShelfRequiresFreshOptInForLocalFiles() {
+        val root = checkNotNull(LocalBookStorage.externalDir).apply { mkdirs() }
+        val file = root.resolve("opt-in-${UUID.randomUUID()}.txt")
+        val local = Book(bookUrl = file.path, originName = file.name, name = file.nameWithoutExtension,
+            type = BookType.local or BookType.text)
+        fun checkLocalOption(enabled: Boolean) {
+            onView(withText(R.string.backup_content_local_books)).inRoot(isDialog()).check { view, error ->
+                if (error != null) throw error
+                assertEquals(enabled, checkNotNull(view).isEnabled)
+                assertFalse((view as Checkable).isChecked)
+            }
+        }
+        fun checkBackup(includeFile: Boolean) = runBlocking(Dispatchers.IO) {
+            Backup.backupLocked(context, directory.path, uploadWebDav = false)
+            ZipFile(directory.resolve("backup.zip")).use { zip ->
+                assertNotNull(zip.getEntry("bookshelf.json"))
+                val payload = zip.getEntry("localBooks/${RestoredLocalBooks.id(local)}.bin")
+                if (includeFile) {
+                    assertArrayEquals(file.readBytes(), zip.getInputStream(checkNotNull(payload)).use { it.readBytes() })
+                } else {
+                    assertFalse(zip.entries().asSequence().any { it.name.startsWith("localBooks/") })
+                }
+            }
+        }
+        try {
+            file.writeText("local book")
+            appDb.bookDao.insert(local)
+            BackupConfig.ignoreConfig[BackupConfig.localBookContentKey] = false
+            runBlocking(Dispatchers.IO) {
+                writePreferenceSnapshot(context, directory.path, "config") {
+                    putBoolean("backupContent.backupBookshelf", false)
+                }
+                Restore.restoreLocked(directory.path)
+            }
+            launchSettings()
+            clickPreference(PreferKey.backupContent)
+            checkLocalOption(enabled = false)
+            screenshot("backup-local-disabled")
+            onView(withText(R.string.backup_content_bookshelf)).inRoot(isDialog()).perform(click())
+            checkLocalOption(enabled = true)
+            pressBack()
+            assertFalse(BackupConfig.contentIsEnabled(BackupConfig.localBookContentKey))
+            clickPreference(PreferKey.backupContent)
+            checkLocalOption(enabled = true)
+            checkBackup(includeFile = false)
+            onView(withText(R.string.backup_content_local_books)).inRoot(isDialog()).perform(click())
+            pressBack()
+            checkBackup(includeFile = true)
+        } finally {
+            local.removeLocalUriCache()
+            appDb.bookDao.delete(local)
+            file.delete()
+        }
+    }
+
     @Test fun backupContentRequiresSettingsAndOnlyKnownBooleanOptionsAreRestored() = runBlocking(Dispatchers.IO) {
         BackupConfig.ignoreConfig[BackupConfig.settingContentKey] = true
         Backup.backupLocked(context, directory.path, uploadWebDav = false)
