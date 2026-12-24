@@ -87,6 +87,13 @@ class AudioSubtitlePager(
         subtitleBinding.rvSubtitleList.apply {
             layoutManager = LinearLayoutManager(pager.context)
             adapter = subtitleAdapter
+            doOnLayout { rv ->
+                // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
+                val bottomSpace = (rv.height * .62f).roundToInt()
+                if (rv.paddingBottom != bottomSpace) {
+                    rv.setPadding(rv.paddingStart, rv.paddingTop, rv.paddingEnd, bottomSpace)
+                }
+            }
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -129,7 +136,7 @@ class AudioSubtitlePager(
     }
 
     fun setActiveIndex(index: Int, scrollToActive: Boolean = false) {
-        if (index == activeIndex && !scrollToActive) return
+        if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
         val previous = activeIndex
         activeIndex = index
         if (previous in lines.indices && previous != index) subtitleAdapter.notifyItemChanged(previous)
@@ -235,11 +242,19 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean) {
             binding.tvSubtitleItem.apply {
                 this.text = text.ifEmpty { " " }
-                textSize = if (active) 18f else 16f
+                // 选中与未选中保持同一字号，避免高亮切换改变行高导致列表抖动
                 setTextColor(if (active) accent else normalTextColor)
                 typeface = if (active) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
                 background = if (active) highlight else null
-                setOnClickListener { onSelectSubtitle(bindingAdapterPosition) }
+                setOnClickListener {
+                    val position = bindingAdapterPosition
+                    if (position == RecyclerView.NO_POSITION) return@setOnClickListener
+                    // 点击后立即固定高亮并在空闲期内保持用户选择，不被中间进度打断
+                    lastUserTouchAt = SystemClock.uptimeMillis()
+                    userInteracting = false
+                    setActiveIndex(position)
+                    onSelectSubtitle(position)
+                }
             }
         }
     }

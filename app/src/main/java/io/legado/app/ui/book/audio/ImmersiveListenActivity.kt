@@ -269,8 +269,11 @@ class ImmersiveListenActivity :
         }
         subtitlePager.onPageChanged = { showingList ->
             if (!showingList) {
-                // 切回封面页时清除拖拽横线与百分比，并强制对齐当前播放字幕
+                // 切回封面页时清除拖拽横线与百分比，并直接重置 LyricViewX 的时间线，
+                // 避免 ACTION_CANCEL 后其内置横线还要等 3 秒才消失
                 hideDragPercentImmediately()
+                val entries = lyricViewX.getLyricEntryList()
+                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
                 lyricViewX.post { forceLyricToCurrent() }
             }
         }
@@ -651,7 +654,13 @@ class ImmersiveListenActivity :
                 .takeIf { it >= 0 }
                 ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
         }
-        subtitlePager.setActiveIndex(currentSpeechParagraph)
+        // 跳转期间忽略中间朗读进度，避免高亮在列表中乱跳；到达目标段后再平滑定位
+        if (!lyricSnapPending || currentSpeechParagraph == pendingSeekParagraph) {
+            subtitlePager.setActiveIndex(
+                currentSpeechParagraph,
+                scrollToActive = lyricSnapPending,
+            )
+        }
         val percent = paragraphPercent(currentSpeechParagraph)
         if (!adjustProgress) binding.playerProgress.progress = percent
         binding.tvDurTime.text = "$percent%"

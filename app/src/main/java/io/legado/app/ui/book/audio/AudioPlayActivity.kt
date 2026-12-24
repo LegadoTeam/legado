@@ -155,8 +155,12 @@ class AudioPlayActivity :
         onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         subtitlePager.onPageChanged = { showingList ->
-            // 切回封面页时强制对齐当前播放字幕，避免因 LyricViewX 同位置跳过而停在拖动处
-            if (!showingList) lyricViewX.post { forceLyricToCurrent() }
+            if (!showingList) {
+                // 立即清掉 LyricViewX 残留时间线，再对齐当前播放字幕
+                val entries = lyricViewX.getLyricEntryList()
+                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
+                lyricViewX.post { forceLyricToCurrent() }
+            }
         }
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
