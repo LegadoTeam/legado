@@ -21,7 +21,6 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import android.transition.ChangeBounds
-import android.transition.Transition
 import android.transition.TransitionSet
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
@@ -203,22 +202,12 @@ class ImmersiveListenActivity :
                 duration = 320L
             }
         }
-        window.sharedElementEnterTransition = coverTransition().addListener(object : Transition.TransitionListener {
-            override fun onTransitionStart(transition: Transition) = Unit
-            override fun onTransitionEnd(transition: Transition) = resumeCoverRotationAfterTransition()
-            override fun onTransitionCancel(transition: Transition) = resumeCoverRotationAfterTransition()
-            override fun onTransitionPause(transition: Transition) = Unit
-            override fun onTransitionResume(transition: Transition) = Unit
-        })
+        window.sharedElementEnterTransition = coverTransition()
         window.sharedElementReturnTransition = coverTransition()
         super.onCreate(savedInstanceState)
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
             postponeEnterTransition()
         }
-    }
-
-    private fun resumeCoverRotationAfterTransition() {
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) coverRotationController?.setSuspended(false)
     }
 
     private var finishingWithTransition = false
@@ -244,8 +233,8 @@ class ImmersiveListenActivity :
             setResult(RESULT_OK, data)
             if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
         }
-        val controller = coverRotationController
-        if (controller == null) doFinish(0f) else controller.settleToUpright(::doFinish)
+        // 原角度回传，缩到小封面后由阅读页从该角度无缝续转
+        doFinish(coverRotationController?.currentAngle ?: 0f)
     }
 
     /**
@@ -370,7 +359,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
-        ).also { it.setSuspended(intent.hasExtra(EXTRA_COVER_ROTATION)) }
+        ).also { it.sync() }
     }
 
     private fun upSpeedDisplay() {

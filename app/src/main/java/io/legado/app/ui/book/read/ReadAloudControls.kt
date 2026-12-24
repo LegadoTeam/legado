@@ -550,10 +550,6 @@ class ReadAloudControls(
         wasFollowing = ReadAloud.followReadAloudPosition
     }
 
-    /** 共享元素转场前把封面角度平滑归正并冻结旋转，结束后通过 [resumeRotation] 恢复。 */
-    fun settleRotationForTransition(onSettled: (Float) -> Unit) =
-        capsuleRotation.settleToUpright(onSettled)
-
     /** 共享元素转场期间冻结封面旋转，转场结束后再恢复，避免与转场动画同时驱动角度。 */
     fun pauseRotationForTransition() = capsuleRotation.setSuspended(true)
 
@@ -607,6 +603,8 @@ class ReadAloudControls(
         parent.addView(ghost)
         cover.alpha = 0f
         bar.alpha = 0f
+        // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
+        pauseRotationForTransition()
         val endAngle = capsuleRotation.currentAngle
         returnCoverAnimator?.cancel()
         returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -630,7 +628,7 @@ class ReadAloudControls(
                     cover.alpha = 1f
                     bar.alpha = 1f
                     returnCoverAnimator = null
-                    capsuleRotation.sync()
+                    resumeRotation()
                 }
 
                 override fun onAnimationCancel(animation: Animator) {
@@ -638,6 +636,7 @@ class ReadAloudControls(
                     cover.alpha = 1f
                     bar.alpha = 1f
                     returnCoverAnimator = null
+                    resumeRotation()
                 }
             })
             start()

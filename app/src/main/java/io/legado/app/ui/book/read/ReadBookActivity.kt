@@ -347,9 +347,12 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ) == false
             ) {
                 aloudControls.onReturnFromImmersive()
-                aloudControls.resumeRotation()
-                data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)?.let { bounds ->
+                val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
+                if (bounds != null) {
+                    // 缩回动画结束后由 animateCoverReturn 从当前角度恢复旋转
                     aloudControls.animateCoverReturn(bounds, angle ?: 0f)
+                } else {
+                    aloudControls.resumeRotation()
                 }
             }
         }
@@ -2289,43 +2292,35 @@ class ReadBookActivity : BaseReadBookActivity(),
             aloudControls.resumeRotation()
             return
         }
-        // 先将小封面角度平滑归正到 360° 整数倍，使旋转中的封面外接框与 View bounds 重合，
-        // 否则 ChangeBounds 缩放时旋转外接框会越出控件并出现回弹乱跳。
-        aloudControls.settleRotationForTransition { settledAngle ->
-            if (isFinishing || isDestroyed) {
+        val transitionName = "immersive_cover"
+        ViewCompat.setTransitionName(cover, transitionName)
+        // 只过渡位置与尺寸：两端封面保持同一个当前角度，不做角度归正也不做旋转插值，
+        // 圆形封面缩放时旋转不改变圆形轮廓，避免出现甩动或回弹乱跳。
+        val transition = {
+            TransitionSet().apply {
+                addTransition(ChangeBounds())
+                duration = 320L
+            }
+        }
+        window.sharedElementExitTransition = transition()
+        window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
+            override fun onTransitionStart(transition: Transition) = Unit
+            override fun onTransitionEnd(transition: Transition) {
                 aloudControls.onReturnFromImmersive()
                 aloudControls.resumeRotation()
-                return@settleRotationForTransition
             }
-            val transitionName = "immersive_cover"
-            ViewCompat.setTransitionName(cover, transitionName)
-            // 只过渡封面位置与尺寸；两端封面角度一致且已归正，避免旋转开启时卡顿或乱跳
-            val transition = {
-                TransitionSet().apply {
-                    addTransition(ChangeBounds())
-                    duration = 320L
-                }
+            override fun onTransitionCancel(transition: Transition) {
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotation()
             }
-            window.sharedElementExitTransition = transition()
-            window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
-                override fun onTransitionStart(transition: Transition) = Unit
-                override fun onTransitionEnd(transition: Transition) {
-                    aloudControls.onReturnFromImmersive()
-                    aloudControls.resumeRotation()
-                }
-                override fun onTransitionCancel(transition: Transition) {
-                    aloudControls.onReturnFromImmersive()
-                    aloudControls.resumeRotation()
-                }
-                override fun onTransitionPause(transition: Transition) = Unit
-                override fun onTransitionResume(transition: Transition) = Unit
-            })
-            val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
-                putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, settledAngle)
-            }
-            val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
-            immersiveListenLauncher.launch(intent, options)
+            override fun onTransitionPause(transition: Transition) = Unit
+            override fun onTransitionResume(transition: Transition) = Unit
+        })
+        val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
+            putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
         }
+        val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
+        immersiveListenLauncher.launch(intent, options)
     }
 
     /**
