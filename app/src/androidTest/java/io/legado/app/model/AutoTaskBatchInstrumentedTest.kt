@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.SystemClock
@@ -38,6 +39,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Cookie
@@ -52,6 +55,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.logging.Formatter
@@ -497,13 +502,62 @@ class AutoTaskBatchInstrumentedTest {
         File(directory, "auto-task-log.txt").writeText(report)
     }
 
+    private class BatchContext(base: Context) : ContextWrapper(base) {
+        val prefs: SharedPreferences = base.getSharedPreferences("batch-test-${UUID.randomUUID()}", 0)
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+    }
+
+    @Test
+    fun stoppingAtFirstDatabaseReadKeepsDailyScriptsForTheNextJob() = runBlocking(Dispatchers.IO) {
+        val isolated = BatchContext(context)
+        val dao = appDb.autoTaskRuleDao
+        val rules = listOf("first", "second").map { AutoTaskRule(script = "'$it'", cron = "0 12 * * *") }
+        val results = mutableListOf<String?>()
+        var now = LocalDateTime.of(2026, 6, 1, 12, 1)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        suspend fun runBatch(afterRead: () -> Unit = {}): Boolean {
+            val checkpoint = AutoTaskCheckpoint(isolated)
+            return AutoTaskBatch(now = { now }).run(
+                rules = rules,
+                previous = checkpoint.load(),
+                save = checkpoint::save,
+                enabled = checkpoint::enabled,
+                read = { id ->
+                    // Only the isolated batch sees enabled rules. The system scheduler never does.
+                    val task = dao.getById(id)?.copy(enable = true)
+                    afterRead()
+                    task
+                },
+                execute = { AutoTaskRunner.runTask(context, it) },
+                record = { _, result -> results.add(result?.result) }
+            )
+        }
+        try {
+            dao.upsert(*rules.map { it.copy(enable = false) }.toTypedArray())
+            isolated.putPrefBoolean(PreferKey.autoTaskService, true)
+            val stopped = launch { runBatch { cancel() } }
+            stopped.join()
+            assertTrue(stopped.isCancelled)
+            assertTrue(results.isEmpty())
+            assertTrue(AutoTaskCheckpoint.hasUnstarted(isolated))
+            assertEquals(listOf(0L, 0L), AutoTaskCheckpoint(isolated).load().values.toList())
+
+            now += 10 * 60_000L
+            assertTrue(rules.none { AutoTaskSchedulePolicy.isDue(it, now) })
+            assertFalse(runBatch())
+            assertEquals(listOf("first", "second"), results)
+            assertFalse(AutoTaskCheckpoint.hasUnstarted(isolated))
+            assertTrue(AutoTaskCheckpoint(isolated).load().isEmpty())
+        } finally {
+            dao.deleteByIds(rules.map { it.id })
+            isolated.prefs.edit().clear().commit()
+        }
+    }
+
     @Test
     fun rhinoTimeoutLeavesOnlyUnstartedWorkForANewBatch() = runBlocking(Dispatchers.IO) {
-        val prefix = "batch-test-${UUID.randomUUID()}"
-        val prefs = context.getSharedPreferences(prefix, 0)
-        val isolated = object : ContextWrapper(context) {
-            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
-        }
+        val isolated = BatchContext(context)
+        val prefs = isolated.prefs
         val slow = AutoTaskRule(
             cron = "* * * * *",
             // Bound the loop independently in case the instruction observer regresses.
