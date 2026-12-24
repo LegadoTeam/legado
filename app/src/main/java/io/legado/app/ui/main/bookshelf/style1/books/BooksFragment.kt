@@ -28,6 +28,7 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.main.MainViewModel
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChangeFirst
 import io.legado.app.utils.observeEvent
@@ -111,7 +112,11 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
         binding.refreshLayout.setColorSchemeColors(accentColor)
         binding.refreshLayout.setOnRefreshListener {
             binding.refreshLayout.isRefreshing = false
-            activityViewModel.upToc(booksAdapter.getItems(), onlyUpdateRead)
+            when (groupId) {
+                BookGroup.IdImportFailed -> retryFailedImports()
+                BookGroup.IdImporting -> Unit
+                else -> activityViewModel.upToc(booksAdapter.getItems(), onlyUpdateRead)
+            }
         }
         if (bookshelfLayout >= 2) {
             binding.rvBookshelf.layoutManager = GridLayoutManager(context, bookshelfLayout)
@@ -209,6 +214,14 @@ class BooksFragment() : BaseFragment(R.layout.fragment_books),
     fun setEnableRefresh(enable: Boolean) {
         enableRefresh = enable
         binding.refreshLayout.isEnabled = enable
+    }
+
+    private fun retryFailedImports() {
+        groupId = BookGroup.IdImporting
+        enableRefresh = false
+        binding.refreshLayout.isEnabled = false
+        upRecyclerData()
+        BookListImportCoordinator.retryFailedBooks()
     }
 
     /**

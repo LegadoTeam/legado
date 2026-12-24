@@ -94,10 +94,30 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
                 }
             }
             when (rs.contentType()) {
-                "application/zip".toMediaType(),
-                "application/octet-stream".toMediaType() -> {
+                "application/zip".toMediaType() -> {
                     rs.bytes()
                 }
+
+                "application/octet-stream".toMediaType() -> {
+                    val bytes = rs.bytes()
+                    // 部分书源/书单服务器以 octet-stream 返回 JSON，按内容判断而非直接当作阅读配置
+                    if (bytes.size >= 4 && bytes[0] == 'P'.code.toByte() &&
+                        bytes[1] == 'K'.code.toByte() && bytes[2] == 3.toByte() &&
+                        bytes[3] == 4.toByte()
+                    ) {
+                        bytes
+                    } else {
+                        val file = FileUtils.createFileIfNotExist(
+                            appCtx.externalCache,
+                            "download",
+                            "scheme_import_cache.json"
+                        )
+                        file.writeBytes(bytes)
+                        importJson(file.toUri())
+                        null
+                    }
+                }
+
                 else -> {
                     val inputStream = rs.byteStream()
                     val file = FileUtils.createFileIfNotExist(

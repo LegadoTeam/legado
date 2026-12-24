@@ -124,6 +124,10 @@ class HighlightRuleActivity :
             }
             return true
         }
+        if (item.itemId == R.id.menu_import_network) {
+            showImportHighlightRuleUrlAlert()
+            return true
+        }
         if (item.itemId == R.id.menu_export_all) {
             exportRules(allRules)
             return true
@@ -169,6 +173,21 @@ class HighlightRuleActivity :
                 viewModel.delete(*adapter.selection.toTypedArray())
                     .onSuccess { ReadBook.upHighlightRules() }
             }
+        }
+    }
+
+    @android.annotation.SuppressLint("InflateParams")
+    private fun showImportHighlightRuleUrlAlert() {
+        alert(titleResource = R.string.import_network) {
+            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
+                editView.hint = "url/json"
+            }
+            customView { alertBinding.root }
+            okButton {
+                val source = alertBinding.editView.text?.toString()?.trim()
+                if (!source.isNullOrBlank()) showImportHighlightRuleDialog(source)
+            }
+            cancelButton()
         }
     }
 

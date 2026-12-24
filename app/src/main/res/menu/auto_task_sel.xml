@@ -22,4 +22,9 @@
         android:title="@string/export_selection"
         app:showAsAction="never" />
 
+    <item
+        android:id="@+id/menu_share_selection"
+        android:title="@string/share_selection"
+        app:showAsAction="never" />
+
 </menu>

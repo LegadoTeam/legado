@@ -60,6 +60,8 @@ private fun BookshelfBook.belongsToGroup(groupId: Long): Boolean {
         BookGroup.IdLocalNone -> isLocal && !hasUserGroup
         BookGroup.IdVideo -> isVideo
         BookGroup.IdError -> type and BookType.updateError > 0
+        BookGroup.IdImporting -> type and BookType.importing > 0
+        BookGroup.IdImportFailed -> type and BookType.importFailed > 0
         else -> groupId > 0 && (group and groupId) > 0
     }
 }

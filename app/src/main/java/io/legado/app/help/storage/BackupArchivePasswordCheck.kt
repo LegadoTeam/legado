@@ -1,0 +1,84 @@
+package io.legado.app.help.storage
+
+import android.content.Context
+import android.net.Uri
+import io.legado.app.utils.inputStream
+import io.legado.app.utils.isJsonArray
+import io.legado.app.utils.isJsonObject
+import java.util.zip.ZipInputStream
+
+/**
+ * 分享/长按打开的备份压缩包本地密码校验。
+ * 仅读取恢复时确实需要解密的 cookies.json 和 runtimeSourceCache.json，不解压整个备份。
+ */
+internal sealed class BackupPasswordState {
+    object NotRequired : BackupPasswordState()
+
+    class Required(private val encryptedEntries: Map<String, String>) : BackupPasswordState() {
+        fun verify(password: String): Boolean {
+            if (password.isBlank() || encryptedEntries.isEmpty()) return false
+            val aes = BackupAES(password)
+            return encryptedEntries.values.all { raw ->
+                runCatching {
+                    val plain = if (raw.isJsonArray()) {
+                        raw
+                    } else {
+                        aes.decryptStr(raw)
+                    }
+                    plain.isJsonArray() || plain.isJsonObject()
+                }.getOrDefault(false)
+            }
+        }
+    }
+}
+
+internal object BackupArchivePasswordCheck {
+
+    private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
+
+    fun inspect(context: Context, uri: Uri): BackupPasswordState {
+        val checkCookies = !BackupConfig.ignoreCookies
+        val checkRuntimeCaches = !BackupConfig.ignoreSourceVariables
+        if (!checkCookies && !checkRuntimeCaches) return BackupPasswordState.NotRequired
+        val entries = linkedMapOf<String, String>()
+        uri.inputStream(context).getOrThrow().use { input ->
+            ZipInputStream(input.buffered()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    val name = entry.name.substringAfterLast('/')
+                    val needCookies = name == BackupConfig.cookieFileName && checkCookies
+                    val needRuntimeCaches =
+                        name == BackupConfig.runtimeSourceCacheFileName && checkRuntimeCaches
+                    if (needCookies || needRuntimeCaches) {
+                        val bytes = zip.readBytes(MAX_ENTRY_BYTES)
+                        val raw = String(bytes, Charsets.UTF_8)
+                        // 旧版未加密的 JSON 数组无需密码
+                        if (raw.isNotBlank() && !raw.isJsonArray()) {
+                            entries[name] = raw
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+        }
+        return if (entries.isEmpty()) {
+            BackupPasswordState.NotRequired
+        } else {
+            BackupPasswordState.Required(entries)
+        }
+    }
+}
+
+private fun ZipInputStream.readBytes(limit: Int): ByteArray {
+    val buffer = ByteArray(8192)
+    val out = java.io.ByteArrayOutputStream()
+    var total = 0
+    while (total < limit) {
+        val read = read(buffer, 0, minOf(buffer.size, limit - total))
+        if (read < 0) break
+        out.write(buffer, 0, read)
+        total += read
+    }
+    return out.toByteArray()
+}

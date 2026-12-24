@@ -63,6 +63,8 @@ import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.DefaultData
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.main.bookshelf.BookListImportNames
 import org.intellij.lang.annotations.Language
 import splitties.init.appCtx
 import java.util.Locale
@@ -257,6 +259,7 @@ abstract class AppDatabase : RoomDatabase() {
                     where not exists (select * from book_groups where groupId = ${BookGroup.IdError})
                 """.trimIndent()
                 db.execSQL(insertBookGroupErrorSql)
+                insertDefaultImportGroups(db)
                 @Language("sql")
                 val upBookSourceLoginUiSql =
                     "update book_sources set loginUi = null where loginUi = 'null'"
@@ -288,6 +291,51 @@ abstract class AppDatabase : RoomDatabase() {
                                 contentValues
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        /**
+         * 创建「导入中」「导入失败」两个系统分组，与「全部」「更新失败」同级。
+         * 已存在同名自定义分组时为系统分组追加数字后缀，并记住最终名称。
+         */
+        private fun insertDefaultImportGroups(db: SupportSQLiteDatabase) {
+            db.query("SELECT groupName FROM book_groups").use { cursor ->
+                val existingNames = linkedSetOf<String>()
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let(existingNames::add)
+                }
+                val groups = listOf(
+                    Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, -3),
+                    Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, -2),
+                )
+                groups.forEach { (groupId, baseName, order) ->
+                    val existing = db.query(
+                        "SELECT groupName FROM book_groups WHERE groupId = ?",
+                        arrayOf(groupId.toString())
+                    ).use { cursor ->
+                        if (cursor.moveToNext()) cursor.getString(0) else null
+                    }
+                    val name = existing ?: BookListImportNames.resolve(existingNames, baseName)
+                    if (existing == null) {
+                        db.insert(
+                            "book_groups",
+                            SQLiteDatabase.CONFLICT_IGNORE,
+                            ContentValues().apply {
+                                put("groupId", groupId)
+                                put("groupName", name)
+                                put("order", order)
+                                put("enableRefresh", if (groupId == BookGroup.IdImportFailed) 1 else 0)
+                                put("show", 1)
+                            }
+                        )
+                    }
+                    existingNames.add(name)
+                    if (groupId == BookGroup.IdImporting) {
+                        AppConfig.importingGroupName = name
+                    } else {
+                        AppConfig.importFailedGroupName = name
                     }
                 }
             }

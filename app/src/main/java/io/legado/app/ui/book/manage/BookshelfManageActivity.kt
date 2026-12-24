@@ -24,6 +24,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.databinding.ActivityArrangeBookBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.help.book.contains
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
@@ -36,6 +37,8 @@ import io.legado.app.ui.book.group.GroupManageDialog
 import io.legado.app.ui.book.group.GroupSelectDialog
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.main.bookshelf.BookshelfViewModel
+import io.legado.app.ui.main.bookshelf.ImportBookListDialog
 import io.legado.app.ui.main.filterBooksForTocUpdate
 import io.legado.app.ui.widget.SelectActionBar
 import io.legado.app.ui.widget.dialog.WaitDialog
@@ -48,8 +51,10 @@ import io.legado.app.utils.CronSchedule
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.postEvent
+import io.legado.app.utils.readText
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setEdgeEffectColor
+import io.legado.app.utils.share
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
@@ -77,6 +82,7 @@ class BookshelfManageActivity :
 
     override val binding by viewBinding(ActivityArrangeBookBinding::inflate)
     override val viewModel by viewModels<BookshelfManageViewModel>()
+    private val importViewModel by viewModels<BookshelfViewModel>()
     override val groupList: ArrayList<BookGroup> = arrayListOf()
     private val groupRequestCode = 22
     private val addToGroupRequestCode = 34
@@ -90,6 +96,15 @@ class BookshelfManageActivity :
     }
     private var books: List<Book>? = null
     private val waitDialog by lazy { WaitDialog(this) }
+    private val importBookListFile = registerForActivityResult(HandleFileContract()) {
+        kotlin.runCatching {
+            it.uri?.readText(this)?.let { text ->
+                importViewModel.importBookshelf(text, if (viewModel.groupId > 0) viewModel.groupId else 0)
+            }
+        }.onFailure {
+            toastOnUi(it.localizedMessage ?: "ERROR")
+        }
+    }
     private val exportDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             alert(R.string.export_success) {
@@ -109,6 +124,12 @@ class BookshelfManageActivity :
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        importViewModel.bookListPreviewLive.observe(this) { items ->
+            importViewModel.bookListPreviewLive.value = null
+            if (items.isNotEmpty()) {
+                showDialogFragment(ImportBookListDialog(items, if (viewModel.groupId > 0) viewModel.groupId else 0))
+            }
+        }
         viewModel.groupId = intent.getLongExtra("groupId", -1)
         lifecycleScope.launch {
             viewModel.groupName = withContext(IO) {
@@ -305,6 +326,13 @@ class BookshelfManageActivity :
                 }
             }
 
+            R.id.menu_import_book_list_local -> importBookListFile.launch {
+                mode = HandleFileContract.FILE
+                allowExtensions = arrayOf("txt", "json")
+            }
+
+            R.id.menu_import_book_list_network -> showImportBookListUrlAlert()
+
             else -> if (item.groupId == R.id.menu_group) {
                 viewModel.groupName = item.title.toString()
                 upTitle()
@@ -335,8 +363,49 @@ class BookshelfManageActivity :
             R.id.menu_check_selected_interval -> adapter.checkSelectedInterval()
             R.id.menu_update_toc -> updateBooksToc()
             R.id.menu_create_book_update_tasks -> showCreateBookUpdateTasksDialog()
+            R.id.menu_export_selected_book_list -> viewModel.exportBookList(adapter.selection) { file ->
+                exportDir.launch {
+                    mode = HandleFileContract.EXPORT
+                    fileData = HandleFileContract.FileData("bookshelf.json", file, "application/json")
+                    otherActions = arrayListOf(
+                        SelectItem(getString(R.string.share_book_list), HandleFileContract.SHARE_ACTION)
+                    )
+                }
+            }
+            R.id.menu_share_book_list -> shareSelectedBookList()
         }
         return false
+    }
+
+    @SuppressLint("InflateParams")
+    private fun showImportBookListUrlAlert() {
+        alert(titleResource = R.string.import_book_list_network) {
+            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
+                editView.hint = "url/json"
+            }
+            customView { alertBinding.root }
+            okButton {
+                val input = alertBinding.editView.text?.toString()?.trim()
+                if (!input.isNullOrBlank()) {
+                    importViewModel.importBookshelf(
+                        input,
+                        if (viewModel.groupId > 0) viewModel.groupId else 0
+                    )
+                }
+            }
+            cancelButton()
+        }
+    }
+
+    private fun shareSelectedBookList() {
+        val selected = adapter.selection.toList()
+        if (selected.isEmpty()) {
+            toastOnUi(R.string.no_book_selected)
+            return
+        }
+        viewModel.exportBookList(selected) { file ->
+            share(file, "application/json")
+        }
     }
 
     private fun alertRestoreNetworkCovers() {

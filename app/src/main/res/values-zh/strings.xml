@@ -1787,4 +1787,22 @@
     <string name="content_search_scope_up">向上</string>
     <string name="content_search_anchor_unavailable">正文处理后无法可靠定位当前阅读位置。请返回阅读页重试，或切换为全局搜索。</string>
     <string name="content_search_result_unavailable">无法在阅读正文中可靠定位此结果。请检查替换净化和标题设置后重新搜索。</string>
+    <string name="import_failed">导入失败</string>
+    <string name="import_book_list_local">本地导入书单</string>
+    <string name="import_book_list_network">网络导入书单</string>
+    <string name="export_selected_book_list">导出所选书单</string>
+    <string name="share_book_list">分享书单</string>
+    <string name="share_selection">分享所选</string>
+    <string name="import_network">网络导入</string>
+    <string name="backup_file_restore_message">这是一个完整的备份文件，将统一恢复其中的书架、书源、规则和设置等全部内容，并覆盖当前数据，请确认后再恢复。</string>
+    <string name="local_password_required">恢复此备份需要本地密码，请输入一次以校验并同步保存到本地设置。</string>
+    <string name="local_password_wrong">本地密码错误，请重新输入或取消。</string>
+    <string name="restore_backup_confirm">本地密码正确，是否恢复此备份文件？</string>
+    <string name="book_list_import_preview">选择要导入书架的书籍</string>
+    <string name="book_list_import_select_all">全选</string>
+    <string name="book_list_import_deselect_all">取消全选</string>
+    <string name="book_list_import_selected_count">已选 %1$d / %2$d 本</string>
+    <string name="book_list_import_summary">书籍导入成功%1$d本，已加入书架\n书籍导入失败%2$d本，请手动处理</string>
+    <string name="no_book_selected">未选择书籍</string>
+    <string name="import_book_list_empty">书单中没有可导入的书籍</string>
 </resources>

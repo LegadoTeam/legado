@@ -1370,6 +1370,18 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     val autoUpdateVariant get() = appCtx.getPrefBoolean("autoUpdateVariant", true)
+
+    var importingGroupName
+        get() = appCtx.getPrefString(PreferKey.importingGroupName) ?: "导入中"
+        set(value) {
+            appCtx.putPrefString(PreferKey.importingGroupName, value)
+        }
+
+    var importFailedGroupName
+        get() = appCtx.getPrefString(PreferKey.importFailedGroupName) ?: "导入失败"
+        set(value) {
+            appCtx.putPrefString(PreferKey.importFailedGroupName, value)
+        }
 }
 
 internal fun normalizeJsSourceApiToken(value: String?): String? {

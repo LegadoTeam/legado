@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.data.entities.Book
 import io.legado.app.databinding.ItemBookshelfListBinding
+import io.legado.app.help.book.isImporting
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
@@ -67,7 +68,7 @@ class BooksAdapterList(
 
     private fun upRefresh(binding: ItemBookshelfListBinding, item: Book) {
         binding.pbReadProgress.updateBookshelfReadProgress(item, binding.tvReadPercent)
-        if (!item.isLocal && callBack.isUpdate(item.bookUrl)) {
+        if (item.isImporting || (!item.isLocal && callBack.isUpdate(item.bookUrl))) {
             binding.bvUnread.invisible()
             binding.rlLoading.visible()
         } else {

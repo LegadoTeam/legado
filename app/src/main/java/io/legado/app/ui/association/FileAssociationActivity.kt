@@ -16,6 +16,7 @@ import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.ui.autoTask.ImportAutoTaskDialog
 import io.legado.app.ui.book.import.showBookSaveFolderDialog
+import io.legado.app.ui.main.bookshelf.ImportBookListDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.buildMainHandler
 import io.legado.app.utils.isContentScheme
@@ -90,8 +91,22 @@ class FileAssociationActivity :
                 "txtRule" -> showDialogFragment(ImportTxtTocRuleDialog(it.second, true))
                 "dictRule" -> showDialogFragment(ImportDictRuleDialog(it.second, true))
                 "autoTask" -> showDialogFragment(ImportAutoTaskDialog(it.second, true))
-                "bookshelf", "backup" -> showDialogFragment(ImportDataDialog(it.first, it.second))
+                "bookshelf" -> viewModel.importData("bookshelf", it.second)
+                "backup" -> showDialogFragment(ImportDataDialog("backup", it.second))
             }
+        }
+        viewModel.bookListPreviewLive.observe(this) { items ->
+            viewModel.bookListPreviewLive.value = null
+            binding.rotateLoading.gone()
+            if (items.isEmpty()) {
+                toastOnUi(R.string.import_book_list_empty)
+                handler.postDelayed(2000) { finish() }
+                return@observe
+            }
+            if (supportFragmentManager.findFragmentByTag("importBookList") != null) return@observe
+            ImportBookListDialog(items, 0).apply {
+                onDismissAction = { finish() }
+            }.show(supportFragmentManager, "importBookList")
         }
         viewModel.errorLive.observe(this) {
             binding.rotateLoading.gone()

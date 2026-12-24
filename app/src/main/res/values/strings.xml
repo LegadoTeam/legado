@@ -1899,4 +1899,22 @@
     <string name="content_search_scope_up">From here up</string>
     <string name="content_search_anchor_unavailable">The reading position could not be located after text processing. Return to the reader and try again, or choose Whole book.</string>
     <string name="content_search_result_unavailable">This result could not be located reliably in the displayed text. Check text replacement and title settings, then search again.</string>
+    <string name="import_failed">Import failed</string>
+    <string name="import_book_list_local">Import book list from local</string>
+    <string name="import_book_list_network">Import book list from network</string>
+    <string name="export_selected_book_list">Export selected book list</string>
+    <string name="share_book_list">Share book list</string>
+    <string name="share_selection">Share selected</string>
+    <string name="import_network">Import from network</string>
+    <string name="backup_file_restore_message">This is a complete backup archive. All of its books, sources, rules and settings will be restored together, overwriting current data.</string>
+    <string name="local_password_required">Restoring this backup requires your local password. Enter it once to verify and save it in local settings.</string>
+    <string name="local_password_wrong">Incorrect local password. Try again or cancel.</string>
+    <string name="restore_backup_confirm">Local password verified. Restore this backup?</string>
+    <string name="book_list_import_preview">Select books to import</string>
+    <string name="book_list_import_select_all">Select all</string>
+    <string name="book_list_import_deselect_all">Deselect all</string>
+    <string name="book_list_import_selected_count">%1$d / %2$d selected</string>
+    <string name="book_list_import_summary">%1$d books imported and added to the bookshelf\n%2$d books failed, please handle manually</string>
+    <string name="no_book_selected">No books selected</string>
+    <string name="import_book_list_empty">No books in the list</string>
 </resources>

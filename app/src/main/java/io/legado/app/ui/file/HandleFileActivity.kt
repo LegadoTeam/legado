@@ -26,6 +26,7 @@ import io.legado.app.utils.getJsonArray
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.isSameOrDescendantOf
 import io.legado.app.utils.launch
+import io.legado.app.utils.share
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import splitties.init.appCtx
@@ -182,6 +183,15 @@ class HandleFileActivity :
 
                     113 -> checkPermissions { // 手动输入图片链接
                         showInputImgSrcDialog()
+                    }
+
+                    HandleFileContract.SHARE_ACTION -> {
+                        val data = getFileData()
+                        val file = data?.second as? File
+                        if (file != null) {
+                            share(file, data.third)
+                        }
+                        finish()
                     }
 
                     else -> {

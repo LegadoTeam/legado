@@ -33,6 +33,8 @@ import io.legado.app.utils.mergeFilteredOrder
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.writeToOutputStream
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
+import io.legado.app.ui.main.bookshelf.writeBookListJson
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -95,6 +97,7 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
     }
 
     fun deleteBook(books: List<Book>, deleteOriginal: Boolean = false) {
+        BookListImportCoordinator.cancelImport(books.map { it.bookUrl })
         execute {
             books.forEach { it.saveReadRecordSnapshot() }
             appDb.bookDao.delete(*books.toTypedArray())
@@ -106,6 +109,16 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                     SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, source, it)
                 }
             }
+        }
+    }
+
+    fun exportBookList(books: List<Book>, success: (file: File) -> Unit) {
+        execute {
+            writeBookListJson(context, books)
+        }.onSuccess {
+            success(it)
+        }.onError {
+            context.toastOnUi("导出书单出错\n${it.localizedMessage}")
         }
     }
 
