@@ -5,6 +5,7 @@ import android.os.Parcelable
 import com.google.gson.JsonObject
 import com.google.gson.stream.JsonWriter
 import io.legado.app.data.entities.Book
+import io.legado.app.help.book.isImportPending
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -54,7 +55,9 @@ internal fun parseBookList(json: String): List<BookListItem> {
 
 /** 书单导出 JSON，首页导出全部与书架管理导出所选共用。 */
 internal fun writeBookListJson(context: Context, books: List<Book>): File {
-    require(books.isNotEmpty()) { "书籍不能为空" }
+    // 书单导入产生的占位书（导入中/导入失败）不算真实书籍，导出时跳过
+    val exportBooks = books.filterNot { it.isImportPending }
+    require(exportBooks.isNotEmpty()) { "书籍不能为空" }
     val path = "${context.filesDir}/books.json"
     FileUtils.delete(path)
     val file = FileUtils.createFileWithReplace(path)
@@ -62,7 +65,7 @@ internal fun writeBookListJson(context: Context, books: List<Book>): File {
         val writer = JsonWriter(OutputStreamWriter(out, "UTF-8"))
         writer.setIndent("  ")
         writer.beginArray()
-        books.forEach { book ->
+        exportBooks.forEach { book ->
             val bookMap = hashMapOf<String, String?>()
             bookMap["name"] = book.name
             bookMap["author"] = book.author

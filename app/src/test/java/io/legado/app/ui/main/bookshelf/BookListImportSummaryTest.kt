@@ -58,6 +58,22 @@ class BookListImportSummaryTest {
         assertTrue(input.contains("dialog.getButton(AlertDialog.BUTTON_POSITIVE)"))
     }
 
+    @Test
+    fun `backup and book list export skip placeholder books`() {
+        val backup = projectFile("src/main/java/io/legado/app/help/storage/Backup.kt").readText()
+        assertTrue(backup.contains("appDb.bookDao.all.filterNot { it.isImportPending }"))
+        val item = projectFile("src/main/java/io/legado/app/ui/main/bookshelf/BookListItem.kt").readText()
+        assertTrue(item.contains("books.filterNot { it.isImportPending }"))
+    }
+
+    @Test
+    fun `import skips books already on shelf instead of replacing them`() {
+        val coordinator = projectFile(
+            "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"
+        ).readText()
+        assertTrue(coordinator.contains("appDb.bookDao.getBook(item.name, item.author) != null"))
+    }
+
     private fun projectFile(pathInApp: String): File =
         sequenceOf(File(pathInApp), File("app/$pathInApp")).first(File::exists)
 }
