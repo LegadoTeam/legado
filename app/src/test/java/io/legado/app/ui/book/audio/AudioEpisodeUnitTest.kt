@@ -110,7 +110,7 @@ class AudioEpisodeUnitTest {
         ).readText()
         val upLyric = source.substringAfter("override fun upLyric(lyric: String?)")
             .substringBefore("override fun upLyricP(position: Int)")
-        val hide = upLyric.indexOf("binding.lyricViewX.gone()")
+        val hide = upLyric.indexOf("lyricViewX.gone()")
         val background = upLyric.indexOf("withContext(Default)")
         val parse = upLyric.indexOf("LyricUtil.parseLrc(arrayOf(lyric, null))")
         val emptyOrStale = upLyric.indexOf(

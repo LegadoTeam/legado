@@ -48,34 +48,12 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/title_bar" />
 
-    <io.legado.app.ui.widget.image.CircleImageView
-        android:id="@+id/iv_cover"
-        android:layout_width="260dp"
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/player_pager"
+        android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:contentDescription="@string/img_cover"
-        android:scaleType="centerCrop"
-        app:civ_border_color="@color/accent"
-        app:civ_border_width="2dp"
         app:layout_constraintBottom_toTopOf="@+id/tv_sub_title"
-        app:layout_constraintEnd_toStartOf="@+id/lyricViewX"
-        app:layout_constraintHeight_max="260dp"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/tv_timer"
-        tools:src="@drawable/image_rss_article" />
-
-    <com.dirror.lyricviewx.LyricViewX
-        android:id="@+id/lyricViewX"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@+id/tv_sub_title"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toEndOf="@+id/iv_cover"
-        app:layout_constraintTop_toBottomOf="@id/tv_timer"
-        app:lrcCurrentTextColor="@color/md_white_1000"
-        app:lrcPadding="16dp"
-        tools:visibility="visible"
-        tools:lrcLabel="歌词文本区" />
+        app:layout_constraintTop_toBottomOf="@id/tv_timer" />
 
     <TextView
         android:id="@+id/tv_sub_title"
