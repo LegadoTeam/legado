@@ -41,7 +41,7 @@
         app:iconSpaceReserved="false" />
     <androidx.preference.SeekBarPreference
         android:key="readAloudControlsWidth"
-        android:defaultValue="288"
+        android:defaultValue="213"
         android:title="@string/read_aloud_controls_size"
         android:summary="@string/read_aloud_controls_size_summary"
         android:max="432"

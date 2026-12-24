@@ -731,9 +731,15 @@ private const val BAR_LEGACY_SHRINK = .74f
 private const val BAR_LEGACY_DIVISOR = 6f
 /** 最小宽度：再窄的话按比例算出的高度放不下胶囊里 20dp 的封面与按钮。 */
 private const val MIN_BAR_WIDTH = 120
+/** 默认宽度取首版的实际控件宽度（288 × 0.74 ≈ 213dp），不把长条一路撑到 288dp。 */
+private const val DEFAULT_BAR_WIDTH = 213
 
-internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
-    prefs.getInt(
-        PreferKey.readAloudControlsWidth,
-        prefs.getInt(PreferKey.readAloudControlsSize, 48).coerceIn(48, 72) * 6,
-    ).coerceIn(MIN_BAR_WIDTH, 432)
+internal fun readAloudControlWidth(prefs: SharedPreferences): Int = prefs.getInt(
+    PreferKey.readAloudControlsWidth,
+    if (prefs.contains(PreferKey.readAloudControlsSize)) {
+        // 老版本只调过尺寸档位：沿用「档位 × 6」换算，保持原有观感
+        prefs.getInt(PreferKey.readAloudControlsSize, 48).coerceIn(48, 72) * 6
+    } else {
+        DEFAULT_BAR_WIDTH
+    },
+).coerceIn(MIN_BAR_WIDTH, 432)
