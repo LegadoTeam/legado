@@ -35,25 +35,34 @@ internal class TaskCookieStore private constructor(
 ) : CookieManagerInterface {
 
     private fun key(url: String) = "$scope:cookie:" + NetworkUtils.getSubDomain(url)
-    private fun active() = prefs.getString("task:$taskId", null) == scope
 
-    // SharedJsScope serializes creation by library. Clearing the login detaches the
-    // slot even when a library is still loading. Never run scripts under this lock.
+    // A source binds its library generation before any script is evaluated.
+    // An edit can retire this generation without changing the local login.
+    private class LibraryState {
+        var slot: LibrarySlot? = null
+    }
+
+    private val libraryState = libraries.getOrPut(scope) { LibraryState() }
+    private fun active() = synchronized(lock) {
+        libraries[scope] === libraryState && prefs.getString("task:$taskId", null) == scope
+    }
+
     internal class LibrarySlot(val key: String) {
+        @Volatile
         var bindings: ScriptBindings? = null
     }
 
     @JvmSynthetic
     internal fun librarySlot(library: String): LibrarySlot = synchronized(lock) {
-        check(active()) { "任务的隔离状态已变更" }
-        libraries[scope]?.takeIf { it.key == library }
-            ?: LibrarySlot(library).also { libraries[scope] = it }
+        check(active()) { "任务的隔离状态或脚本库已变更" }
+        libraryState.slot?.takeIf { it.key == library }
+            ?: LibrarySlot(library).also { libraryState.slot = it }
     }
 
     @JvmSynthetic
     internal fun clearLibrary(library: String): Boolean = synchronized(lock) {
         if (!active()) return@synchronized false
-        if (libraries[scope]?.key == library) libraries.remove(scope)
+        if (libraryState.slot?.key == library) libraryState.slot = null
         true
     }
 
@@ -99,7 +108,7 @@ internal class TaskCookieStore private constructor(
     fun clear() = synchronized(lock) {
         if (!active()) return@synchronized
         val edit = prefs.edit()
-        removeScope(scope, edit)
+        clearContents(scope, edit)
         edit.apply()
     }
 
@@ -215,15 +224,27 @@ internal class TaskCookieStore private constructor(
         private val sessions = mutableMapOf<String, List<Cookie>>()
         // One current library per opted-in task. A global LRU could evict another
         // active task's explicit globals just because more tasks ran.
-        private val libraries = mutableMapOf<String, LibrarySlot>()
+        private val libraries = mutableMapOf<String, LibraryState>()
 
         @JvmSynthetic
-        fun forTask(id: String, automatic: Boolean): TaskCookieStore? =
+        fun forTask(id: String, automatic: Boolean): TaskCookieStore? = synchronized(lock) {
             prefs.getString("task:$id", null)?.let { TaskCookieStore(id, it, automatic) }
+        }
 
-        private fun removeScope(scope: String, edit: SharedPreferences.Editor) {
+        @JvmSynthetic
+        fun retireLibrary(id: String) = synchronized(lock) {
+            val scope = prefs.getString("task:$id", null) ?: return@synchronized
+            libraries.remove(scope)?.slot = null
+        }
+
+        private fun clearContents(scope: String, edit: SharedPreferences.Editor) {
             prefs.all.keys.filter { it.startsWith("$scope:") }.forEach { edit.remove(it) }
             sessions.keys.removeAll { it.startsWith("$scope:") }
+            libraries[scope]?.slot = null
+        }
+
+        private fun removeScope(scope: String, edit: SharedPreferences.Editor) {
+            clearContents(scope, edit)
             libraries.remove(scope)
         }
 

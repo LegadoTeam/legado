@@ -111,7 +111,12 @@ object SharedJsScope {
             return null
         }
         val key = MD5Utils.md5Encode(jsLib)
-        if (task == null) getCachedScope(key)?.let { return it }
+        // A warm task need not wait for another task downloading the same library.
+        if (task == null) {
+            getCachedScope(key)?.let { return it }
+        } else {
+            task.librarySlot(key).bindings?.let { return it }
+        }
         val creationLock = acquireScopeCreationLock(scopeCreationLocks, key)
         try {
             return synchronized(creationLock.monitor) {
