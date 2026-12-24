@@ -5,8 +5,12 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -160,6 +164,8 @@ class ReadAloudControls(
         ) && !hidden
         val wasVisible = bar.isVisible
         bar.isVisible = shouldShow
+        // 浮窗不可见时停掉封面旋转，重新显示后从当前角度续转
+        capsuleRotation.setObscured(!shouldShow)
         if (!shouldShow) {
             bar.removeCallbacks(autoCollapse)
             collapseAnimator?.cancel()
@@ -190,9 +196,28 @@ class ReadAloudControls(
         binding.ivCapsuleStop.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        // 不额外给文字或图标加独立底色：低透明度时统一由浮窗背景透明度控制，避免突兀色块
+        // 默认不给文字加独立底色：低透明度时统一由浮窗背景透明度控制，避免突兀色块；
+        // 需要对比度时打开「显示控件文字底色」，底色跟随主题并随不透明度自动加深
+        val labelBacking = prefs.getBoolean(PreferKey.readAloudControlsLabelBg, false)
+        val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
+        val labelTint = if (labelBacking) {
+            ColorUtils.withAlpha(contrast, (.55f * (1f - opacity)).coerceIn(.22f, .55f))
+        } else {
+            null
+        }
         for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
             label.setTextColor(foreground)
+            if (labelTint != null) {
+                label.text = SpannableString(label.text.toString()).apply {
+                    setSpan(
+                        BackgroundColorSpan(labelTint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+                label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
+            } else {
+                label.text = label.text.toString()
+                label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
         }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         if (immersive != immersiveMode) {
@@ -335,8 +360,10 @@ class ReadAloudControls(
             }
             val showPause = binding.ivPauseAloud.isVisible
             // 收紧凑型胶囊宽度，仍按用户设置的控件宽度等比缩放，大小调节逻辑保持不变。
-            barWidth = if (showPause) height else
-                (width * .74f).roundToInt().coerceAtLeast(height * 2)
+            barWidth = if (showPause) height else {
+                val ratio = readAloudWidthPercent(prefs) / 100f
+                (width * ratio).roundToInt().coerceAtLeast(height * 2)
+            }
             barHeight = height
             applyBarSize(barWidth, height)
             binding.ivPauseAloud.apply {
@@ -448,7 +475,10 @@ class ReadAloudControls(
                 position()
             }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = resetAutoCollapse()
+                override fun onAnimationEnd(animation: Animator) {
+                    // 已经收起成圆就停表，避免每几秒空跑一次从圆到圆的收起动画
+                    if (targetCollapsed) bar.removeCallbacks(autoCollapse) else resetAutoCollapse()
+                }
             })
             start()
         }
@@ -712,6 +742,22 @@ class ReadAloudControls(
         returnCoverAnimator?.cancel()
         capsuleRotation.dispose()
     }
+}
+
+/**
+ * 控件实际宽度占比。
+ * 旧版本与旧备份只有宽度、没有问题占比：迁移为 100%，保持还原后的观感不变；
+ * 新装用户按 74% 的紧凑样式起步，可在设置里调到 100% 使用完整宽度。
+ */
+internal fun readAloudWidthPercent(prefs: SharedPreferences): Int {
+    if (prefs.contains(PreferKey.readAloudControlsWidthPercent)) {
+        return prefs.getInt(PreferKey.readAloudControlsWidthPercent, 74).coerceIn(50, 100)
+    }
+    val legacyWidth = prefs.contains(PreferKey.readAloudControlsWidth) ||
+        prefs.contains(PreferKey.readAloudControlsSize)
+    val percent = if (legacyWidth) 100 else 74
+    prefs.edit().putInt(PreferKey.readAloudControlsWidthPercent, percent).apply()
+    return percent
 }
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =

@@ -59,7 +59,8 @@ class ReadAloudScaleUiTest {
         PreferKey.readAloudControlsRealtime, PreferKey.readAloudControlsPosition,
         PreferKey.readAloudControlsAutoHide,
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsOpacity,
-        PreferKey.readAloudControlsX, PreferKey.readAloudControlsY, "readAloudControlsWidth")
+        PreferKey.readAloudControlsX, PreferKey.readAloudControlsY, "readAloudControlsWidth",
+        PreferKey.readAloudControlsWidthPercent, PreferKey.readAloudControlsLabelBg)
         .associateWith { prefs.all[it] }
     private val savedRunning = BaseReadAloudService.isRun
     private val savedPaused = BaseReadAloudService.pause
@@ -76,7 +77,9 @@ class ReadAloudScaleUiTest {
             .putBoolean(PreferKey.readAloudControlsAutoHide, false)
             .putBoolean(PreferKey.readAloudControlsDrag, false)
             .putBoolean(PreferKey.readAloudControlsDock, false)
-            .remove("readAloudControlsWidth").remove(PreferKey.readAloudControlsOpacity).commit()
+            .remove("readAloudControlsWidth").remove(PreferKey.readAloudControlsOpacity)
+            .remove(PreferKey.readAloudControlsWidthPercent)
+            .remove(PreferKey.readAloudControlsLabelBg).commit()
         LocalConfig.edit().putInt("readMenuHelpVersion", 1).commit()
         val file = File.createTempFile("aloud-menu-", ".txt", context.cacheDir).also { textFile = it }
         file.writeText((0..60).joinToString("\n") { "Reader content line $it for the playback menu regression." })
@@ -129,10 +132,38 @@ class ReadAloudScaleUiTest {
         }.commit()
     }
 
+    @Test fun compactWidthPercentAppliesToTheSelectedWidth() {
+        prefs.edit().putInt("readAloudControlsWidth", 288)
+            .putInt(PreferKey.readAloudControlsWidthPercent, 74).commit()
+        scenario!!.onActivity {
+            playbackFlag("isRun", true)
+            BaseReadAloudService.detachReadAloudFollow()
+            it.showReadAloudControls()
+        }
+        await("position bar visible") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
+        screenshot("aloud-scale-percent-74")
+        scenario!!.onActivity { activity ->
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            val density = activity.resources.displayMetrics.density
+            val parent = bar.parent as View
+            val fullWidth = minOf(
+                (288 * density).roundToInt(), parent.width - (32 * density).roundToInt()
+            )
+            assertEquals(
+                "The compact style uses the configured share of the selected width",
+                (fullWidth * .74f).roundToInt(), bar.width,
+            )
+            assertEquals("Height still scales with the actual width",
+                (bar.width / 6f).roundToInt(), bar.height)
+        }
+    }
+
     @Test fun widthControlsWholeBarAndCircleWithMatchingTouchBounds() {
         val evidence = StringBuilder()
         for (widthDp in listOf(288, 144, 85, 432)) {
-            prefs.edit().putInt("readAloudControlsWidth", widthDp).commit()
+            // 宽度断言按用户选的完整宽度核对，占比显式设为 100%
+            prefs.edit().putInt("readAloudControlsWidth", widthDp)
+                .putInt(PreferKey.readAloudControlsWidthPercent, 100).commit()
             scenario!!.onActivity {
                 playbackFlag("isRun", true)
                 BaseReadAloudService.detachReadAloudFollow()

@@ -479,16 +479,17 @@ class AudioPlayActivity :
         if (oldLyric == lyric) return
         oldLyric = lyric
         lyricViewX.gone()
-        if (lyric.isNullOrBlank()) {
-            lyricTimes = emptyList()
-            subtitlePager.setSubtitles(emptyList())
-            return
-        }
+        // 换歌词就先清掉上一章的时间轴、列表和选中项：新歌词只有元信息时解析结果为空，
+        // 不能把上一章的字幕留在列表里，否则点击会用旧时间跳转
+        lyricTimes = emptyList()
+        subtitlePager.setSubtitles(emptyList())
+        if (lyric.isNullOrBlank()) return
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
             val lyricEntries = withContext(Default) {
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
+            // 结果已过期或本章没有时间轴：前面已清空，直接返回
             if (oldLyric != lyric || lyricEntries.isNullOrEmpty()) return@launch
             lyricTimes = lyricEntries.map(LyricEntry::time)
             subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))

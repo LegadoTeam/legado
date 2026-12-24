@@ -3,6 +3,10 @@
     <string formatted="false" name="read_aloud_controls_realtime">顯示朗讀即時狀態</string>
     <string formatted="false" name="read_aloud_controls_position">顯示原進度/從本頁聽控制項</string>
     <string formatted="false" name="read_aloud_controls">朗讀播放控制項設定</string>
+<string formatted="false" name="read_aloud_controls_label_bg">顯示控制項文字底色</string>
+    <string formatted="false" name="read_aloud_controls_label_bg_summary">背景不透明度較低時為文字加一層跟隨主題的底色，預設關閉</string>
+    <string formatted="false" name="read_aloud_controls_width_percent">控制項實際寬度佔比（%）</string>
+    <string formatted="false" name="read_aloud_controls_width_percent_summary">按上方寬度折算，50–100%，100 即完整寬度；由舊備份還原時保持原寬度</string>
     <string formatted="false" name="read_aloud_controls_pause">顯示暫停/繼續控制項</string>
     <string formatted="false" name="read_aloud_controls_immersive">顯示沉浸聽書控制項</string>
     <string formatted="false" name="read_aloud_controls_auto_hide">自動隱藏</string>

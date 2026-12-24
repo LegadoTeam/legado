@@ -9,6 +9,7 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.MeasureSpec
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -28,6 +29,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.databinding.ActivityAudioPlayBinding
+import io.legado.app.databinding.ViewAudioCoverPageBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.BookCover
@@ -185,9 +187,21 @@ class AudioPlayUiTest {
                     }
                     assertEquals((48 * density).roundToInt(), tvSpeed.width)
                     assertFits(tvSpeed)
-                    assertTrue(ivCover.height > 0)
-                    assertTrue(ivCover.top >= tvTimer.bottom)
-                    assertTrue(ivCover.bottom <= tvSubTitle.top + 1)
+                    // 封面随封面页移入了分页：分页夹在定时器与副标题之间，
+                    // 封面在封面页顶端、位于歌词之上，按实际容器尺寸测量后再核对边界
+                    assertTrue(playerPager.height > 0)
+                    assertTrue(playerPager.top >= tvTimer.bottom)
+                    assertTrue(playerPager.bottom <= tvSubTitle.top + 1)
+                    val coverPage = ViewAudioCoverPageBinding.inflate(
+                        LayoutInflater.from(themed), root as ViewGroup, false
+                    )
+                    coverPage.root.measure(
+                        MeasureSpec.makeMeasureSpec(playerPager.width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(playerPager.height, MeasureSpec.EXACTLY)
+                    )
+                    coverPage.root.layout(0, 0, playerPager.width, playerPager.height)
+                    assertTrue(coverPage.ivCover.height > 0)
+                    assertTrue(coverPage.ivCover.bottom <= coverPage.lyricViewX.top + 1)
                     assertTrue(tvSubTitle.bottom <= llPlayerProgress.top + 1)
                     val controls = listOf(ivTimer, tvSpeed, ivSkipPrevious, fabPlayStop.parent as View,
                         ivSkipNext, ivPlayMode, ivChapter).sortedBy { it.left }

@@ -60,6 +60,20 @@ class CoverRotationController(
         }
     }
 
+    /**
+     * 控件不可见（浮窗隐藏、被沉浸听书页遮挡）时停掉旋转，重新可见后再从当前角度续转。
+     * 与 [setSuspended] 分开：转场期间的冻结优先，这里只处理可见性。
+     */
+    fun setObscured(value: Boolean) {
+        if (value) {
+            rotationAnimator?.cancel()
+            rotationAnimator = null
+            rotating = false
+        } else if (!suspended) {
+            sync()
+        }
+    }
+
     /** 播放状态或偏好发生变化时调用，保持动画状态与设置一致。 */
     fun sync() {
         rotationEnabled = AppConfig.coverRotation

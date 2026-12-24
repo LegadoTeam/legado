@@ -115,6 +115,7 @@ class ReadAloudMenuUiTest {
         PreferKey.readAloudControlsRealtime, PreferKey.readAloudControlsPosition,
         PreferKey.readAloudControlsAutoHide, PreferKey.readAloudFollowManualPage,
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsWidth,
+        PreferKey.readAloudControlsWidthPercent,
         PreferKey.readAloudControlsX, PreferKey.readAloudControlsY,
         PreferKey.readAloudWakeLock, PreferKey.ttsTimer, PreferKey.readAloudStart,
         PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.recordLog,
@@ -223,6 +224,8 @@ class ReadAloudMenuUiTest {
             prefs.edit().putBoolean(PreferKey.readAloudControlsDrag, movable)
                 .putBoolean(PreferKey.readAloudControlsDock, false)
                 .putInt(PreferKey.readAloudControlsWidth, width)
+                // 这些用例核对完整宽度下的触摸区，占比固定为 100%
+                .putInt(PreferKey.readAloudControlsWidthPercent, 100)
                 .putFloat(PreferKey.readAloudControlsX, .5f)
                 .putFloat(PreferKey.readAloudControlsY, .7f)
                 .putBoolean(PreferKey.readAloudWakeLock, false)
