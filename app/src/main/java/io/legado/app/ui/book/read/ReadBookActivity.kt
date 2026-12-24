@@ -13,10 +13,15 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.transition.ChangeBounds
+import android.transition.ChangeTransform
+import android.transition.TransitionSet
 import androidx.activity.addCallback
+import androidx.core.app.ActivityOptionsCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.get
 import androidx.core.view.isGone
@@ -321,7 +326,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var readerLaidOut = false
     private var pageChanged = false
     private val aloudControls by lazy {
-        ReadAloudControls(binding.readAloudFloatBarContainer) { updateReadAloudFloatBar() }
+        ReadAloudControls(
+            binding.readAloudFloatBarContainer,
+            refresh = { updateReadAloudFloatBar() },
+            openImmersive = { cover, angle -> openImmersiveListenFromCover(cover, angle) },
+        )
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
     /** 仅在服务尚无有效位置时，回退到同一朗读章节的进度。 */
@@ -2245,6 +2254,26 @@ class ReadBookActivity : BaseReadBookActivity(),
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
         startActivity<ImmersiveListenActivity>()
+    }
+
+    /**
+     * 从朗读控制条的圆形封面进入沉浸听书：共享封面元素并延续当前旋转角度，
+     * 无论封面旋转开关是否开启，两个封面的位置与角度过渡都保持连贯。
+     */
+    private fun openImmersiveListenFromCover(cover: View, angle: Float) {
+        if (ReadBook.book == null) return
+        val transitionName = "immersive_cover"
+        ViewCompat.setTransitionName(cover, transitionName)
+        window.sharedElementExitTransition = TransitionSet().apply {
+            addTransition(ChangeBounds())
+            addTransition(ChangeTransform())
+            duration = 320L
+        }
+        val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
+            putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
+        }
+        val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
+        startActivity(intent, options.toBundle())
     }
 
     /**

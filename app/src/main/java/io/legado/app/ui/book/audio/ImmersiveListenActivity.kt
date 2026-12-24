@@ -12,13 +12,15 @@ import android.view.View
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.addCallback
-import androidx.constraintlayout.widget.ConstraintLayout
-import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
+import android.transition.ChangeBounds
+import android.transition.ChangeTransform
+import android.transition.TransitionSet
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
 import com.dirror.lyricviewx.OnPlayClickListener
@@ -36,6 +38,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.databinding.ActivityAudioPlayBinding
+import io.legado.app.help.CoverRotationController
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
@@ -97,6 +100,14 @@ class ImmersiveListenActivity :
 
     override val binding by viewBinding(ActivityAudioPlayBinding::inflate)
     private val speedControlPopup by lazy { ImmersiveSpeedPopup(this) { upSpeedDisplay() } }
+    private val subtitlePager by lazy {
+        AudioSubtitlePager(binding.playerPager) { index ->
+            seekToParagraphIndex(index)
+            binding.playerPager?.setCurrentItem(0, true)
+        }
+    }
+    private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
+    private var coverRotationController: CoverRotationController? = null
     private var adjustProgress = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
@@ -116,7 +127,7 @@ class ImmersiveListenActivity :
     private var floatFieldSnapshot: Map<String, Float> = emptyMap()
     private var scrollOffsetField: Field? = null
     private val hideDragPercent = Runnable {
-        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
     }
     private val updateDragPercent = object : Runnable {
@@ -131,7 +142,7 @@ class ImmersiveListenActivity :
                     else -> true
                 }
                 if (trustCenter) {
-                    val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
+                    val entry = lyricViewX.getLyricEntryList().getOrNull(center)
                     dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
                         .coerceIn(0, last)
                     dragBoundary = when (dragLineIndex) {
@@ -156,8 +167,8 @@ class ImmersiveListenActivity :
                 dragPercentView?.text = "${paragraphPercent(dragLineIndex)}%"
             }
             if (dragPercentView?.isVisible == true) {
-                binding.lyricViewX.removeCallbacks(this)
-                binding.lyricViewX.postOnAnimation(this)
+                lyricViewX.removeCallbacks(this)
+                lyricViewX.postOnAnimation(this)
             }
         }
     }
@@ -182,12 +193,29 @@ class ImmersiveListenActivity :
             }
         }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // 从阅读页旋转封面进入时，共享元素同时插值位置与旋转角度，避免封面跳正或闪断
+        window.sharedElementEnterTransition = TransitionSet().apply {
+            addTransition(ChangeBounds())
+            addTransition(ChangeTransform())
+            duration = 320L
+        }
+        super.onCreate(savedInstanceState)
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+            postponeEnterTransition()
+        }
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        onBackPressedDispatcher.addCallback(this) { finish() }
+        onBackPressedDispatcher.addCallback(this) { supportFinishAfterTransition() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
             super.finish()
             return
+        }
+        subtitlePager
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+            subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
         }
         BaseReadAloudService.immersiveListenActive = true
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
@@ -203,6 +231,7 @@ class ImmersiveListenActivity :
 
     override fun onResume() {
         super.onResume()
+        coverRotationController?.sync()
         BaseReadAloudService.onReadAloudUiChanged(ImmersiveListenActivity::class.java)
         upChapterInfo()
         upPlayState()
@@ -218,6 +247,7 @@ class ImmersiveListenActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        coverRotationController?.dispose()
         BaseReadAloudService.immersiveListenActive = false
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
             BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
@@ -265,6 +295,11 @@ class ImmersiveListenActivity :
         initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.fitPlaybackControls()
+        coverRotationController = CoverRotationController(
+            subtitlePager.coverBinding.ivCover,
+            isPlaying = { BaseReadAloudService.isPlay() },
+            initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
+        ).also { it.sync() }
     }
 
     private fun upSpeedDisplay() {
@@ -281,45 +316,30 @@ class ImmersiveListenActivity :
     }
 
     private fun initDragPercentOverlay() {
-        binding.lyricViewX.setTimeTextColor(Color.TRANSPARENT)
-        val overlay = TextView(this).apply {
-            id = View.generateViewId()
+        lyricViewX.setTimeTextColor(Color.TRANSPARENT)
+        val overlay = subtitlePager.coverBinding.tvDragPercent.apply {
             setTextColor(ContextCompat.getColor(this@ImmersiveListenActivity, LyricR.color.lrc_time_text_color))
             setTextSize(
                 TypedValue.COMPLEX_UNIT_PX,
                 resources.getDimension(LyricR.dimen.lrc_time_text_size),
             )
             gravity = Gravity.CENTER
+            updateLayoutParams<androidx.constraintlayout.widget.ConstraintLayout.LayoutParams> {
+                width = resources.getDimensionPixelSize(LyricR.dimen.lrc_time_width)
+            }
             visibility = View.GONE
         }
         dragPercentView = overlay
-        binding.root.addView(
-            overlay,
-            ConstraintLayout.LayoutParams(
-                resources.getDimensionPixelSize(LyricR.dimen.lrc_time_width),
-                ConstraintLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                horizontalBias = 1f
-            }
-        )
-        ConstraintSet().apply {
-            clone(binding.root)
-            connect(overlay.id, ConstraintSet.START, R.id.lyricViewX, ConstraintSet.START)
-            connect(overlay.id, ConstraintSet.END, R.id.lyricViewX, ConstraintSet.END)
-            connect(overlay.id, ConstraintSet.TOP, R.id.lyricViewX, ConstraintSet.TOP)
-            connect(overlay.id, ConstraintSet.BOTTOM, R.id.lyricViewX, ConstraintSet.BOTTOM)
-            applyTo(binding.root)
-        }
-        binding.lyricViewX.setOnTouchListener { _, event ->
+        lyricViewX.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    binding.lyricViewX.removeCallbacks(hideDragPercent)
-                    binding.lyricViewX.removeCallbacks(updateDragPercent)
+                    lyricViewX.removeCallbacks(hideDragPercent)
+                    lyricViewX.removeCallbacks(updateDragPercent)
                     dragStartY = event.y
                     lastDragY = event.y
                     val center = lyricCenterLine()
                     if (center >= 0) {
-                        val entry = binding.lyricViewX.getLyricEntryList().getOrNull(center)
+                        val entry = lyricViewX.getLyricEntryList().getOrNull(center)
                         dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
                             .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
                         dragBoundary = when (dragLineIndex) {
@@ -336,7 +356,7 @@ class ImmersiveListenActivity :
                     floatFieldSnapshot = floatFields().mapNotNull { field ->
                         runCatching {
                             field.isAccessible = true
-                            field.name to (field.get(binding.lyricViewX) as Float)
+                            field.name to (field.get(lyricViewX) as Float)
                         }.getOrNull()
                     }.toMap()
                 }
@@ -350,8 +370,8 @@ class ImmersiveListenActivity :
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    binding.lyricViewX.removeCallbacks(hideDragPercent)
-                    binding.lyricViewX.postDelayed(hideDragPercent, 3000L)
+                    lyricViewX.removeCallbacks(hideDragPercent)
+                    lyricViewX.postDelayed(hideDragPercent, 3000L)
                 }
             }
             false
@@ -359,7 +379,7 @@ class ImmersiveListenActivity :
     }
 
     private fun floatFields(): List<Field> =
-        binding.lyricViewX.javaClass.declaredFields
+        lyricViewX.javaClass.declaredFields
             .filter { it.type == Float::class.javaPrimitiveType }
 
     /**
@@ -372,7 +392,7 @@ class ImmersiveListenActivity :
         scrollOffsetField?.let { field ->
             val cached = runCatching {
                 field.isAccessible = true
-                field.get(binding.lyricViewX) as Float
+                field.get(lyricViewX) as Float
             }.getOrNull()
             if (cached != null && cached in (minOffset - 2f)..(maxOffset + 2f)) return cached
             scrollOffsetField = null
@@ -385,7 +405,7 @@ class ImmersiveListenActivity :
         floatFields().forEach { field ->
             val current = runCatching {
                 field.isAccessible = true
-                field.get(binding.lyricViewX) as Float
+                field.get(lyricViewX) as Float
             }.getOrNull() ?: return@forEach
             if (current !in (minOffset - 2f)..(maxOffset + 2f)) return@forEach
             val delta = abs(current - (floatFieldSnapshot[field.name] ?: current))
@@ -408,7 +428,7 @@ class ImmersiveListenActivity :
         return chosen?.let { field ->
             runCatching {
                 field.isAccessible = true
-                field.get(binding.lyricViewX) as Float
+                field.get(lyricViewX) as Float
             }.getOrNull()
         }
     }
@@ -417,7 +437,7 @@ class ImmersiveListenActivity :
      * 与听书时间线一致：横线所在中心行；顶部/底部边界硬钳制为首行/末行。
      */
     private fun lyricCenterLine(): Int {
-        val entries = binding.lyricViewX.getLyricEntryList()
+        val entries = lyricViewX.getLyricEntryList()
         if (entries.isEmpty()) return -1
         val offsets = entries.mapNotNull { it.offset.takeIf { offset -> offset != Float.MIN_VALUE } }
         if (offsets.isEmpty()) return -1
@@ -508,15 +528,15 @@ class ImmersiveListenActivity :
         if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
             val requests = Glide.with(this)
             requests.clear(binding.ivBg)
-            requests.clear(binding.ivCover)
+            requests.clear(subtitlePager.coverBinding.ivCover)
             binding.ivBg.setImageDrawable(null)
-            binding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            subtitlePager.coverBinding.ivCover.setImageDrawable(BookCover.defaultDrawable)
             return
         }
         BookCover.load(this, path, sourceOrigin = sourceOrigin) {
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
                 .into(binding.ivBg)
-        }.into(binding.ivCover)
+        }.into(subtitlePager.coverBinding.ivCover)
     }
 
     private fun upTimerText() {
@@ -571,6 +591,7 @@ class ImmersiveListenActivity :
                 .takeIf { it >= 0 }
                 ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
         }
+        subtitlePager.setActiveIndex(currentSpeechParagraph)
         val percent = paragraphPercent(currentSpeechParagraph)
         if (!adjustProgress) binding.playerProgress.progress = percent
         binding.tvDurTime.text = "$percent%"
@@ -587,10 +608,10 @@ class ImmersiveListenActivity :
                 // 拖动字幕点击播放后，忽略跳转过程中的中间进度，避免来回乱滚
                 if (currentSpeechParagraph == pendingSeekParagraph) {
                     lyricSnapPending = false
-                    binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
+                    lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
                 }
             } else {
-                binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+                lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
             }
         }
     }
@@ -605,13 +626,13 @@ class ImmersiveListenActivity :
         lyricPositioned = true
         // 先跳到目标段前几段，再短距离滚动到目标段，保留滚动动画但大幅缩短滚动时间
         val startLine = (currentSpeechParagraph - 4).coerceAtLeast(0)
-        binding.lyricViewX.updateTime(startLine * 1000L, true)
-        binding.lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+        lyricViewX.updateTime(startLine * 1000L, true)
+        lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
     }
 
     private fun hideDragPercentImmediately() {
-        binding.lyricViewX.removeCallbacks(hideDragPercent)
-        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        lyricViewX.removeCallbacks(hideDragPercent)
+        lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
         scrollOffsetField = null
         floatFieldSnapshot = emptyMap()
@@ -620,9 +641,11 @@ class ImmersiveListenActivity :
     private fun loadSubtitles(paragraphs: List<String>, key: String) {
         if (paragraphs.isEmpty()) {
             hideDragPercentImmediately()
-            binding.lyricViewX.gone()
+            lyricViewX.gone()
+            subtitlePager.setSubtitles(emptyList())
             return
         }
+        subtitlePager.setSubtitles(paragraphs.map { it.ifEmpty { " " } })
         val lrc = buildString {
             paragraphs.forEachIndexed { index, text ->
                 // LyricUtil.parseLrc 会跳过时间戳后为空的行，用零宽空格占位保证条目与自然段一一对应
@@ -643,7 +666,7 @@ class ImmersiveListenActivity :
             if (subtitleKey != key || entries.isNullOrEmpty()) return@launch
             if (!lyricOn) {
                 lyricOn = true
-                binding.lyricViewX.apply {
+                lyricViewX.apply {
                     setLabel("")
                     setNormalTextSize(50F)
                     setCurrentTextSize(60F)
@@ -657,18 +680,18 @@ class ImmersiveListenActivity :
                     })
                 }
             }
-            binding.lyricViewX.invisible()
+            lyricViewX.invisible()
             fun loadWhenWide(view: View) {
                 if (subtitleKey != key) return
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadWhenWide)
                 } else {
-                    binding.lyricViewX.loadLyric(entries)
-                    binding.lyricViewX.visible()
+                    lyricViewX.loadLyric(entries)
+                    lyricViewX.visible()
                     positionLyric()
                 }
             }
-            binding.lyricViewX.doOnLayout(::loadWhenWide)
+            lyricViewX.doOnLayout(::loadWhenWide)
         }
     }
 
@@ -681,13 +704,13 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
-        binding.lyricViewX.removeCallbacks(hideDragPercent)
-        binding.lyricViewX.removeCallbacks(updateDragPercent)
+        lyricViewX.removeCallbacks(hideDragPercent)
+        lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
         lyricSnapPending = true
         pendingSeekParagraph = index
-        binding.lyricViewX.removeCallbacks(clearLyricSnap)
-        binding.lyricViewX.postDelayed(clearLyricSnap, 2000L)
+        lyricViewX.removeCallbacks(clearLyricSnap)
+        lyricViewX.postDelayed(clearLyricSnap, 2000L)
         val position = paragraph.chapterPosition
         if (AppConfig.paragraphReadMode) {
             // 段落朗读只认章内字符位置，页码与页内偏移会被忽略，这里直接按段落位置起播
@@ -722,6 +745,7 @@ class ImmersiveListenActivity :
         menu.findItem(R.id.menu_login)?.isVisible = ReadBook.bookSource?.hasLogin() == true
         menu.findItem(R.id.menu_wake_lock)?.isChecked =
             getPrefBoolean(PreferKey.readAloudWakeLock, false)
+        menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -753,6 +777,11 @@ class ImmersiveListenActivity :
             R.id.menu_wake_lock -> {
                 val key = PreferKey.readAloudWakeLock
                 putPrefBoolean(key, !getPrefBoolean(key, false))
+            }
+
+            R.id.menu_cover_rotation -> {
+                AppConfig.coverRotation = !item.isChecked
+                coverRotationController?.sync()
             }
 
             R.id.menu_copy_audio_url -> if (book != null) {
@@ -824,6 +853,10 @@ class ImmersiveListenActivity :
         ReadAloud.setChapterStop(this, count)
     }
 
+    companion object {
+        const val EXTRA_COVER_ROTATION = CoverRotationController.EXTRA_COVER_ROTATION
+    }
+
     override fun observeLiveBus() {
         observeEvent<Boolean>(EventBus.MEDIA_BUTTON) {
             if (it) playButton()
@@ -831,6 +864,7 @@ class ImmersiveListenActivity :
         observeEventSticky<Int>(EventBus.ALOUD_STATE) {
             upPlayState()
             upChapterInfo()
+            coverRotationController?.sync()
         }
         observeEventSticky<Int>(EventBus.TTS_PROGRESS) {
             upChapterInfo()

@@ -1,5 +1,8 @@
 package io.legado.app.ui.book.read
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.graphics.Color
@@ -14,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
@@ -24,10 +28,13 @@ import androidx.core.widget.TextViewCompat
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
+import io.legado.app.help.CoverRotationController
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
+import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
@@ -39,11 +46,14 @@ import kotlin.math.roundToInt
 class ReadAloudControls(
     private val binding: ViewReadAloudFloatBarBinding,
     private val refresh: () -> Unit,
+    private val openImmersive: (View, Float) -> Unit = { _, _ -> },
 ) : SharedPreferences.OnSharedPreferenceChangeListener {
     private val bar = binding.root
     private val context = bar.context
     private val prefs = context.defaultSharedPreferences
     private val parent get() = bar.parent as ViewGroup
+    private val legacy get() = binding.llLegacyControls
+    private val capsule get() = binding.llImmersiveCapsule
     private var menuVisible = false
     private var hidden = false
     private var movement = 0f
@@ -56,9 +66,26 @@ class ReadAloudControls(
     private var downY = 0f
     private var initialX = 0f
     private var initialY = 0f
+    private var immersiveMode = false
+    private var collapsed = false
+    private var capsuleExpanded = 1f
+    private var barWidth = 0
+    private var barHeight = 0
+    private var capsuleCollapsedWidth = 0
+    private var capsuleExpandedWidth = 0
+    private var capsuleButtonSize = 0
+    private var capsuleGap = 0
+    private var modeAnimator: ValueAnimator? = null
+    private var collapseAnimator: ValueAnimator? = null
+    private var lastCoverKey: String? = null
+    private val capsuleRotation = CoverRotationController(
+        binding.ivCapsuleCover,
+        isPlaying = { BaseReadAloudService.isPlay() },
+    )
+    private val autoCollapse = Runnable { animateCollapse(true) }
     private val layoutListener = View.OnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
         if (view === parent && right - left != oldRight - oldLeft && bar.isVisible) {
-            updateSize(binding.ivPauseAloud.isVisible)
+            updateSize(immersiveMode)
         }
         if (!dragging) position()
     }
@@ -67,16 +94,40 @@ class ReadAloudControls(
         prefs.registerOnSharedPreferenceChangeListener(this)
         bar.addOnLayoutChangeListener(layoutListener)
         parent.addOnLayoutChangeListener(layoutListener)
-        listOf(bar, binding.ivPauseAloud, binding.llBackToSpeech, binding.llReadFromHere)
-            .forEach { it.setOnTouchListener(::onTouch) }
+        listOf(
+            bar, binding.ivPauseAloud, binding.llBackToSpeech, binding.llReadFromHere,
+            binding.ivCapsuleCover, binding.ivCapsulePause, binding.ivCapsuleStop,
+        ).forEach { it.setOnTouchListener(::onTouch) }
         binding.ivPauseAloud.setOnLongClickListener {
             ReadAloud.stop(context)
             true
         }
+        binding.ivCapsulePause.setOnLongClickListener {
+            ReadAloud.stop(context)
+            true
+        }
+        binding.ivCapsulePause.setOnClickListener {
+            resetAutoCollapse()
+            if (BaseReadAloudService.pause) ReadAloud.resume(context) else ReadAloud.pause(context)
+        }
+        binding.ivCapsuleStop.setOnClickListener {
+            resetAutoCollapse()
+            ReadAloud.stop(context)
+        }
+        binding.ivCapsuleCover.setOnClickListener {
+            resetAutoCollapse()
+            if (collapsed || capsuleExpanded < 1f) {
+                animateCollapse(false)
+            } else {
+                openImmersive(binding.ivCapsuleCover, capsuleRotation.currentAngle)
+            }
+        }
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
-        if (key?.startsWith("readAloudControls") == true) {
+        if (key == PreferKey.coverRotation) {
+            capsuleRotation.sync()
+        } else if (key?.startsWith("readAloudControls") == true) {
             if (key != PreferKey.readAloudControlsX && key != PreferKey.readAloudControlsY) reveal()
             else position()
         }
@@ -93,22 +144,28 @@ class ReadAloudControls(
         running = isRun
         wasFollowing = following
         val showPause = following && prefs.getBoolean(PreferKey.readAloudControlsPause, true)
+        val immersive = showPause && AppConfig.readAloudControlsImmersive
         val shouldShow = ReadAloudBarVisibility.shouldShow(
             isRun, following, menuVisible, showPause,
             prefs.getBoolean(PreferKey.readAloudControlsPosition, true),
         ) && !hidden
+        val wasVisible = bar.isVisible
         bar.isVisible = shouldShow
-        if (!shouldShow) return
+        if (!shouldShow) {
+            bar.removeCallbacks(autoCollapse)
+            return
+        }
+        if (immersive) loadCapsuleCover()
         binding.ivPauseAloud.isVisible = showPause
         binding.llBackToSpeech.isVisible = !showPause
         binding.llReadFromHere.isVisible = !showPause
         binding.vBarDivider.isVisible = !showPause
-        binding.ivPauseAloud.setImageResource(
-            if (BaseReadAloudService.pause) R.drawable.ic_play_24dp else R.drawable.ic_pause_24dp,
-        )
-        binding.ivPauseAloud.contentDescription = context.getString(
-            if (BaseReadAloudService.pause) R.string.resume else R.string.pause,
-        )
+        val iconRes = if (BaseReadAloudService.pause) R.drawable.ic_play_24dp else R.drawable.ic_pause_24dp
+        val descRes = if (BaseReadAloudService.pause) R.string.resume else R.string.pause
+        binding.ivPauseAloud.setImageResource(iconRes)
+        binding.ivPauseAloud.contentDescription = context.getString(descRes)
+        binding.ivCapsulePause.setImageResource(iconRes)
+        binding.ivCapsulePause.contentDescription = context.getString(descRes)
         val background = context.bottomBackground
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
@@ -118,6 +175,8 @@ class ReadAloudControls(
             setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
         }
         binding.ivPauseAloud.setColorFilter(foreground)
+        binding.ivCapsulePause.setColorFilter(foreground)
+        binding.ivCapsuleStop.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
         // At low opacity the reader text can show directly through labels and icons.
@@ -153,56 +212,238 @@ class ReadAloudControls(
             actionTint = tint
         }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
-        updateSize(showPause)
-        position()
+        if (immersive != immersiveMode) {
+            if (wasVisible) {
+                switchMode(immersive, showPause)
+            } else {
+                // 控件从隐藏到首次显示时直接就位，避免从已隐藏的旧样式做一次无意义过渡
+                immersiveMode = immersive
+                collapsed = false
+                capsuleExpanded = 1f
+                legacy.isVisible = !immersive
+                capsule.isVisible = immersive
+                updateSize(immersive)
+                position()
+                if (immersive) resetAutoCollapse()
+            }
+        } else {
+            updateSize(immersive)
+            position()
+        }
+        capsuleRotation.sync()
+        if (!immersive) bar.removeCallbacks(autoCollapse)
     }
 
-    private fun updateSize(showPause: Boolean) {
-        val width = minOf(readAloudControlWidth(prefs).dpToPx(),
-            (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()))
+    private fun loadCapsuleCover() {
+        val book = ReadBook.book ?: return
+        val key = listOf(book.bookUrl, book.getDisplayCover(), AppConfig.useDefaultCover).joinToString("|")
+        if (key == lastCoverKey) return
+        lastCoverKey = key
+        BookCover.load(context, book.getDisplayCover(), sourceOrigin = book.getCoverSourceOrigin())
+            .into(binding.ivCapsuleCover)
+    }
+
+    private fun switchMode(immersive: Boolean, showPause: Boolean) {
+        val from = if (immersive) legacy else capsule
+        val to = if (immersive) capsule else legacy
+        val fromWidth = barWidth.takeIf { it > 0 } ?: bar.width
+        modeAnimator?.cancel()
+        collapsed = false
+        capsuleExpanded = 1f
+        immersiveMode = immersive
+        updateSize(immersive)
+        val toWidth = barWidth
+        from.isVisible = true
+        to.isVisible = true
+        modeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val progress = it.animatedValue as Float
+                from.alpha = 1f - progress
+                from.scaleX = 1f - .08f * progress
+                from.scaleY = 1f - .08f * progress
+                to.alpha = progress
+                to.scaleX = .92f + .08f * progress
+                to.scaleY = .92f + .08f * progress
+                applyBarSize((fromWidth + (toWidth - fromWidth) * progress).roundToInt(), barHeight)
+                position()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    from.isVisible = false
+                    from.alpha = 1f
+                    from.scaleX = 1f
+                    from.scaleY = 1f
+                    to.alpha = 1f
+                    to.scaleX = 1f
+                    to.scaleY = 1f
+                    if (immersiveMode) applyCapsuleExpansion() else applyBarSize(barWidth, barHeight)
+                    position()
+                    if (immersiveMode) resetAutoCollapse()
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    from.isVisible = false
+                    from.alpha = 1f
+                    from.scaleX = 1f
+                    from.scaleY = 1f
+                    to.alpha = 1f
+                    to.scaleX = 1f
+                    to.scaleY = 1f
+                    if (immersiveMode) applyCapsuleExpansion() else applyBarSize(barWidth, barHeight)
+                }
+            })
+            start()
+        }
+    }
+
+    private fun updateSize(immersive: Boolean) {
+        val width = minOf(
+            readAloudControlWidth(prefs).dpToPx(),
+            (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()),
+        )
         val scale = width / 288f.dpToPx()
         val height = (width / 6f).roundToInt().coerceAtLeast(1)
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
+
+        if (immersive) {
+            val padding = scaled(4f)
+            val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
+            val button = (height * .72f).roundToInt().coerceAtLeast(20.dpToPx())
+            val gap = scaled(4f)
+            capsuleCollapsedWidth = cover + padding * 2
+            capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
+            capsuleButtonSize = button
+            capsuleGap = gap
+            capsule.updateLayoutParams<FrameLayout.LayoutParams> {
+                this.width = capsuleExpandedWidth
+                this.height = height
+            }
+            capsule.setPadding(padding, 0, padding, 0)
+            binding.ivCapsuleCover.apply {
+                minimumWidth = 0
+                minimumHeight = 0
+                updateLayoutParams<LinearLayout.LayoutParams> {
+                    this.width = cover
+                    this.height = cover
+                }
+            }
+            barHeight = height
+            applyCapsuleExpansion()
+        } else {
+            legacy.updateLayoutParams<FrameLayout.LayoutParams> {
+                this.width = FrameLayout.LayoutParams.MATCH_PARENT
+                this.height = height
+            }
+            val showPause = binding.ivPauseAloud.isVisible
+            barWidth = if (showPause) height else width
+            barHeight = height
+            applyBarSize(barWidth, height)
+            binding.ivPauseAloud.apply {
+                minimumWidth = 0
+                minimumHeight = 0
+                updateLayoutParams { this.width = height; this.height = height }
+                val padding = scaled(12f)
+                setPadding(padding, padding, padding, padding)
+            }
+            val compact = scale < .65f
+            listOf(binding.llBackToSpeech, binding.llReadFromHere).forEach {
+                it.minimumHeight = 0
+                it.gravity = android.view.Gravity.CENTER
+                it.updateLayoutParams { this.height = height }
+                val padding = scaled(if (compact) 2f else 4f)
+                it.setPaddingRelative(padding, 0, padding, 0)
+            }
+            listOf(binding.ivBackToSpeech, binding.ivReadFromHere).forEach {
+                it.isVisible = !compact
+                it.updateLayoutParams { this.width = scaled(20f); this.height = scaled(20f) }
+            }
+            binding.vBarDivider.updateLayoutParams {
+                this.width = scaled(1f).coerceAtLeast(1)
+                this.height = scaled(20f)
+            }
+            listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
+                text.includeFontPadding = false
+                text.updateLayoutParams<LinearLayout.LayoutParams> {
+                    this.width = LinearLayout.LayoutParams.WRAP_CONTENT
+                    weight = 0f
+                    marginStart = if (compact) 0 else scaled(6f)
+                    this.height = height
+                }
+                // Fit complete labels inside the scaled background, including larger system fonts.
+                val textPixels = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    (if (compact) 22f else 14f) * scale,
+                    context.resources.displayMetrics,
+                ).roundToInt().coerceAtLeast(2)
+                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    text, 1, textPixels, 1, TypedValue.COMPLEX_UNIT_PX,
+                )
+            }
+        }
+    }
+
+    private fun applyBarSize(width: Int, height: Int) {
         bar.updateLayoutParams<FrameLayout.LayoutParams> {
-            this.width = if (showPause) height else width
+            this.width = width
             this.height = height
         }
         (bar.background as GradientDrawable).cornerRadius = height / 2f
-        binding.ivPauseAloud.apply {
-            minimumWidth = 0
-            minimumHeight = 0
-            updateLayoutParams { this.width = height; this.height = height }
-            val padding = scaled(12f)
-            setPadding(padding, padding, padding, padding)
-        }
-        val compact = scale < .65f
-        listOf(binding.llBackToSpeech, binding.llReadFromHere).forEach {
-            it.minimumHeight = 0
-            it.gravity = android.view.Gravity.CENTER
-            it.updateLayoutParams { this.height = height }
-            val padding = scaled(if (compact) 2f else 4f)
-            it.setPaddingRelative(padding, 0, padding, 0)
-        }
-        listOf(binding.ivBackToSpeech, binding.ivReadFromHere).forEach {
-            it.isVisible = !compact
-            it.updateLayoutParams { this.width = scaled(20f); this.height = scaled(20f) }
-        }
-        binding.vBarDivider.updateLayoutParams {
-            this.width = scaled(1f).coerceAtLeast(1)
-            this.height = scaled(20f)
-        }
-        listOf(binding.tvBackToSpeech, binding.tvReadFromHere).forEach { text ->
-            text.includeFontPadding = false
-            text.updateLayoutParams<LinearLayout.LayoutParams> {
-                this.width = LinearLayout.LayoutParams.WRAP_CONTENT
-                weight = 0f
-                marginStart = if (compact) 0 else scaled(6f)
-                this.height = height
+    }
+
+    private fun applyCapsuleExpansion() {
+        val progress = capsuleExpanded
+        val target = capsuleCollapsedWidth +
+            ((capsuleExpandedWidth - capsuleCollapsedWidth) * progress).roundToInt()
+        barWidth = target
+        applyBarSize(target, barHeight)
+        val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
+        val gap = (capsuleGap * progress).roundToInt()
+        binding.ivCapsulePause.apply {
+            alpha = progress
+            isClickable = progress > .5f
+            updateLayoutParams<LinearLayout.LayoutParams> {
+                this.width = buttonWidth
+                this.height = capsuleButtonSize
+                marginStart = gap
             }
-            // Fit complete labels inside the scaled background, including larger system fonts.
-            val textPixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
-                (if (compact) 22f else 14f) * scale, context.resources.displayMetrics).roundToInt().coerceAtLeast(2)
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(text, 1, textPixels, 1, TypedValue.COMPLEX_UNIT_PX)
+        }
+        binding.ivCapsuleStop.apply {
+            alpha = progress
+            isClickable = progress > .5f
+            updateLayoutParams<LinearLayout.LayoutParams> {
+                this.width = buttonWidth
+                this.height = capsuleButtonSize
+                marginStart = gap
+            }
+        }
+    }
+
+    private fun resetAutoCollapse() {
+        bar.removeCallbacks(autoCollapse)
+        if (immersiveMode && bar.isVisible && !dragging) {
+            bar.postDelayed(autoCollapse, 3000L)
+        }
+    }
+
+    private fun animateCollapse(targetCollapsed: Boolean) {
+        if (!immersiveMode) return
+        collapsed = targetCollapsed
+        val end = if (targetCollapsed) 0f else 1f
+        collapseAnimator?.cancel()
+        collapseAnimator = ValueAnimator.ofFloat(capsuleExpanded, end).apply {
+            duration = 260L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                capsuleExpanded = it.animatedValue as Float
+                applyCapsuleExpansion()
+                position()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = resetAutoCollapse()
+            })
+            start()
         }
     }
 
@@ -231,9 +472,11 @@ class ReadAloudControls(
         )
         val left = (insets?.left ?: 0).toFloat()
         val top = (insets?.top ?: 0).toFloat()
-        return floatArrayOf(left, top,
+        return floatArrayOf(
+            left, top,
             (parent.width - (insets?.right ?: 0) - bar.width).toFloat().coerceAtLeast(left),
-            (parent.height - (insets?.bottom ?: 0) - bar.height).toFloat().coerceAtLeast(top))
+            (parent.height - (insets?.bottom ?: 0) - bar.height).toFloat().coerceAtLeast(top),
+        )
     }
 
     private fun position() {
@@ -247,12 +490,15 @@ class ReadAloudControls(
         val y = prefs.getFloat(PreferKey.readAloudControlsY, -1f)
         bar.x = left + (right - left) * x
         bar.y = if (y.isFinite() && y >= 0f) top + (bottom - top) * y.coerceIn(0f, 1f)
-            else (bottom - 24.dpToPx()).coerceAtLeast(top)
+        else (bottom - 24.dpToPx()).coerceAtLeast(top)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun onTouch(view: View, event: MotionEvent): Boolean {
-        if (!prefs.getBoolean(PreferKey.readAloudControlsDrag, false)) return false
+        if (!prefs.getBoolean(PreferKey.readAloudControlsDrag, false)) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) resetAutoCollapse()
+            return false
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.rawX
@@ -261,6 +507,7 @@ class ReadAloudControls(
                 initialY = bar.y
                 dragging = false
             }
+
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.rawX - downX
                 val dy = event.rawY - downY
@@ -280,6 +527,7 @@ class ReadAloudControls(
                     bar.y = (initialY + dy).coerceIn(top, bottom)
                 }
             }
+
             MotionEvent.ACTION_UP -> {
                 if (dragging) {
                     val (left, top, right, bottom) = safeBounds()
@@ -291,32 +539,44 @@ class ReadAloudControls(
                 dragging = false
                 parent.requestDisallowInterceptTouchEvent(false)
                 position()
+                resetAutoCollapse()
             }
+
             MotionEvent.ACTION_CANCEL -> {
                 dragging = false
                 parent.requestDisallowInterceptTouchEvent(false)
                 position()
+                resetAutoCollapse()
             }
         }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) resetAutoCollapse()
         // Keep native click/long-click handling; the cancellation above suppresses both when dragged.
         view.onTouchEvent(event)
         return true
     }
 
     fun save() = Bundle().apply { putBoolean("hidden", hidden); putFloat("movement", movement) }
+
     fun restore(state: Bundle?) {
         hidden = state?.getBoolean("hidden") ?: false
         movement = state?.getFloat("movement") ?: 0f
         running = BaseReadAloudService.isRun
         wasFollowing = ReadAloud.followReadAloudPosition
     }
+
     fun dispose() {
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
+        bar.removeCallbacks(autoCollapse)
+        modeAnimator?.cancel()
+        collapseAnimator?.cancel()
+        capsuleRotation.dispose()
     }
 }
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
-    prefs.getInt(PreferKey.readAloudControlsWidth,
-        prefs.getInt(PreferKey.readAloudControlsSize, 48).coerceIn(48, 72) * 6).coerceIn(85, 432)
+    prefs.getInt(
+        PreferKey.readAloudControlsWidth,
+        prefs.getInt(PreferKey.readAloudControlsSize, 48).coerceIn(48, 72) * 6,
+    ).coerceIn(85, 432)

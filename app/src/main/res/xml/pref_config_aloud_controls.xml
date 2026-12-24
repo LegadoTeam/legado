@@ -15,6 +15,11 @@
         android:title="@string/read_aloud_controls_pause"
         app:iconSpaceReserved="false" />
     <io.legado.app.lib.prefs.SwitchPreference
+        android:key="readAloudControlsImmersive"
+        android:defaultValue="true"
+        android:title="@string/read_aloud_controls_immersive"
+        app:iconSpaceReserved="false" />
+    <io.legado.app.lib.prefs.SwitchPreference
         android:key="readAloudControlsPosition"
         android:defaultValue="true"
         android:title="@string/read_aloud_controls_position"
