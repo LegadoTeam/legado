@@ -143,7 +143,10 @@ class ReadAloudMenuUiTest {
             .putBoolean(PreferKey.readAloudControlsAutoHide, false)
             .putBoolean(PreferKey.readAloudFollowManualPage, false)
             // 本文件按长条样式校验按钮与手势，胶囊样式由 ReadAloudScaleUiTest 单独覆盖
-            .putBoolean(PreferKey.readAloudControlsImmersive, false).commit()
+            .putBoolean(PreferKey.readAloudControlsImmersive, false)
+            // 上一条用例可能把浮窗拖到屏幕中间，翻页手势会落在浮窗上，这里回到默认位置
+            .putBoolean(PreferKey.readAloudControlsDrag, false)
+            .remove(PreferKey.readAloudControlsX).remove(PreferKey.readAloudControlsY).commit()
         LocalConfig.edit().putInt("readMenuHelpVersion", 1).commit()
         val file = File.createTempFile("aloud-menu-", ".txt", context.cacheDir).also { textFile = it }
         file.writeText((0..60).joinToString("\n") { "Reader content line $it for the playback menu regression." })
