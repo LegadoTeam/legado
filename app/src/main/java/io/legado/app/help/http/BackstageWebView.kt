@@ -30,6 +30,8 @@ import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.help.webView.beforeTaskPage
+import io.legado.app.help.webView.saveTaskPage
 import io.legado.app.help.webView.toWebViewRequestConfig
 import io.legado.app.model.Debug
 import io.legado.app.utils.runOnUI
@@ -64,7 +66,8 @@ class BackstageWebView(
     private val cacheFirst: Boolean = false,
     private val timeout: Long? = null,
     private val result: String? = null,
-    private val isRule: Boolean = false
+    private val isRule: Boolean = false,
+    private val source: BaseSource? = null
 ) {
 
     private val mHandler = Handler(Looper.getMainLooper())
@@ -113,18 +116,31 @@ class BackstageWebView(
     private fun load(navigationContext: CoroutineContext) {
         val requestConfig = headerMap.toWebViewRequestConfig(AppConfig.userAgent)
         val webView = createWebView(requestConfig, navigationContext)
+        source.taskCookies.beforeTaskPage(webView, url) {
+            if (ownsWebView(webView, navigationContext)) {
+                loadPage(webView, requestConfig, navigationContext)
+            }
+        }
+    }
+
+    private fun loadPage(
+        webView: WebView,
+        requestConfig: WebViewRequestConfig,
+        navigationContext: CoroutineContext
+    ) {
         try {
             when {
                 !html.isNullOrEmpty() -> {
                     if (isRule) {
                         webView.addJavascriptInterface(WebCacheManager, nameCache)
                         tag?.let { key ->
-                           appDb.bookSourceDao.getBookSource(key)?.let {
-                               val source = (it as BaseSource).withSourceNavigationContext(navigationContext)
-                               webView.addJavascriptInterface(source, nameSource)
-                               val webJsExtensions = WebJsExtensions(it, null, webView,
-                                   navigationContext = navigationContext)
-                               webView.addJavascriptInterface(webJsExtensions, nameJava)
+                            val task = source?.takeIf { it.taskCookies != null }
+                            (task ?: appDb.bookSourceDao.getBookSource(key))?.let {
+                                val bridge = it.withSourceNavigationContext(navigationContext)
+                                webView.addJavascriptInterface(bridge, nameSource)
+                                val webJsExtensions = WebJsExtensions(it, null, webView,
+                                    navigationContext = navigationContext)
+                                webView.addJavascriptInterface(webJsExtensions, nameJava)
                             }
                         }
                     }
@@ -151,7 +167,7 @@ class BackstageWebView(
         requestConfig: WebViewRequestConfig,
         navigationContext: CoroutineContext
     ): WebView {
-        val pooledWebView = WebViewPool.acquire(appCtx, forBackground = true)
+        val pooledWebView = WebViewPool.acquireForSource(appCtx, source, forBackground = true)
         this.pooledWebView = pooledWebView
         val webView = pooledWebView.realWebView
         webView.onResume() //缓存库拿的需要激活
@@ -198,6 +214,10 @@ class BackstageWebView(
     }
 
     private fun setCookie(url: String) {
+        source.taskCookies?.let { task ->
+            pooledWebView?.let { task.saveTaskPage(it.realWebView, url) }
+            return
+        }
         tag?.let {
             Coroutine.async(executeContext = IO) {
                 val cookie = CookieManager.getInstance().getCookie(url)
@@ -281,6 +301,7 @@ class BackstageWebView(
                         buildStrResponse(content)
                     }.onSuccess {
                         if (ownsWebView(webView, navigationContext)) {
+                            source.taskCookies?.saveTaskPage(webView, url)
                             callback?.onResult(it)
                             destroy()
                         }

@@ -3,8 +3,14 @@ package io.legado.app.model
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.widget.CheckBox
+import android.widget.EditText
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewFeature
+import fi.iki.elonen.NanoHTTPD
+import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
@@ -12,6 +18,16 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.globalExecutor
+import io.legado.app.help.http.BackstageWebView
+import io.legado.app.help.http.CookieManager
+import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.TaskCookieRequest
+import io.legado.app.help.http.TaskCookieStore
+import io.legado.app.help.http.cookieStore
+import io.legado.app.help.http.taskCookies
+import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.app.ui.autoTask.AutoTaskEditActivity
+import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.AsyncFileHandler
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.putPrefBoolean
@@ -24,6 +40,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,6 +57,168 @@ import java.util.logging.LogRecord
 @RunWith(AndroidJUnit4::class)
 class AutoTaskBatchInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun editorSavesLocalIsolationIndependentlyFromCookieManagement() {
+        val task = AutoTaskRule(name = "Local cookie test", script = "1", enable = false)
+        appDb.autoTaskRuleDao.upsert(task)
+        try {
+            val intent = AutoTaskEditActivity.intent(context, task.id)
+            ActivityScenario.launch<AutoTaskEditActivity>(intent).use { scenario ->
+                val deadline = SystemClock.elapsedRealtime() + 10000
+                var ready = false
+                while (!ready && SystemClock.elapsedRealtime() < deadline) {
+                    scenario.onActivity { activity ->
+                        val title = activity.findViewById<TitleBar>(R.id.title_bar)
+                        ready = activity.findViewById<EditText>(R.id.et_name).text.toString() == task.name &&
+                            title.menu.findItem(R.id.menu_save) != null
+                    }
+                    if (!ready) SystemClock.sleep(50)
+                }
+                assertTrue(ready)
+                scenario.onActivity { activity ->
+                    val isolate = activity.findViewById<CheckBox>(R.id.cb_isolate_cookies)
+                    val jar = activity.findViewById<CheckBox>(R.id.cb_cookie_jar)
+                    assertFalse(isolate.isChecked)
+                    isolate.performClick()
+                    assertTrue(jar.isChecked)
+                    jar.performClick()
+                    val menu = activity.findViewById<TitleBar>(R.id.title_bar).menu
+                    activity.onCompatOptionsItemSelected(requireNotNull(menu.findItem(R.id.menu_save)))
+                }
+                val savedBy = SystemClock.elapsedRealtime() + 10000
+                while (TaskCookieStore.forTask(task.id, true) == null && SystemClock.elapsedRealtime() < savedBy) {
+                    SystemClock.sleep(50)
+                }
+                val saved = requireNotNull(AutoTask.get(task.id))
+                assertFalse(requireNotNull(AutoTask.buildSource(saved).taskCookies).automatic)
+            }
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
+        }
+        assertNull(TaskCookieStore.forTask(task.id, true))
+    }
+
+    @Test
+    fun isolatedScriptsShareOnlyTheirOwnLoginAndRejectLateWrites() = runBlocking(Dispatchers.IO) {
+        val url = "https://task-${UUID.randomUUID()}.invalid/"
+        val a = AutoTaskRule()
+        val b = AutoTaskRule()
+        val legacy = AutoTaskRule()
+        suspend fun script(task: AutoTaskRule, js: String): String? {
+            val run = AutoTaskRunner.runTask(context, task.copy(script = js))
+            assertTrue(run.error, run.success)
+            return run.result
+        }
+        try {
+            CookieStore.setCookie(url, "sid=normal")
+            TaskCookieStore.configure(a.id, true)
+            TaskCookieStore.configure(b.id, true)
+            assertEquals("normal", script(legacy, "java.getCookie('$url','sid')"))
+            assertEquals("a", script(a,
+                "cookie.setCookie('$url','sid=a'); java.getCookie('$url','sid')"))
+            assertEquals("b", script(b,
+                "cookie.setCookie('$url','sid=b'); cookie.getKey('$url','sid')"))
+            val source = AutoTask.buildSource(a)
+            assertEquals("a", source.getCookie(url, "sid"))
+            assertEquals("b", AutoTask.buildSource(b).getCookie(url, "sid"))
+            assertEquals("", script(b, "cookie.clear(); java.getCookie('$url')"))
+            assertEquals("a", source.getCookie(url, "sid"))
+            assertEquals("normal", BookSource(bookSourceUrl = source.getKey()).getCookie(url, "sid"))
+            source.putLoginHeader("""{"Cookie":"login=private"}""")
+            assertEquals("login=private", AutoTask.buildSource(a).getLoginHeaderMap()?.get("Cookie"))
+            assertNull(AutoTask.buildSource(b).getLoginHeader())
+            assertNull(BookSource(bookSourceUrl = source.getKey()).getLoginHeader())
+            TaskCookieStore.configure(a.id, false)
+            TaskCookieStore.configure(a.id, true)
+            source.cookieStore.setCookie(url, "sid=stale")
+            assertEquals("", AutoTask.buildSource(a).getCookie(url))
+            assertNull(AutoTask.buildSource(a).getLoginHeader())
+            assertEquals("sid=normal", CookieStore.getCookie(url))
+        } finally {
+            TaskCookieStore.configure(a.id, false)
+            TaskCookieStore.configure(b.id, false)
+            CookieStore.removeCookie(url)
+        }
+    }
+
+    @Test
+    fun isolatedHttpAndJsoupRespectTheJarSwitchAndRedirectTarget() = runBlocking(Dispatchers.IO) {
+        val task = AutoTaskRule()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val headers = session.headers
+                val echo = if ("cookiejar" in headers || "taskcookiescope" in headers) {
+                    "internal header leaked"
+                } else headers["cookie"] ?: "none"
+                return newFixedLengthResponse(Response.Status.OK, "text/plain", echo).apply {
+                    addHeader("Set-Cookie", "sid=${session.uri.drop(1)}; Path=/")
+                }
+            }
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.listeningPort}"
+        val before = CookieStore.getCookie(base)
+        try {
+            TaskCookieStore.configure(task.id, true)
+            val source = AutoTask.buildSource(task)
+            val manual = AutoTask.buildSource(task.copy(enabledCookieJar = false))
+            val headers = mapOf("cOoKiEjAr" to "1")
+            suspend fun request(source: BookSource, path: String) = AnalyzeUrl(
+                """$base/$path,{"followRedirects":true}""",
+                source = source,
+                headerMapF = headers
+            ).getStrResponseAwait().body
+            source.cookieStore.setCookie(base, "sid=start")
+            assertEquals("sid=start", request(source, "okhttp"))
+            assertEquals("sid=okhttp", source.get("$base/jsoup", headers).body())
+            assertEquals("sid=jsoup", source.getCookie(base))
+            assertEquals("none", request(manual, "off"))
+            assertEquals("none", manual.get("$base/manual", headers).body())
+            assertEquals("sid=jsoup", manual.getCookie(base))
+            assertEquals(before, CookieStore.getCookie(base))
+
+            val tag = TaskCookieRequest(requireNotNull(source.taskCookies), base.toHttpUrl(), "auth=a")
+            val initial = Request.Builder().url(base).tag(TaskCookieRequest::class.java, tag).build()
+            val loaded = CookieManager.loadRequest(initial)
+            assertEquals("sid=jsoup; auth=a", loaded.header("Cookie"))
+            val next = loaded.newBuilder().url("https://elsewhere.invalid/").build()
+            assertNull(CookieManager.loadRequest(next).header("Cookie"))
+        } finally {
+            server.stop()
+            TaskCookieStore.configure(task.id, false)
+        }
+    }
+
+    @Test
+    fun isolatedWebViewUsesAPrivateProfileOrFailsBeforeLoading() = runBlocking(Dispatchers.IO) {
+        val task = AutoTaskRule()
+        val url = "https://task-${UUID.randomUUID()}.invalid/"
+        TaskCookieStore.configure(task.id, true)
+        try {
+            val source = AutoTask.buildSource(task)
+            source.cookieStore.setCookie(url, "sid=task")
+            suspend fun page(source: BookSource) = BackstageWebView(
+                source = source, tag = source.getKey(), url = url,
+                html = "<html><body>local</body></html>",
+                javaScript = "var seen = document.cookie; document.cookie = 'sid=web'; 'seen=' + seen",
+                timeout = 15000
+            ).getStrResponse().body
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                assertEquals("seen=sid=task", page(source))
+                assertEquals("sid=web", source.getCookie(url))
+                assertEquals("seen=", page(AutoTask.buildSource(task.copy(enabledCookieJar = false))))
+                assertEquals("sid=web", source.getCookie(url))
+                assertTrue(android.webkit.CookieManager.getInstance().getCookie(url).isNullOrBlank())
+            } else {
+                val failure = runCatching { page(source) }.exceptionOrNull()
+                assertTrue(failure is IllegalStateException && failure.message.orEmpty().contains("WebView"))
+            }
+            assertEquals("", CookieStore.getCookie(url))
+        } finally {
+            TaskCookieStore.configure(task.id, false)
+        }
+    }
 
     @Test
     fun diagnosticsRespectTheSwitchAndWriteOnlyAggregates() = runBlocking(Dispatchers.IO) {

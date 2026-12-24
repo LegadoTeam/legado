@@ -1815,6 +1815,7 @@
     <string name="auto_task_header">Request headers</string>
     <string name="auto_task_js_lib">Shared JavaScript library</string>
     <string name="auto_task_concurrent_rate">Concurrent rate</string>
+    <string name="auto_task_isolate_cookies">Isolate task cookies on this device (turning off clears them)</string>
     <string name="auto_task_cookie_jar">Cookie jar</string>
     <string name="auto_task_name_required">Enter a task name</string>
     <string name="auto_task_cron_invalid">Enter a valid five-field cron schedule</string>

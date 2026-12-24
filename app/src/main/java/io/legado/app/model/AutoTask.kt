@@ -6,6 +6,7 @@ import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.CacheManager
+import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
@@ -99,6 +100,7 @@ object AutoTask {
         return name to ((action["bookAuthor"] as? String).orEmpty())
     }
 
+    @Synchronized
     fun buildSource(task: AutoTaskRule): BookSource {
         return BookSource(
             bookSourceUrl = "$SOURCE_KEY:${task.id}",
@@ -111,6 +113,7 @@ object AutoTask {
             jsLib = task.jsLib
             concurrentRate = task.concurrentRate
             enabledCookieJar = task.enabledCookieJar
+            isolatedCookies = TaskCookieStore.forTask(task.id, task.enabledCookieJar)
         }
     }
 
@@ -149,7 +152,11 @@ object AutoTask {
         return appDb.autoTaskRuleDao.getById(id)
     }
 
-    fun upsert(rule: AutoTaskRule, context: Context = appCtx): AutoTaskRule {
+    fun upsert(
+        rule: AutoTaskRule,
+        context: Context = appCtx,
+        isolateCookies: Boolean? = null
+    ): AutoTaskRule {
         val saved = synchronized(this) {
             all()
             val existing = appDb.autoTaskRuleDao.getById(rule.id)
@@ -166,6 +173,7 @@ object AutoTask {
                 )
             }
             appDb.autoTaskRuleDao.upsert(value)
+            isolateCookies?.let { TaskCookieStore.configure(value.id, it) }
             value
         }
         AutoTaskScheduler.refresh(context)
@@ -191,6 +199,7 @@ object AutoTask {
         synchronized(this) {
             all()
             appDb.autoTaskRuleDao.deleteByIds(ids)
+            ids.forEach { TaskCookieStore.configure(it, false) }
         }
         AutoTaskScheduler.refresh(context)
     }

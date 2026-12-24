@@ -21,6 +21,7 @@ import io.legado.app.base.BaseFragment
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.databinding.FragmentWebViewLoginBinding
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.lib.theme.accentColor
@@ -34,6 +35,8 @@ import io.legado.app.utils.snackbar
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import androidx.core.net.toUri
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.help.webView.beforeTaskPage
+import io.legado.app.help.webView.saveTaskPage
 import io.legado.app.help.webView.toWebViewRequestConfig
 import splitties.views.bottomPadding
 
@@ -80,10 +83,14 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun initWebView(source: BaseSource) {
-        val webView = WebViewPool.acquire(requireContext()).let {
-            pooledWebView = it
-            it.realWebView
+        val lease = runCatching {
+            WebViewPool.acquireForSource(requireContext(), source)
+        }.getOrElse {
+            binding.root.longSnackbar(it.message ?: "WebView 初始化失败")
+            return
         }
+        pooledWebView = lease
+        val webView = lease.realWebView
         webView.onResume()
         binding.webViewContainer.addView(webView)
         currentWebView = webView
@@ -94,17 +101,22 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
             loadWithOverviewMode = true
             userAgentString = requestConfig.userAgent
         }
-        val cookieManager = CookieManager.getInstance()
+        val task = source.taskCookies
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                val cookie = cookieManager.getCookie(url)
-                CookieStore.setCookie(source.getKey(), cookie)
+                if (task == null) {
+                    CookieStore.setCookie(source.getKey(), CookieManager.getInstance().getCookie(url))
+                }
                 super.onPageStarted(view, url, favicon)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                val cookie = cookieManager.getCookie(url)
-                CookieStore.setCookie(source.getKey(), cookie)
+                if (view !== currentWebView) return
+                if (task == null) {
+                    CookieStore.setCookie(source.getKey(), CookieManager.getInstance().getCookie(url))
+                } else {
+                    task.saveTaskPage(webView, url)
+                }
                 if (checking) {
                     activity?.finish()
                 }
@@ -165,7 +177,11 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
         val requestConfig = viewModel.headerMap.toWebViewRequestConfig(AppConfig.userAgent)
         currentWebView?.apply {
             settings.userAgentString = requestConfig.userAgent
-            loadUrl(absoluteUrl, requestConfig.additionalHeaders)
+            val view = this
+            // A second load checks the login the user just completed in this profile.
+            source.taskCookies.takeUnless { checking }.beforeTaskPage(view, absoluteUrl) {
+                if (currentWebView === view) view.loadUrl(absoluteUrl, requestConfig.additionalHeaders)
+            }
         }
     }
 

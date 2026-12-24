@@ -15,7 +15,8 @@ import io.legado.app.help.ConcurrentRateLimiter.Companion.updateConcurrentRate
 import io.legado.app.help.JsExtensions
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.crypto.SymmetricCryptoAndroid
-import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.cookieStore
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.getShareScope
 import io.legado.app.help.source.getSharedGlobalStateKey
@@ -226,6 +227,7 @@ interface BaseSource : JsExtensions {
      */
     @JavascriptInterface
     fun getLoginHeader(): String? {
+        taskCookies?.let { return it.loginHeader }
         return CacheManager.get("loginHeader_${getKey()}")
     }
 
@@ -241,14 +243,18 @@ interface BaseSource : JsExtensions {
         val headerMap = GSON.fromJsonObject<Map<String, String>>(header).getOrNull()
         val cookie = headerMap?.get("Cookie") ?: headerMap?.get("cookie")
         cookie?.let {
-            CookieStore.replaceCookie(getKey(), it)
+            cookieStore.replaceCookie(getKey(), it)
+        }
+        taskCookies?.let {
+            it.loginHeader = header
+            return
         }
         CacheManager.put("loginHeader_${getKey()}", header)
     }
 
     fun removeLoginHeader() {
-        CacheManager.delete("loginHeader_${getKey()}")
-        CookieStore.removeCookie(getKey())
+        taskCookies?.let { it.loginHeader = null } ?: CacheManager.delete("loginHeader_${getKey()}")
+        cookieStore.removeCookie(getKey())
     }
 
     /**
@@ -417,7 +423,7 @@ interface BaseSource : JsExtensions {
             bindings["source"] = this
             bindings["sourceApi"] = this
             bindings["baseUrl"] = getKey()
-            bindings["cookie"] = CookieStore
+            bindings["cookie"] = cookieStore
             bindings["cache"] = CacheManager
             bindings.apply(bindingsConfig)
         }

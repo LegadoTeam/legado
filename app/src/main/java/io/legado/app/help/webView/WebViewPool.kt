@@ -8,6 +8,12 @@ import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import io.legado.app.constant.AppLog
+import io.legado.app.data.entities.BaseSource
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.rss.read.VisibleWebView
 import io.legado.app.utils.setDarkeningAllowed
@@ -20,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import splitties.init.appCtx
 import java.util.Stack
+import java.util.UUID
 import kotlin.math.max
 import kotlin.random.Random
 
@@ -67,10 +74,67 @@ object WebViewPool {
         return pooledWebView
     }
 
+    private const val TASK_PROFILE_PREFIX = "legado_task_"
+    private var cleanedTaskProfiles = false
+
+    // Task pages must never borrow from or return to the default browser profile.
+    @Synchronized
+    internal fun acquireForSource(
+        context: Context,
+        source: BaseSource?,
+        forBackground: Boolean = false
+    ): PooledWebView {
+        if (source.taskCookies == null) return acquire(context, forBackground)
+        check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            "当前系统 WebView 不支持隔离 Cookie，请更新系统 WebView"
+        }
+        // Recover profiles left after process death or providers deferring deletion.
+        if (!cleanedTaskProfiles) {
+            ProfileStore.getInstance().allProfileNames
+                .filter { it.startsWith(TASK_PROFILE_PREFIX) }
+                .forEach(::deleteTaskProfile)
+            cleanedTaskProfiles = true
+        }
+        val profile = TASK_PROFILE_PREFIX + UUID.randomUUID()
+        val view = VisibleWebView(MutableContextWrapper(context))
+        try {
+            WebViewCompat.setProfile(view, profile)
+            preInitWebView(view)
+            view.settings.setDarkeningAllowed(AppConfig.isNightTheme)
+            return PooledWebView(view, generateId()).also {
+                it.taskProfile = profile
+                it.isInUse = true
+                inUsePool[it.id] = it
+            }
+        } catch (error: Throwable) {
+            view.destroy()
+            deleteTaskProfile(profile)
+            throw error
+        }
+    }
+
+    private fun deleteTaskProfile(name: String) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { ProfileStore.getInstance().deleteProfile(name) }.onFailure {
+                AppLog.put("清理任务 WebView 配置失败", it)
+            }
+        }
+    }
+
     // 释放WebView回池
     @Synchronized
     fun release(pooledWebView: PooledWebView) {
         if (inUsePool.remove(pooledWebView.id) == null) return
+        pooledWebView.taskProfile?.let { profile ->
+            pooledWebView.realWebView.run {
+                (parent as? ViewGroup)?.removeView(this)
+                stopLoading()
+                destroy()
+            }
+            pooledWebView.isInUse = false
+            deleteTaskProfile(profile)
+            return
+        }
         val recycleGeneration = ++pooledWebView.recycleGeneration
         val recycleUrl = "$BLANK_HTML?legado-recycle=$recycleGeneration"
         // 重置WebView状态
