@@ -300,27 +300,39 @@ object BookListImportCoordinator {
                 val resolved = result.book
                 val existing = appDb.bookDao.getBook(resolved.name, resolved.author)
                 if (existing != null && !existing.isImportPending) {
+                    // 书架上已有这本书，跳过，不计入成功也不计入失败
                     appDb.bookDao.delete(current)
-                } else {
+                    return
+                }
+                var abandoned = false
+                val saved = kotlin.runCatching {
                     val targetGroup = current.group
                     resolved.group = targetGroup
                     resolved.order = appDb.bookDao.minOrder - 1
-                    kotlin.runCatching {
-                        appDb.runInTransaction {
-                            appDb.bookDao.delete(current)
-                            resolved.savePreservingCustomCoverUrl()
+                    appDb.runInTransaction {
+                        // 落库前再确认占位书还在：用户可能刚好手动添加了同名同作者的书，
+                        // 占位书已被顶掉，此时必须放弃，否则会反过来覆盖用户刚加的书
+                        val stillPlaceholder = appDb.bookDao.getBook(current.bookUrl)
+                        if (stillPlaceholder == null || !stillPlaceholder.isImporting) {
+                            abandoned = true
+                            return@runInTransaction
                         }
-                    }.onFailure {
-                        AppLog.put("保存导入书籍<${resolved.name}>失败\n${it.localizedMessage}", it)
-                        current.removeType(BookType.importing)
-                        current.addType(BookType.importFailed)
-                        current.canUpdate = false
-                        appDb.bookDao.update(current)
-                        failure.incrementAndGet()
-                        return
+                        appDb.bookDao.delete(stillPlaceholder)
+                        resolved.savePreservingCustomCoverUrl()
                     }
+                }.onFailure {
+                    AppLog.put("保存导入书籍<${resolved.name}>失败\n${it.localizedMessage}", it)
+                    current.removeType(BookType.importing)
+                    current.addType(BookType.importFailed)
+                    current.canUpdate = false
+                    appDb.bookDao.update(current)
+                }.isSuccess
+                if (abandoned) return
+                if (saved) {
+                    success.incrementAndGet()
+                } else {
+                    failure.incrementAndGet()
                 }
-                success.incrementAndGet()
             }
         }
     }

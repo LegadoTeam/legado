@@ -342,10 +342,11 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                 }
                 existingNames.add(name)
+                // 只在名称实际变化时写入，避免每次开库都重复写 SharedPreferences
                 if (groupId == BookGroup.IdImporting) {
-                    AppConfig.importingGroupName = name
+                    if (AppConfig.importingGroupName != name) AppConfig.importingGroupName = name
                 } else {
-                    AppConfig.importFailedGroupName = name
+                    if (AppConfig.importFailedGroupName != name) AppConfig.importFailedGroupName = name
                 }
             }
             // 老版本升级时把两个分组排到「全部」之后，只迁移一次；

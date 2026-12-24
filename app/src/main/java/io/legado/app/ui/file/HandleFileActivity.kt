@@ -190,6 +190,8 @@ class HandleFileActivity :
                         val file = data?.second as? File
                         if (file != null) {
                             share(file, data.third)
+                        } else {
+                            toastOnUi(R.string.share_content_unsupported)
                         }
                         finish()
                     }

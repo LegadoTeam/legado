@@ -19,6 +19,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookshelfBook
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.flow.Flow
@@ -68,8 +69,6 @@ interface BookDao {
             AS hasUserGroup,
         latestChapterTime, durChapterTime, `order`, persistedCoverUrl
         FROM books WHERE type & ${BookType.notShelf} = 0
-        AND type & ${BookType.importing} = 0
-        AND type & ${BookType.importFailed} = 0
         """
     )
     fun flowBookshelfBooks(): Flow<List<BookshelfBook>>
@@ -187,7 +186,8 @@ interface BookDao {
     fun getBookByOrigin(name: String, origin: String): Book?
 
     @get:Query(
-        "select count(bookUrl) from books where (SELECT sum(groupId) FROM book_groups) " +
+        "select count(bookUrl) from books " +
+            "where (SELECT sum(groupId) FROM book_groups) & `group` = 0 " +
             "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
     )
     val noGroupSize: Int
@@ -290,16 +290,32 @@ interface BookDao {
         where books.name = :name and books.author = :author and books.bookUrl != :newBookUrl""")
     fun getReplacedMemoBookUrl(name: String, author: String, newBookUrl: String): String?
 
+    /**
+     * 用户手动添加的书与某本书单导入占位书同名同作者时，(name, author) 唯一索引会让
+     * REPLACE 直接顶掉占位书。这里先取出将被顶掉的占位书，插入后停掉它的后台导入任务。
+     */
+    @Query(
+        "select bookUrl from books where name = :name and author = :author " +
+            "and bookUrl != :newBookUrl and type & ${BookType.importing} > 0"
+    )
+    fun getReplacedImportingBookUrl(name: String, author: String, newBookUrl: String): String?
+
     @Transaction
     fun insert(vararg book: Book) {
+        val replacedImporting = arrayListOf<String>()
         book.forEach { item ->
             // The existing name/author unique index can replace a different URL on import.
             val previousMemoOwner = getReplacedMemoBookUrl(item.name, item.author, item.bookUrl)
+            getReplacedImportingBookUrl(item.name, item.author, item.bookUrl)
+                ?.let(replacedImporting::add)
             insertRows(item)
             if (previousMemoOwner != null) {
                 copyNewerMemo(previousMemoOwner, item.bookUrl)
                 deleteMemo(previousMemoOwner)
             }
+        }
+        if (replacedImporting.isNotEmpty()) {
+            BookListImportCoordinator.cancelImport(replacedImporting)
         }
     }
 
