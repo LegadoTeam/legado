@@ -107,7 +107,7 @@ class ImportDataDialog() : DialogFragment() {
             okButton {
                 val input = binding.editView.text?.toString().orEmpty()
                 if (input.isBlank()) {
-                    context.toastOnUi(R.string.local_password_wrong)
+                    requireContext().toastOnUi(R.string.local_password_wrong)
                     showPasswordInput(state, wrong = true)
                     return@okButton
                 }

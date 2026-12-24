@@ -28,18 +28,19 @@ abstract class BaseAssociationViewModel(application: Application) : BaseViewMode
 }
 
 internal fun readFirstJsonObject(input: java.io.InputStream): Map<String, *>? {
-    val element = runCatching { GSON.fromJson(input, JsonElement::class.java) }.getOrNull()
-        ?: return null
+    val element = runCatching {
+        input.bufferedReader().use { GSON.fromJson(it, JsonElement::class.java) }
+    }.getOrNull() ?: return null
     val obj = when {
         element.isJsonArray -> element.asJsonArray.firstOrNull()
             ?.takeIf { it.isJsonObject }?.asJsonObject
         element.isJsonObject -> element.asJsonObject
         else -> null
     } ?: return null
-    return runCatching {
-        @Suppress("UNCHECKED_CAST")
-        GSON.fromJson(obj, Map::class.java) as? Map<String, *>
-    }.getOrNull()
+    // jsonImportType 仅依赖键名与字符串型 type 字段
+    return obj.entrySet().associate { entry ->
+        entry.key to entry.value.takeIf { it.isJsonPrimitive }?.asString
+    }
 }
 
 internal fun readFirstJsonObject(file: File): Map<String, *>? =

@@ -22,6 +22,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.association.ImportHighlightRuleDialog
+import io.legado.app.ui.association.showImportHighlightRuleDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.highlight.edit.HighlightRuleEditDialog
 import io.legado.app.ui.widget.SelectActionBar

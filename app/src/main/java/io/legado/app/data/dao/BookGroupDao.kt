@@ -35,12 +35,7 @@ interface BookGroupDao {
                 and type & ${BookType.importing} = 0
                 and type & ${BookType.importFailed} = 0
             ))
-            or (groupId = -1 and exists (
-                select 1 from books
-                where type & ${BookType.notShelf} = 0
-                and type & ${BookType.importing} = 0
-                and type & ${BookType.importFailed} = 0
-            ))
+            or groupId = -1
             or (groupId = -2 and exists (
                 select 1 from books
                 where type & ${BookType.local} > 0

@@ -14,6 +14,7 @@ import io.legado.app.help.book.removeType
 import io.legado.app.help.book.savePreservingCustomCoverUrl
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.utils.longToastOnUi
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CoroutineScope
@@ -220,6 +221,7 @@ object BookListImportCoordinator {
         val resolved = searchBook(book.name, book.author)
         val current = appDb.bookDao.getBook(book.bookUrl)
             ?: throw NoStackTraceException("书籍已删除")
+        require(current.isImportFailed) { "书籍状态已变更" }
         cancelImport(listOf(book.bookUrl))
         val existing = appDb.bookDao.getBook(resolved.name, resolved.author)
         if (existing != null && !existing.isImportPending) {

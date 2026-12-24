@@ -21,7 +21,7 @@ import io.legado.app.utils.visible
 /**
  * 书单导入前的勾选与预览窗口。确认后立即关闭，后台继续加载书籍。
  */
-class ImportBookListDialog : BaseDialogFragment(R.layout.dialog_recycler_view) {
+class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
 
     constructor(items: List<BookListItem>, groupId: Long) : this() {
         arguments = Bundle().apply {
