@@ -303,8 +303,10 @@ class ReadAloudControls(
             (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()),
         )
         val scale = width / 288f.dpToPx()
-        // 高度沿用控件原本的宽高比（6 : 1）等比跟随宽度：宽度按用户设置变大，控件形状不变
-        val height = (width / BAR_WIDTH_HEIGHT_RATIO).roundToInt().coerceAtLeast(1)
+        // 首版高度取「用户宽度 ÷ 6」，长条实际显示宽度是「用户宽度 × 0.74」，
+        // 所以外形是 4.44 : 1（288 → 213 × 48）；宽度恢复成用户全宽后，
+        // 高度按同一外形放大（288 → 288 × 65），既不拉长也不压扁
+        val height = (width / BAR_LEGACY_SHRINK / BAR_LEGACY_DIVISOR).roundToInt().coerceAtLeast(1)
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
@@ -720,7 +722,10 @@ class ReadAloudControls(
 }
 
 /** 控件宽度与高度的比例：宽度变化时高度等比跟随，避免长条被拉扁。 */
-private const val BAR_WIDTH_HEIGHT_RATIO = 6f
+/** 首版长条宽度相对用户设置值的收窄系数，和下面的除数一起决定控件外形。 */
+private const val BAR_LEGACY_SHRINK = .74f
+/** 首版高度取「用户宽度 ÷ 6」，配合收窄系数即 4.44 : 1 的外形。 */
+private const val BAR_LEGACY_DIVISOR = 6f
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(
