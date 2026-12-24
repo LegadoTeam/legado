@@ -48,6 +48,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -145,6 +146,45 @@ class AutoTaskBatchInstrumentedTest {
     }
 
     @Test
+    fun removingLoginHeaderClearsOnlyTheSelectedTaskAcrossHosts() {
+        val task = AutoTaskRule()
+        val other = AutoTaskRule()
+        val site = "https://task-${UUID.randomUUID()}.invalid/"
+        val api = "https://api-${UUID.randomUUID()}.invalid/api/data".toHttpUrl()
+        try {
+            TaskCookieStore.configure(task.id, true)
+            TaskCookieStore.configure(other.id, true)
+            CookieStore.setCookie(site, "sid=normal")
+            val source = AutoTask.buildSource(task)
+            val peer = AutoTask.buildSource(other)
+            source.putLoginHeader("""{"Cookie":"login=task"}""")
+            peer.putLoginHeader("""{"Cookie":"login=peer"}""")
+            source.cookieStore.setCookie(site, "sid=task")
+            peer.cookieStore.setCookie(site, "sid=peer")
+            requireNotNull(source.taskCookies).save(api, Headers.Builder()
+                .add("Set-Cookie", "path=local; Path=/api; Secure; Max-Age=600")
+                .add("Set-Cookie", "session=local; Path=/")
+                .build())
+            assertEquals("path=local; session=local", source.getCookie(api.toString()))
+
+            AutoTask.buildSource(task.copy(enabledCookieJar = false)).removeLoginHeader()
+            val cleared = AutoTask.buildSource(task)
+            assertTrue(cleared.taskCookies != null)
+            assertNull(cleared.getLoginHeader())
+            assertEquals("", cleared.getCookie(cleared.getKey()))
+            assertEquals("", source.getCookie(site))
+            assertEquals("", cleared.getCookie(api.toString()))
+            assertEquals("login=peer", peer.getLoginHeaderMap()?.get("Cookie"))
+            assertEquals("sid=peer", peer.getCookie(site))
+            assertEquals("sid=normal", CookieStore.getCookie(site))
+        } finally {
+            TaskCookieStore.configure(task.id, false)
+            TaskCookieStore.configure(other.id, false)
+            CookieStore.removeCookie(site)
+        }
+    }
+
+    @Test
     fun isolatedHttpAndJsoupRespectTheJarSwitchAndRedirectTarget() = runBlocking(Dispatchers.IO) {
         val task = AutoTaskRule()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
@@ -217,14 +257,22 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("sid=site", tag.load(first.newBuilder().url(sibling).build()).header("Cookie"))
 
             val seed = jar.webCookies(url.toString())
+            val home = "https://reader.example.org/home".toHttpUrl()
+            assertEquals(seed, jar.webCookies(home.toString()))
+            assertEquals(listOf(seed.last()), jar.webCookies("http://reader.example.org/home"))
+            assertEquals(listOf(seed.last()), jar.webCookies(sibling))
+            assertTrue(jar.webCookies("https://other.invalid/home").isEmpty())
             val parsed = seed.map { requireNotNull(Cookie.parse(url, it)) }
             val privateCookie = parsed.first()
             assertTrue(privateCookie.hostOnly && privateCookie.secure && privateCookie.httpOnly)
             assertTrue(privateCookie.persistent)
             assertEquals("/private", privateCookie.path)
+            val afterHome = jar.savePageCookies(home, listOf(seed.last()), parsed)
+            assertTrue(privateCookie in afterHome)
+            assertEquals("sid=private; sid=site", jar.getCookie(url.toString()))
             jar.savePageCookies(url, listOf(
                 "sid=page; Domain=reader.example.org; Path=/private; Max-Age=7200", seed.last()
-            ), parsed)
+            ), afterHome)
             assertEquals("sid=page; sid=site", jar.getCookie(url.toString()))
             assertEquals("sid=site", jar.getCookie(child))
             assertEquals("sid=site", jar.getCookie("http://reader.example.org/private/page"))
@@ -241,6 +289,33 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("", jar.getKey(url.toString(), "short"))
         } finally {
             TaskCookieStore.configure(id, false)
+        }
+    }
+
+    @Test
+    fun failedRuleWritePreservesTheOriginalRuleAndItsLogin() {
+        val task = AutoTaskRule(enable = false, script = "'first'")
+        val replacement = task.copy(script = "'replacement'")
+        val site = "https://reader.example.org/"
+        try {
+            AutoTask.upsert(task, context, isolateCookies = true)
+            val source = AutoTask.buildSource(task)
+            source.cookieStore.setCookie(site, "sid=first")
+            source.putLoginHeader("""{"Cookie":"login=first"}""")
+            val failure = runCatching {
+                AutoTask.replaceRules(listOf(replacement)) {
+                    appDb.autoTaskRuleDao.upsert(replacement)
+                    error("simulated write failure")
+                }
+            }.exceptionOrNull()
+            assertEquals("simulated write failure", failure?.message)
+            val saved = requireNotNull(AutoTask.get(task.id))
+            assertEquals(task.script, saved.script)
+            val retained = AutoTask.buildSource(saved)
+            assertEquals("sid=first", retained.getCookie(site))
+            assertEquals("login=first", retained.getLoginHeaderMap()?.get("Cookie"))
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
         }
     }
 
@@ -274,6 +349,46 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("", fromBackup.getCookie(url))
         } finally {
             AutoTask.delete(listOf(task.id), context)
+        }
+    }
+
+    @Test
+    fun isolatedWebViewMatchesEachSubresourcePathIndependently() = runBlocking(Dispatchers.IO) {
+        assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+        assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO))
+        val task = AutoTaskRule()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val seen = if (session.headers["cookie"] == "sid=api") "api" else "none"
+                return if (session.uri == "/home") {
+                    newFixedLengthResponse(Response.Status.OK, "text/html", """
+                        <script>window.seen = '$seen'</script>
+                        <script src="/api/data.js"></script>
+                        <script src="/api-extra.js"></script>
+                    """.trimIndent())
+                } else {
+                    newFixedLengthResponse(Response.Status.OK, "application/javascript",
+                        "window.seen += '|$seen';")
+                }
+            }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            TaskCookieStore.configure(task.id, true)
+            val source = AutoTask.buildSource(task)
+            requireNotNull(source.taskCookies).save(base.toHttpUrl(), Headers.Builder()
+                .add("Set-Cookie", "sid=api; Path=/api; HttpOnly").build())
+            val result = BackstageWebView(
+                source = source, tag = source.getKey(), url = "$base/home",
+                javaScript = "window.seen", timeout = 15000
+            ).getStrResponse()
+            assertEquals("none|api|none", result.body)
+            assertEquals("", source.getCookie("$base/home"))
+            assertEquals("sid=api", source.getCookie("$base/api/data.js"))
+        } finally {
+            server.stop()
+            TaskCookieStore.configure(task.id, false)
         }
     }
 

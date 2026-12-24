@@ -105,9 +105,14 @@ internal class TaskCookieStore private constructor(
         if (all.size != kept.size) saveServerCookies(kept)
     }
 
-    private fun matching(url: String): List<Cookie> {
+    private fun matching(url: String, allPaths: Boolean = false): List<Cookie> {
         val target = url.toHttpUrlOrNull() ?: return emptyList()
-        return serverCookies().filter { it.matches(target) }.sortedByDescending { it.path.length }
+        return serverCookies().filter { cookie ->
+            // A profile also serves subresources and later navigations. Ignore only
+            // the initial path when selecting seeds, never change the stored Path.
+            val candidate = if (allPaths) cookie.newBuilder().path("/").build() else cookie
+            candidate.matches(target)
+        }.sortedByDescending { it.path.length }
     }
 
     private fun combinedHeader(url: String, explicit: String?): String? = synchronized(lock) {
@@ -128,9 +133,9 @@ internal class TaskCookieStore private constructor(
 
     internal fun webCookies(url: String): List<String> = synchronized(lock) {
         if (!active() || !automatic) return@synchronized emptyList()
-        val server = matching(url)
+        val server = matching(url, allPaths = true)
         val values = manual(url)
-        server.forEach { values.remove(it.name) }
+        server.filter { it.path == "/" }.forEach { values.remove(it.name) }
         server.map { it.toString() } + values.map { (name, value) -> "$name=$value; Path=/" }
     }
 
@@ -148,7 +153,8 @@ internal class TaskCookieStore private constructor(
         if (!automatic) return emptyList()
         val cookies = headers.mapNotNull { Cookie.parse(url, it) }.filter { it.matches(url) }
         update(url, cookies, previous)
-        return cookies
+        // The current URL cannot tell us if the profile still holds other paths.
+        return cookies + previous.filterNot { it.matches(url) }
     }
 
     private fun update(

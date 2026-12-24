@@ -210,8 +210,12 @@ object AutoTask {
             if (TaskCookieStore.forTask(id, false) == null) return@mapNotNull null
             id.takeIf { appDb.autoTaskRuleDao.getById(id)?.identity() != incoming.identity() }
         }
-        TaskCookieStore.rotate(replaced)
-        write()
+        appDb.runInTransaction {
+            // A failed write leaves login data untouched. Persist the fresh scopes
+            // before Room publishes the changes, rolling back if rotation fails.
+            write()
+            TaskCookieStore.rotate(replaced)
+        }
     }
 
     fun delete(ids: Collection<String>, context: Context = appCtx) {

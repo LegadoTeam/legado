@@ -253,7 +253,12 @@ interface BaseSource : JsExtensions {
     }
 
     fun removeLoginHeader() {
-        taskCookies?.let { it.loginHeader = null } ?: CacheManager.delete("loginHeader_${getKey()}")
+        // A task's key identifies the task, not the hosts used by its login script.
+        taskCookies?.let {
+            it.clear()
+            return
+        }
+        CacheManager.delete("loginHeader_${getKey()}")
         cookieStore.removeCookie(getKey())
     }
 
