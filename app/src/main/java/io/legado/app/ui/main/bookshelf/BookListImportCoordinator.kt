@@ -8,6 +8,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.addType
+import io.legado.app.help.book.isImportFailed
 import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isImporting
 import io.legado.app.help.book.removeType
