@@ -627,8 +627,6 @@ class ReadAloudControls(
         if (cover.width <= 0 || cover.height <= 0) return
         pendingReturnBounds = bounds
         pendingReturnAngle = angle
-        // 过渡期间真实小封面让位给承载层上的圆形，避免重复出现两张封面
-        cover.alpha = 0f
         freezeRotationForTransition()
         returnCoverAnimator?.cancel()
         // 胶囊刚被一次性展开到位，视图的实际宽度与位置要等这一轮布局才更新；
@@ -674,15 +672,15 @@ class ReadAloudControls(
         val cover = binding.ivCapsuleCover
         // 飞行期间不再重新定位控件，落点一旦算好就固定住
         returnTransitionActive = true
-        // 圆形画在窗口根视图上：页面内部布局（内边距、状态栏变化）挪不动它，落点才不会偏
-        val host = (bar.rootView as? ViewGroup) ?: parent
         returnCoverAnimator?.cancel()
         val animator = CircleCoverTransition.animate(
-            container = host,
+            container = parent,
             drawable = cover.drawable,
             fromScreen = bounds,
             toScreen = CircleCoverTransition.screenBounds(cover),
             angle = pendingReturnAngle,
+            // 第一帧圆形已经落在原位，这时才把真实小封面藏起来，避免闪白
+            onFirstFrame = { cover.alpha = 0f },
         ) {
             returnCoverAnimator = null
             returnTransitionActive = false

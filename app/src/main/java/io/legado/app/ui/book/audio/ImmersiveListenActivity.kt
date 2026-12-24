@@ -203,7 +203,9 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
+        // 进入过渡还没走完就退出：取消后要把大封面恢复可见，否则留下一张空白封面
         coverEntryAnimator?.cancel()
+        subtitlePager.coverBinding.ivCover.alpha = 1f
         // 冻结大封面旋转并把当前角度与居中位置交给阅读页，由纯圆形过渡缩回小封面
         val angle = coverRotationController?.currentAngle ?: 0f
         coverRotationController?.setSuspended(true)
@@ -217,16 +219,33 @@ class ImmersiveListenActivity :
     }
 
     /**
-     * 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。
-     *
-     * 承载圆形的那一层挂到窗口根视图（DecorView）上，并且只在两帧之间增删：
-     * 若在测量/布局过程中给正在遍历子 View 的 ViewGroup 增删子 View，
-     * 它会继续用缓存的子 View 数量去取（根 ConstraintLayout 报
-     * "Index 9 out of bounds for length 9"，ContentFrameLayout 直接取到 null 子 View 崩掉）。
+     * 圆形过渡专用的覆盖层：随页面创建一次，之后只往里加/减那个圆形，
+     * 不再给页面里的任何布局增删子 View（在测量/布局过程中增删会让对方按缓存的
+     * 子 View 数量取值，直接越界或读到 null）。覆盖层与根布局同一坐标系，
+     * 圆形的起止位置和以前完全一致。
      */
+    private var transitionOverlay: FrameLayout? = null
+
+    private fun ensureTransitionOverlay(): FrameLayout? {
+        transitionOverlay?.let { return it }
+        val content = binding.root.parent as? ViewGroup ?: return null
+        val overlay = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            isClickable = false
+            isFocusable = false
+        }
+        content.addView(overlay)
+        transitionOverlay = overlay
+        return overlay
+    }
+
+    /** 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。 */
     private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
         val cover = subtitlePager.coverBinding.ivCover
-        cover.alpha = 0f
+        // 放到两帧之间启动：圆形只能在没有遍历视图树的时候加入覆盖层
         if (cover.width > 0 && cover.height > 0) {
             cover.post { runCircleCoverEntry(bounds, angle) }
         } else {
@@ -236,23 +255,23 @@ class ImmersiveListenActivity :
 
     private fun runCircleCoverEntry(bounds: IntArray, angle: Float) {
         val cover = subtitlePager.coverBinding.ivCover
+        val overlay = ensureTransitionOverlay()
         fun releaseCover() {
             cover.alpha = 1f
             coverRotationController?.setSuspended(false)
         }
-        if (isFinishing || isDestroyed || cover.width <= 0 || cover.height <= 0) {
+        if (overlay == null || isFinishing || isDestroyed || cover.width <= 0 || cover.height <= 0) {
             releaseCover()
             return
         }
-        // 根视图是装饰窗口，位置与窗口对齐且不参与页面内部布局，增删圆形不会影响任何布局测量
-        val host = (binding.root.rootView as? ViewGroup) ?: binding.root
         coverEntryAnimator?.cancel()
         val animator = CircleCoverTransition.animate(
-            container = host,
+            container = overlay,
             drawable = cover.drawable,
             fromScreen = bounds,
             toScreen = CircleCoverTransition.screenBounds(cover),
             angle = angle,
+            onFirstFrame = { cover.alpha = 0f },
         ) {
             coverEntryAnimator = null
             releaseCover()
@@ -313,6 +332,8 @@ class ImmersiveListenActivity :
             }
         }
         BaseReadAloudService.immersiveListenActive = true
+        // 先把圆形过渡的覆盖层建好，之后只在它内部增删圆形
+        ensureTransitionOverlay()
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
             AudioPlay.pause(this)
         }

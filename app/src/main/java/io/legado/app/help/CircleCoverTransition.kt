@@ -24,6 +24,7 @@ object CircleCoverTransition {
         fromScreen: IntArray,
         toScreen: IntArray,
         angle: Float,
+        onFirstFrame: (() -> Unit)? = null,
         onEnd: () -> Unit,
     ): Animator? {
         if (fromScreen.size != 4 || toScreen.size != 4) return null
@@ -53,11 +54,17 @@ object CircleCoverTransition {
             pivotY = fromSize / 2f
         }
         container.addView(ghost)
+        var firstFrame = true
         return ValueAnimator.ofFloat(0f, 1f).apply {
             duration = DURATION_MS
             // MD3 强调减速曲线：起步利落、收尾柔和，避免匀速感
             interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
             addUpdateListener {
+                // 第一帧圆形已经在原位置画出来了，这时才让原封面让位，避免中间闪白
+                if (firstFrame) {
+                    firstFrame = false
+                    onFirstFrame?.invoke()
+                }
                 val t = it.animatedValue as Float
                 // 缩放以中心为支点，因此必须插值中心位置，再减去未缩放时的半宽
                 val centerX = fromCenterX + (toCenterX - fromCenterX) * t
