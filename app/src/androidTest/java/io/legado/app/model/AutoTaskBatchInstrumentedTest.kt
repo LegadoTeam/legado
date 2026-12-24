@@ -413,6 +413,15 @@ class AutoTaskBatchInstrumentedTest {
                 assertEquals("sid=web", source.getCookie(url))
                 assertEquals("seen=", page(AutoTask.buildSource(task.copy(enabledCookieJar = false))))
                 assertEquals("sid=web", source.getCookie(url))
+                // A rule in the task's private profile must receive its own input too.
+                val rule = BackstageWebView(
+                    source = source, tag = source.getKey(), url = url,
+                    html = "<html><body>local</body></html>",
+                    isRule = true, result = "本次输入",
+                    javaScript = "window.result + '|' + document.cookie",
+                    timeout = 15000
+                ).getStrResponse()
+                assertEquals("本次输入|sid=web", rule.body)
                 assertTrue(android.webkit.CookieManager.getInstance().getCookie(url).isNullOrBlank())
             } else {
                 val failure = runCatching { page(source) }.exceptionOrNull()
