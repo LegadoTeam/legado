@@ -260,25 +260,34 @@ class ImmersiveListenActivity :
     }
 
     /**
-     * 大封面的屏幕位置统一换算为「封面页居中显示」时的坐标：
-     * 停在完整字幕页时封面页位于屏外左侧，直接取 getLocationOnScreen 会导致缩回动画从屏外飞入。
+     * 大封面的屏幕位置：
+     * 停在封面页时直接取实际位置；停在完整字幕页时封面页在屏外左侧，
+     * 直接按容器与封面尺寸算出封面页居中时的位置，避免缩回动画偏左划弧。
      */
     private fun coverBoundsOnScreen(): IntArray {
         val view = subtitlePager.coverBinding.ivCover
-        val page = subtitlePager.coverBinding.root
         val pager = binding.playerPager
-        val viewPos = intArrayOf(0, 0)
-        val pagePos = intArrayOf(0, 0)
         val pagerPos = intArrayOf(0, 0)
-        view.getLocationOnScreen(viewPos)
-        page.getLocationOnScreen(pagePos)
         pager.getLocationOnScreen(pagerPos)
-        return intArrayOf(
-            pagerPos[0] + viewPos[0] - pagePos[0],
-            pagerPos[1] + viewPos[1] - pagePos[1],
-            view.width,
-            view.height,
-        )
+        if (!subtitlePager.isShowingSubtitleList) {
+            val viewPos = intArrayOf(0, 0)
+            view.getLocationOnScreen(viewPos)
+            return intArrayOf(viewPos[0], viewPos[1], view.width, view.height)
+        }
+        val size = minOf(view.width, view.height).takeIf { it > 0 } ?: 260.dpToPx()
+        val landscape = resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val left = if (landscape) {
+            pagerPos[0] + (pager.width / 2 - size) / 2
+        } else {
+            pagerPos[0] + (pager.width - size) / 2
+        }
+        val top = if (landscape) {
+            pagerPos[1] + (pager.height - size) / 2
+        } else {
+            pagerPos[1]
+        }
+        return intArrayOf(left, top, size, size)
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {

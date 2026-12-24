@@ -72,7 +72,7 @@ class ReadAloudControls(
     private var capsuleGap = 0
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
-    private var returnCoverAnimator: ValueAnimator? = null
+    private var returnCoverAnimator: Animator? = null
     private var lastCoverKey: String? = null
     private val capsuleRotation = CoverRotationController(
         binding.ivCapsuleCover,

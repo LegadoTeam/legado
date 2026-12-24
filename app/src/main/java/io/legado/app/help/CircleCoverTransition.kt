@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.graphics.drawable.Drawable
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import io.legado.app.ui.widget.image.CircleImageView
@@ -18,7 +19,7 @@ object CircleCoverTransition {
 
     /** [fromScreen] / [toScreen] 均为屏幕坐标 [left, top, width, height]。 */
     fun animate(
-        container: FrameLayout,
+        container: ViewGroup,
         drawable: Drawable?,
         fromScreen: IntArray,
         toScreen: IntArray,
