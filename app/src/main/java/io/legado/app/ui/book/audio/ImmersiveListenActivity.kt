@@ -220,11 +220,11 @@ class ImmersiveListenActivity :
     private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
         val cover = subtitlePager.coverBinding.ivCover
         cover.alpha = 0f
-        // 转场承载层挂在根 ConstraintLayout 的父容器上，而不是作为它的子 View：
-        // ConstraintWidgetContainer.layout() 会先记下子 View 数量再测量子 View，
-        // 测量过程中若根布局的子 View 被移出（过渡结束移除承载层），
-        // 就会出现 "Index 9 out of bounds for length 9" 的越界崩溃。
-        // 放到父容器后，转场期间的增删完全不经过根 ConstraintLayout。
+        // 转场承载层挂到根 ConstraintLayout 的父容器，而不是当它的子 View：
+        // ConstraintWidgetContainer.layout() 先记下子 View 数量再逐个测量，
+        // 测量中把根布局的子 View 移出会继续用旧下标遍历，导致
+        // "Index 9 out of bounds for length 9" 越界崩溃。承载层放到父容器后，
+        // 过渡期间的增删完全不经过根 ConstraintLayout，动画表现保持原样。
         val overlay = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -263,9 +263,8 @@ class ImmersiveListenActivity :
                 coverEntryAnimator = animator
             }
         }
-        // 等这一轮测量/布局结束再启动过渡，避免在布局过程中改动视图树
-        if (cover.width > 0 && cover.height > 0) cover.post { start() }
-        else cover.doOnLayout { cover.post { start() } }
+        if (cover.width > 0 && cover.height > 0) start()
+        else cover.doOnLayout { start() }
     }
 
     /**

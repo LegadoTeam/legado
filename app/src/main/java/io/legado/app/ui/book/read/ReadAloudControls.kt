@@ -116,8 +116,7 @@ class ReadAloudControls(
         }
         binding.ivCapsuleCover.setOnClickListener {
             resetAutoCollapse()
-            // 进出沉浸听书的转场进行中不再重复触发
-            if (transitionPending || returnCoverAnimator?.isRunning == true) return@setOnClickListener
+            if (transitionPending) return@setOnClickListener
             if (collapsed || capsuleExpanded < 1f) {
                 animateCollapse(false)
             } else {
@@ -416,7 +415,7 @@ class ReadAloudControls(
         bar.removeCallbacks(autoCollapse)
         if (BaseReadAloudService.immersiveListenActive) return
         if (immersiveMode && bar.isVisible && !dragging) {
-            bar.postDelayed(autoCollapse, AUTO_COLLAPSE_DELAY_MS)
+            bar.postDelayed(autoCollapse, 3000L)
         }
     }
 
@@ -579,12 +578,8 @@ class ReadAloudControls(
         bar.postDelayed(resumeRotationAfterReturn, 360L)
     }
 
-    /**
-     * 进入沉浸听书前把胶囊一次展开到位（无动画）：
-     * 沉浸听书在前台期间它就保持完全展开，返回时直接是展开状态，
-     * 不会再出现"返回瞬间先展开、随后又收缩"的两次动作。
-     */
-    fun expandCapsuleForImmersive() {
+    /** 返回前把胶囊一次展开到位，避免圆形过渡期间小封面位置随展开动画移动。 */
+    fun prepareCapsuleForReturn() {
         transitionPending = false
         if (!immersiveMode) return
         collapseAnimator?.cancel()
@@ -602,27 +597,14 @@ class ReadAloudControls(
     /**
      * 纯圆形大→小过渡：先算好起止两个圆的位置与直径，
      * 动画只做位移和等比缩放，角度保持不变，结束后从该角度恢复旋转。
-     *
-     * 返回时播放控件保持完全展开且可见，只有小封面本身让位给过渡圆，
-     * 因此圆缩回来的全程暂停/关闭按钮都在，不是等圆到了才出现；
-     * 过渡一走完就开始自动收起计时，不再额外等待或补播展开动画。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
-        transitionPending = false
-        if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) {
-            resumeRotation()
-            return
-        }
+        if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) return
         val cover = binding.ivCapsuleCover
-        if (cover.width <= 0 || cover.height <= 0) {
-            resumeRotation()
-            return
-        }
-        // 正常情况沉浸听书在前台期间胶囊已经是展开态，这里只做兜底修正，不播展开动画
-        if (collapsed || capsuleExpanded < 1f) expandCapsuleForImmersive()
+        if (cover.width <= 0 || cover.height <= 0) return
         val target = CircleCoverTransition.screenBounds(cover)
         cover.alpha = 0f
-        bar.alpha = 1f
+        bar.alpha = 0f
         freezeRotationForTransition()
         returnCoverAnimator?.cancel()
         val animator = CircleCoverTransition.animate(
@@ -633,24 +615,18 @@ class ReadAloudControls(
             angle = angle,
         ) {
             cover.alpha = 1f
+            bar.alpha = 1f
             returnCoverAnimator = null
-            startAutoCollapseCountdown()
+            resetAutoCollapse()
             resumeRotation()
         }
         if (animator == null) {
             cover.alpha = 1f
-            startAutoCollapseCountdown()
+            bar.alpha = 1f
+            resetAutoCollapse()
             resumeRotation()
         } else {
             returnCoverAnimator = animator
-        }
-    }
-
-    /** 返回过渡结束后开始收起计时；沉浸听书已退出，不再受其前台标记阻塞。 */
-    private fun startAutoCollapseCountdown() {
-        bar.removeCallbacks(autoCollapse)
-        if (immersiveMode && bar.isVisible && !dragging) {
-            bar.postDelayed(autoCollapse, AUTO_COLLAPSE_DELAY_MS)
         }
     }
 
@@ -666,9 +642,6 @@ class ReadAloudControls(
         capsuleRotation.dispose()
     }
 }
-
-/** 沉浸胶囊展开后的自动收起时长（从展开动作或返回过渡结束时开始计时）。 */
-private const val AUTO_COLLAPSE_DELAY_MS = 3000L
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(

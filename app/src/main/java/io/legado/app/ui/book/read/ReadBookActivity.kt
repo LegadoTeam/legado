@@ -332,6 +332,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             val data = result.data ?: return@registerForActivityResult
             val angle = data.getFloatExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, 0f)
             aloudControls.setCoverRotationAngle(angle)
+            aloudControls.prepareCapsuleForReturn()
             val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
             if (bounds != null) {
                 // 纯圆形缩回动画结束后由 animateCoverReturn 从同一角度恢复旋转
@@ -922,16 +923,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         justInitData = false
         networkChangedListener.unRegister()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // 沉浸听书已经完全铺满前台，这时才在后台把胶囊无动画展开到位：
-        // 从朗读菜单进入时用户不会在沉浸页出现前看到一次展开动作，
-        // 返回时控件已经就是展开状态，按钮全都在位。
-        if (BaseReadAloudService.immersiveListenActive) {
-            aloudControls.expandCapsuleForImmersive()
-        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -2272,8 +2263,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
-        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡；
-        // 胶囊的展开放到沉浸页铺满前台之后（onStop），不在进入前动它
+        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
         immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }
 
