@@ -26,7 +26,7 @@ class JsonImportTypeTest {
         assertEquals("rssSource", jsonImportType(mapOf("sourceUrl" to "u")))
         assertEquals("theme", jsonImportType(mapOf("themeName" to "t")))
         assertEquals("httpTts", jsonImportType(mapOf("name" to "tts", "url" to "u")))
-        assertNull(jsonImportType(emptyMap()))
+        assertNull(jsonImportType(emptyMap<String, Any?>()))
     }
 
     @Test
