@@ -19,7 +19,8 @@ class BookListPreviewLiveContractTest {
         sources.forEach { source ->
             assertFalse(source.contains("bookListPreviewLive.value = null"))
             assertTrue(
-                source.contains("bookListPreviewLive = MutableLiveData<List<BookListItem>>(emptyList())") ||
+                source.contains("bookListPreviewLive = MutableLiveData(BookListPreview(emptyList(), 0))") ||
+                    source.contains("ImportBookListDialog(preview.items, preview.groupId)") ||
                     source.contains("bookListPreviewLive = MutableLiveData<List<io.legado.app.ui.main.bookshelf.BookListItem>>(emptyList())") ||
                     source.contains("bookListPreviewLive.value = emptyList()")
             )

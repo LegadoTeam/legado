@@ -25,6 +25,9 @@ internal fun isBackupRestoreEntry(path: String): Boolean {
 internal sealed class BackupPasswordState {
     object NotRequired : BackupPasswordState()
 
+    // The normal restore path validates the entire file before changing any data.
+    object VerifyOnRestore : BackupPasswordState()
+
     class Required(private val encryptedEntries: Map<String, String>) : BackupPasswordState() {
         fun verify(password: String): Boolean {
             if (password.isBlank() || encryptedEntries.isEmpty()) return false
@@ -63,11 +66,15 @@ internal object BackupArchivePasswordCheck {
                     val needRuntimeCaches = checkRuntimeCaches && name == BackupConfig.runtimeSourceCacheFileName
                     if (!entry.isDirectory && (needCookies || needRuntimeCaches)) {
                         val bytes = zip.readBytes(MAX_ENTRY_BYTES)
-                        val raw = String(bytes, Charsets.UTF_8)
-                        // 旧版未加密的 JSON 数组无需密码
-                        if (raw.isNotBlank() && !raw.isJsonArray()) {
-                            entries[name] = raw
+                        if (bytes.size == MAX_ENTRY_BYTES && zip.read() != -1) {
+                            return BackupPasswordState.VerifyOnRestore
                         }
+                        val raw = String(bytes, Charsets.UTF_8)
+                        // Restore requires a local password even for legacy source-variable arrays.
+                        require(raw.isNotBlank() && (!needCookies || !raw.isJsonArray())) {
+                            context.getString(R.string.wrong_format)
+                        }
+                        entries[name] = raw
                     }
                     zip.closeEntry()
                     entry = zip.nextEntry

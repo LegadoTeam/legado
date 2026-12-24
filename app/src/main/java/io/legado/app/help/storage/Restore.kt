@@ -707,7 +707,7 @@ object Restore {
         if (!restoredAutoTasks.isNullOrEmpty()) {
             appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
         }
-        BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
+        if (!lanTransfer) BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
         restoredPreferences?.let(BackupConfig::restoreContentSelection)
         AutoTaskScheduler.refresh(appCtx)
         appCtx.toastOnUi(R.string.restore_success)

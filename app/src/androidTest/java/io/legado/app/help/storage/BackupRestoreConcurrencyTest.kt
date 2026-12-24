@@ -179,6 +179,20 @@ class BackupRestoreConcurrencyTest {
         }
     }
 
+    @Test fun largeBackupUsesFullRestoreValidationInsteadOfCheckingATruncatedEntry(): Unit = runBlocking {
+        BackupConfig.ignoreConfig["ignoreCookies"] = false
+        val password = "large-backup"
+        // Valid JSON with enough padding to put the encoded entry just above the preview limit.
+        val encoded = BackupAES(password).encryptBase64("[" + " ".repeat(6 * 1024 * 1024) + "]")
+        assertTrue(encoded.length > 8 * 1024 * 1024)
+        writeInput(mapOf(BackupConfig.cookieFileName to encoded))
+        assertTrue(BackupArchivePasswordCheck.inspect(context, input.toUri()) ===
+            BackupPasswordState.VerifyOnRestore)
+        Restore.restoreOrThrow(context, input.toUri(), backupPassword = password)
+        assertEquals(password, LocalConfig.password)
+        assertTrue(LocalConfig.lastBackup > 0)
+    }
+
     @Test fun enteredPasswordIsSavedOnlyAfterProtectedRestoreSucceeds(): Unit = runBlocking {
         val entered = "backup-password"
         LocalConfig.password = "existing-local-password"

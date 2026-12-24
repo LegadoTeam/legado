@@ -251,10 +251,10 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
     abstract fun upSort()
 
     override fun observeLiveBus() {
-        viewModel.bookListPreviewLive.observe(viewLifecycleOwner) { items ->
-            if (items.isEmpty()) return@observe
-            viewModel.bookListPreviewLive.value = emptyList()
-            showDialogFragment(ImportBookListDialog(items, if (groupId > 0) groupId else 0))
+        viewModel.bookListPreviewLive.observe(viewLifecycleOwner) { preview ->
+            if (preview.items.isEmpty()) return@observe
+            viewModel.consumeBookListPreview()
+            showDialogFragment(ImportBookListDialog(preview.items, preview.groupId))
         }
         viewModel.addBookProgressLiveData.observe(this) { count ->
             if (count < 0) {

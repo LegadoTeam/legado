@@ -1070,6 +1070,35 @@ class BackupOptionsTest {
         assertFalse(appDb.bookDao.has(saved.bookUrl))
     }
 
+    @Test fun ignoreSelectionRestoresOrdinaryOptionsOnly() {
+        val config = BackupConfig.ignoreConfig
+        val local = listOf(
+            BackupConfig.localBookContentKey, BackupConfig.readingFontContentKey,
+            BackupConfig.cookieContentKey, BackupConfig.runtimeSourceCacheContentKey,
+            "localBook", "ignoreCookies", "ignoreSourceVariables"
+        )
+        local.forEach { config[it] = true }
+        config["readConfig"] = true
+        val snapshot = BackupConfig.ignoreSelectionJson()
+        val saved = GSON.fromJsonObject<Map<String, Boolean>>(snapshot).getOrThrow()
+        assertTrue(local.none { it in saved })
+        assertTrue(BackupConfig.contentKeys.none { it in saved })
+        config["readConfig"] = false
+        BackupConfig.restoreIgnoreConfig(snapshot)
+        assertTrue(BackupConfig.ignoreReadConfig)
+
+        val expected = HashMap(config)
+        val legacy = local.associateWith { false } + ("unknown" to true)
+        BackupConfig.restoreIgnoreConfig(GSON.toJson(legacy))
+        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
+        BackupConfig.restoreIgnoreConfig("invalid")
+        BackupConfig.restoreIgnoreConfig(null)
+        assertEquals(expected, config)
+        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        assertFalse(BackupConfig.ignoreReadConfig)
+        assertTrue(local.all { config[it] == true })
+    }
+
     @Test fun backupContentDialogRestoresCheckedAndUncheckedItemsFromSettings() {
         BackupConfig.ignoreConfig["localBook"] = false
         BackupConfig.ignoreConfig[BackupConfig.readRecordCoverContentKey] = false
@@ -1089,6 +1118,8 @@ class BackupOptionsTest {
                 assertNull(zip.getEntry("bookshelf.json"))
                 assertNotNull(zip.getEntry("highlightRule.json"))
                 val config = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+                assertTrue(config.contains(BackupConfig.ignoreConfigBackupKey))
+                assertFalse(config.contains(BackupConfig.readingFontContentKey))
                 assertFalse(config.contains(BackupConfig.cookieContentKey))
                 assertFalse(config.contains(BackupConfig.runtimeSourceCacheContentKey))
                 assertFalse(config.contains(BackupConfig.localBookContentKey))

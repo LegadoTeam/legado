@@ -1910,6 +1910,7 @@
     <string name="backup_file_restore_message">This is a complete backup archive. All of its books, sources, rules and settings will be restored together, overwriting current data.</string>
     <string name="local_password_required">Restoring this backup requires your local password. Enter it once to verify and save it in local settings.</string>
     <string name="local_password_wrong">Incorrect local password. Try again or cancel.</string>
+    <string name="backup_verify_during_restore">This backup contains a large entry. Enter the local password to restore it. The full entry will be checked before importing, and the password saved only after a successful restore.</string>
     <string name="restore_backup_confirm">Local password verified. Restore this backup?</string>
     <string name="book_list_preview_expired">The book list preview has expired. Please import the list again.</string>
     <string name="book_list_import_preview">Select books to import</string>

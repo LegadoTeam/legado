@@ -276,15 +276,25 @@ object BackupConfig {
         FileUtils.createFileIfNotExist(ignoreConfigPath).writeText(json)
     }
 
-    /** 从备份配置快照还原忽略内容勾选，老备份缺少该键时保持本机设置不变 */
+    // ignoreConfig also stores backup opt-ins. Never import these or the local data guards.
+    private val portableIgnoreKeys = ignoreKeys.filterNot {
+        it == localBookKey || it == cookieIgnoreKey || it == runtimeSourceCacheIgnoreKey
+    }
+
+    internal fun ignoreSelectionJson(): String =
+        GSON.toJson(portableIgnoreKeys.associateWith { ignoreConfig[it] == true })
+
     internal fun restoreIgnoreConfig(json: String?) {
         if (json.isNullOrBlank()) return
-        val parsed = runCatching {
-            GSON.fromJsonObject<HashMap<String, Boolean>>(json).getOrNull()
-        }.getOrNull() ?: return
-        ignoreConfig.clear()
-        ignoreConfig.putAll(parsed)
-        saveIgnoreConfig()
+        val parsed = GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull() ?: return
+        var changed = false
+        for (key in portableIgnoreKeys) {
+            val ignored = parsed[key] as? Boolean ?: continue
+            if ((ignoreConfig[key] == true) == ignored) continue
+            ignoreConfig[key] = ignored
+            changed = true
+        }
+        if (changed) saveIgnoreConfig()
     }
 
 }

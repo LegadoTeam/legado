@@ -129,7 +129,13 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
         }
     }
 
-    val bookListPreviewLive = MutableLiveData<List<BookListItem>>(emptyList())
+    internal data class BookListPreview(val items: List<BookListItem>, val groupId: Long)
+
+    internal val bookListPreviewLive = MutableLiveData(BookListPreview(emptyList(), 0))
+
+    internal fun consumeBookListPreview() {
+        bookListPreviewLive.value = BookListPreview(emptyList(), 0)
+    }
 
     fun importBookshelf(str: String, groupId: Long) {
         execute {
@@ -141,7 +147,7 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
             if (it.isEmpty()) {
                 context.toastOnUi(R.string.import_book_list_empty)
             } else {
-                bookListPreviewLive.postValue(it)
+                bookListPreviewLive.postValue(BookListPreview(it, groupId.coerceAtLeast(0)))
             }
         }
     }

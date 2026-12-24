@@ -70,6 +70,7 @@ class ImportDataDialog() : DialogFragment() {
         }.onSuccess { state ->
             when (state) {
                 BackupPasswordState.NotRequired -> viewModel.importData("backup", source)
+                BackupPasswordState.VerifyOnRestore -> showPasswordInput(null)
                 is BackupPasswordState.Required -> checkPasswordAndRestore(state)
             }
         }.onError {
@@ -91,7 +92,7 @@ class ImportDataDialog() : DialogFragment() {
     }
 
     private fun showPasswordInput(
-        state: BackupPasswordState.Required,
+        state: BackupPasswordState.Required?,
         wrong: Boolean = false,
     ) {
         val binding = DialogEditTextBinding.inflate(layoutInflater).apply {
@@ -101,7 +102,11 @@ class ImportDataDialog() : DialogFragment() {
         }
         val dialog = alert(
             titleResource = R.string.set_local_password,
-            messageResource = if (wrong) R.string.local_password_wrong else R.string.local_password_required
+            messageResource = when {
+                state == null -> R.string.backup_verify_during_restore
+                wrong -> R.string.local_password_wrong
+                else -> R.string.local_password_required
+            }
         ) {
             customView { binding.root }
             okButton()
@@ -110,7 +115,11 @@ class ImportDataDialog() : DialogFragment() {
         // 密码错误时在当前弹窗内提示并清空重输，不再叠加新的对话框
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val input = binding.editView.text?.toString().orEmpty()
-            if (input.isNotBlank() && state.verify(input)) {
+            if (input.isNotBlank() && state == null) {
+                // The shared-file confirmation was already accepted. Do not claim verification yet.
+                dialog.dismiss()
+                viewModel.importData("backup", source, input)
+            } else if (input.isNotBlank() && state?.verify(input) == true) {
                 dialog.dismiss()
                 confirmRestore(input)
             } else {
