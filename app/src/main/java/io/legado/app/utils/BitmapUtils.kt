@@ -50,8 +50,12 @@ object BitmapUtils {
      * @return
      */
     @Throws(IOException::class)
-    fun decodeBitmap(path: String, width: Int, height: Int? = null): Bitmap? {
-        val isHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifPath(path)
+    fun decodeBitmap(path: String, width: Int, height: Int? = null): Bitmap? =
+        decodeBookBitmap(path, path, width, height)
+
+    @Throws(IOException::class)
+    internal fun decodeBookBitmap(path: String, src: String, width: Int, height: Int? = null): Bitmap? {
+        val isHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifImage(path, src)
         if (isHeif) {
             decodeBitmapWithImageDecoder(File(path), width, height)?.let { return it }
         }
@@ -75,11 +79,13 @@ object BitmapUtils {
     /**
      * 获取图片尺寸。BitmapFactory 不认识的格式（例如 HEIF/HEIC）交给系统解码器探测。
      */
+    fun getImageSize(path: String): Size? = getBookImageSize(path, path)
+
     @Synchronized
-    fun getImageSize(path: String): Size? {
+    internal fun getBookImageSize(path: String, src: String): Size? {
         val file = File(path)
         imageSizeCache.get(path)?.takeIf { it.matches(file) }?.let { return it.size }
-        val size = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifPath(path)) {
+        val size = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifImage(path, src)) {
             readHeifImageSize(file)
                 ?: decodeImageSizeWithImageDecoder(file)
                 ?: readImageSizeWithBitmapFactory(file)
@@ -173,6 +179,11 @@ object BitmapUtils {
             null
         }
     }
+
+    // A slash inside a signed query can leave an existing HEIF cache file named .jpg.
+    // Use the original path as a format hint without changing the cache key or the URL.
+    internal fun isHeifImage(path: String, src: String): Boolean =
+        isHeifPath(path) || (src !== path && !src.startsWith("data:", true) && isHeifPath(src))
 
     internal fun isHeifPath(path: String): Boolean {
         val cleanPath = path.substringBefore('?').substringBefore('#')

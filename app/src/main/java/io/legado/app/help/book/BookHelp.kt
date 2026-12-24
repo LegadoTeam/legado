@@ -665,7 +665,7 @@ object BookHelp {
                     ret = false
                     continue
                 }
-                if (BitmapUtils.getImageSize(image.absolutePath) == null) {
+                if (BitmapUtils.getBookImageSize(image.absolutePath, src) == null) {
                     if (SvgUtils.getSize(image.absolutePath) != null) {
                         continue
                     }
