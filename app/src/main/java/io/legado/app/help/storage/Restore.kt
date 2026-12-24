@@ -266,7 +266,8 @@ object Restore {
     ) {
         val aes = BackupAES(password)
         val backupRoot = File(path)
-        val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
+        // An empty settings snapshot supplies no values for the legacy preference migrations.
+        val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")?.takeIf { it.isNotEmpty() }
         val restoredIgnoreConfig = restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
         val restoredVideoPreferences = readPreferenceSnapshot(appCtx, path, "videoConfig")
         val restoredCookies = if (!lanTransfer && !BackupConfig.ignoreCookies) {

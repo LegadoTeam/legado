@@ -6,9 +6,13 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.http.cookieStore
+import io.legado.app.help.http.taskCookies
+import io.legado.app.model.AutoTask
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.fromJsonArray
@@ -149,6 +153,61 @@ class BackupRestoreConcurrencyTest {
         assertPendingImportsUnchanged()
     }
 
+    @Test fun emptySettingsSnapshotPreservesLocalPreferences(): Unit = runBlocking {
+        withAutoBackupDisabled {
+            LocalConfig.password = "existing-local-password"
+            writeInput(mapOf("config.xml" to "<map/>"))
+
+            Restore.restoreOrThrow(context, input.toUri())
+
+            assertFalse(context.defaultSharedPreferences.getBoolean(PreferKey.autoBackup, true))
+            assertEquals("existing-local-password", LocalConfig.password)
+        }
+    }
+
+    @Test fun partialTaskRestoreWithEmptySettingsRotatesOnlyTheReplacedLogin(): Unit = runBlocking {
+        withAutoBackupDisabled {
+            val task = AutoTaskRule(name = "Restore task $id", enable = false, script = "'original'")
+            val unchanged = AutoTaskRule(name = "Unchanged task $id", enable = false, script = "'unchanged'")
+            val updated = task.copy(script = "'restored'")
+            val cookieUrl = "${source.bookSourceUrl}/cookies"
+            try {
+                AutoTask.upsert(task, context, isolateCookies = true)
+                AutoTask.upsert(unchanged, context, isolateCookies = true)
+                val oldSource = AutoTask.buildSource(task)
+                val unchangedSource = AutoTask.buildSource(unchanged)
+                assertNotNull(oldSource.taskCookies)
+                assertNotNull(unchangedSource.taskCookies)
+                oldSource.cookieStore.setCookie(cookieUrl, "sid=old")
+                oldSource.putLoginHeader("""{"Cookie":"sid=old-login"}""")
+                unchangedSource.cookieStore.setCookie(cookieUrl, "sid=unchanged")
+                appDb.bookDao.insert(importing, failed)
+                writeInput(
+                    mapOf(
+                        "autoTask.json" to GSON.toJson(listOf(updated, unchanged)),
+                        "config.xml" to "<map/>",
+                    )
+                )
+
+                Restore.restoreOrThrow(context, input.toUri())
+
+                val restored = checkNotNull(AutoTask.get(task.id))
+                assertEquals(updated.script, restored.script)
+                val restoredSource = AutoTask.buildSource(restored)
+                assertNotNull(restoredSource.taskCookies)
+                oldSource.cookieStore.setCookie(cookieUrl, "sid=stale")
+                assertEquals("", restoredSource.getCookie(cookieUrl))
+                assertNull(restoredSource.getLoginHeader())
+                val retained = AutoTask.buildSource(checkNotNull(AutoTask.get(unchanged.id)))
+                assertEquals("sid=unchanged", retained.getCookie(cookieUrl))
+                assertPendingImportsUnchanged()
+                assertFalse(context.defaultSharedPreferences.getBoolean(PreferKey.autoBackup, true))
+            } finally {
+                AutoTask.delete(listOf(task.id, unchanged.id), context)
+            }
+        }
+    }
+
     @Test fun invalidArchiveCannotRestoreAnEmptyBackupOrChangeSettings(): Unit = runBlocking {
         val preferences = context.defaultSharedPreferences
         val autoBackup = preferences.getBoolean(PreferKey.autoBackup, true)
@@ -214,6 +273,20 @@ class BackupRestoreConcurrencyTest {
         assertTrue(runCatching {
             Restore.restoreOrThrow(context, input.toUri(), backupPassword = "entered-password")
         }.isFailure)
+    }
+
+    private suspend fun withAutoBackupDisabled(block: suspend () -> Unit) {
+        val preferences = context.defaultSharedPreferences
+        val previous = preferences.all[PreferKey.autoBackup] as? Boolean
+        preferences.edit().putBoolean(PreferKey.autoBackup, false).commit()
+        try {
+            block()
+        } finally {
+            preferences.edit().apply {
+                if (previous == null) remove(PreferKey.autoBackup)
+                else putBoolean(PreferKey.autoBackup, previous)
+            }.commit()
+        }
     }
 
     private fun assertPendingImportsUnchanged() {
