@@ -10,12 +10,6 @@
         android:title="@string/read_aloud_controls_realtime"
         app:iconSpaceReserved="false" />
     <io.legado.app.lib.prefs.SwitchPreference
-        android:key="readAloudControlsLabelBg"
-        android:defaultValue="false"
-        android:title="@string/read_aloud_controls_label_bg"
-        android:summary="@string/read_aloud_controls_label_bg_summary"
-        app:iconSpaceReserved="false" />
-    <io.legado.app.lib.prefs.SwitchPreference
         android:key="readAloudControlsPause"
         android:defaultValue="true"
         android:title="@string/read_aloud_controls_pause"
@@ -53,16 +47,6 @@
         android:max="432"
         app:min="85"
         app:seekBarIncrement="1"
-        app:showSeekBarValue="true"
-        app:iconSpaceReserved="false" />
-    <androidx.preference.SeekBarPreference
-        android:key="readAloudControlsWidthPercent"
-        android:defaultValue="74"
-        android:title="@string/read_aloud_controls_width_percent"
-        android:summary="@string/read_aloud_controls_width_percent_summary"
-        android:max="100"
-        app:min="50"
-        app:seekBarIncrement="2"
         app:showSeekBarValue="true"
         app:iconSpaceReserved="false" />
     <androidx.preference.SeekBarPreference

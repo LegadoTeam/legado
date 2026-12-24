@@ -4,9 +4,6 @@
     <string formatted="false" name="read_aloud_controls_position">Show original position/read from here controls</string>
     <string formatted="false" name="read_aloud_controls">Read-aloud playback controls</string>
 <string formatted="false" name="read_aloud_controls_label_bg">Show label background</string>
-    <string formatted="false" name="read_aloud_controls_label_bg_summary">Adds a theme-aware backing behind label text when the bar is translucent. Off by default.</string>
-    <string formatted="false" name="read_aloud_controls_width_percent">Actual width (% of the width above)</string>
-    <string formatted="false" name="read_aloud_controls_width_percent_summary">50–100% of the width above; 100 uses the full width. Restoring an older backup keeps the previous width.</string>
     <string formatted="false" name="read_aloud_controls_pause">Show pause/resume control</string>
     <string formatted="false" name="read_aloud_controls_immersive">Show immersive listening control</string>
     <string formatted="false" name="read_aloud_controls_auto_hide">Auto-hide</string>

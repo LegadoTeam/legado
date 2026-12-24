@@ -5,12 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -196,28 +192,9 @@ class ReadAloudControls(
         binding.ivCapsuleStop.setColorFilter(foreground)
         binding.ivBackToSpeech.setColorFilter(foreground)
         binding.ivReadFromHere.setColorFilter(foreground)
-        // 默认不给文字加独立底色：低透明度时统一由浮窗背景透明度控制，避免突兀色块；
-        // 需要对比度时打开「显示控件文字底色」，底色跟随主题并随不透明度自动加深
-        val labelBacking = prefs.getBoolean(PreferKey.readAloudControlsLabelBg, false)
-        val contrast = if (ColorUtils.isColorLight(foreground)) Color.BLACK else Color.WHITE
-        val labelTint = if (labelBacking) {
-            ColorUtils.withAlpha(contrast, (.55f * (1f - opacity)).coerceIn(.22f, .55f))
-        } else {
-            null
-        }
+        // 不给文字或图标加独立底色、阴影：低透明度时统一由浮窗背景不透明度控制，避免突兀色块
         for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
             label.setTextColor(foreground)
-            if (labelTint != null) {
-                label.text = SpannableString(label.text.toString()).apply {
-                    setSpan(
-                        BackgroundColorSpan(labelTint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                    )
-                }
-                label.setShadowLayer(1.5f.dpToPx(), 0f, 0f, contrast)
-            } else {
-                label.text = label.text.toString()
-                label.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            }
         }
         binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         if (immersive != immersiveMode) {
@@ -326,7 +303,10 @@ class ReadAloudControls(
             (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()),
         )
         val scale = width / 288f.dpToPx()
-        val height = (width / 6f).roundToInt().coerceAtLeast(1)
+        // 高度按控件的宽高比等比跟随宽度（约 4.44 : 1），不再用旧的 6 : 1 把控件拉扁；
+        // 最小档也要留住按钮和触区，高度不低于 32dp
+        val height = (width / BAR_WIDTH_HEIGHT_RATIO).roundToInt()
+            .coerceAtLeast(MIN_BAR_HEIGHT_DP.dpToPx())
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
@@ -359,11 +339,8 @@ class ReadAloudControls(
                 this.height = height
             }
             val showPause = binding.ivPauseAloud.isVisible
-            // 收紧凑型胶囊宽度，仍按用户设置的控件宽度等比缩放，大小调节逻辑保持不变。
-            barWidth = if (showPause) height else {
-                val ratio = readAloudWidthPercent(prefs) / 100f
-                (width * ratio).roundToInt().coerceAtLeast(height * 2)
-            }
+            // 宽度直接用用户设置的总宽度，只显示暂停按钮时控件是正圆
+            barWidth = if (showPause) height else width
             barHeight = height
             applyBarSize(barWidth, height)
             binding.ivPauseAloud.apply {
@@ -744,21 +721,10 @@ class ReadAloudControls(
     }
 }
 
-/**
- * 控件实际宽度占比。
- * 旧版本与旧备份只有宽度、没有问题占比：迁移为 100%，保持还原后的观感不变；
- * 新装用户按 74% 的紧凑样式起步，可在设置里调到 100% 使用完整宽度。
- */
-internal fun readAloudWidthPercent(prefs: SharedPreferences): Int {
-    if (prefs.contains(PreferKey.readAloudControlsWidthPercent)) {
-        return prefs.getInt(PreferKey.readAloudControlsWidthPercent, 74).coerceIn(50, 100)
-    }
-    val legacyWidth = prefs.contains(PreferKey.readAloudControlsWidth) ||
-        prefs.contains(PreferKey.readAloudControlsSize)
-    val percent = if (legacyWidth) 100 else 74
-    prefs.edit().putInt(PreferKey.readAloudControlsWidthPercent, percent).apply()
-    return percent
-}
+/** 控件宽度与高度的比例：宽度变化时高度等比跟随，避免长条被拉扁。 */
+private const val BAR_WIDTH_HEIGHT_RATIO = 4.44f
+/** 控件最小高度，保证图标、文字与触区不被裁切。 */
+private const val MIN_BAR_HEIGHT_DP = 32f
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(
