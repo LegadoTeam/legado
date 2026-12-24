@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
 import android.widget.ImageView
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.isVisible
 import androidx.preference.SeekBarPreference
 import androidx.test.core.app.ActivityScenario
@@ -43,6 +44,7 @@ import kotlin.math.roundToInt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -59,11 +61,13 @@ class ReadAloudScaleUiTest {
         PreferKey.readAloudControlsRealtime, PreferKey.readAloudControlsPosition,
         PreferKey.readAloudControlsAutoHide,
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsOpacity,
-        PreferKey.readAloudControlsX, PreferKey.readAloudControlsY, "readAloudControlsWidth")
+        PreferKey.readAloudControlsX, PreferKey.readAloudControlsY, "readAloudControlsWidth",
+        PreferKey.readAloudControlsImmersive)
         .associateWith { prefs.all[it] }
     private val savedRunning = BaseReadAloudService.isRun
     private val savedPaused = BaseReadAloudService.pause
     private val savedFollowing = BaseReadAloudService.followReadAloudPosition
+    private val savedNightMode = AppCompatDelegate.getDefaultNightMode()
     private var scenario: ActivityScenario<ReadBookActivity>? = null
     private var book: Book? = null
     private var textFile: File? = null
@@ -76,6 +80,8 @@ class ReadAloudScaleUiTest {
             .putBoolean(PreferKey.readAloudControlsAutoHide, false)
             .putBoolean(PreferKey.readAloudControlsDrag, false)
             .putBoolean(PreferKey.readAloudControlsDock, false)
+            // 本文件测的是长条/正圆样式，胶囊样式由 capsuleStyle... 用例单独覆盖
+            .putBoolean(PreferKey.readAloudControlsImmersive, false)
             .remove("readAloudControlsWidth").remove(PreferKey.readAloudControlsOpacity).commit()
         LocalConfig.edit().putInt("readMenuHelpVersion", 1).commit()
         val file = File.createTempFile("aloud-menu-", ".txt", context.cacheDir).also { textFile = it }
@@ -117,6 +123,7 @@ class ReadAloudScaleUiTest {
             if (savedMenuHelp == null) remove("readMenuHelpVersion")
             else putInt("readMenuHelpVersion", savedMenuHelp as Int)
         }.commit()
+        AppCompatDelegate.setDefaultNightMode(savedNightMode)
         prefs.edit().apply {
             savedPrefs.forEach { (key, value) ->
                 when (value) {
@@ -131,7 +138,7 @@ class ReadAloudScaleUiTest {
 
     @Test fun widthControlsWholeBarAndCircleWithMatchingTouchBounds() {
         val evidence = StringBuilder()
-        for (widthDp in listOf(288, 144, 85, 432)) {
+        for (widthDp in listOf(288, 144, 120, 432)) {
             prefs.edit().putInt("readAloudControlsWidth", widthDp).commit()
             scenario!!.onActivity {
                 playbackFlag("isRun", true)
@@ -232,47 +239,153 @@ class ReadAloudScaleUiTest {
         prefs.edit().putBoolean(PreferKey.readAloudControlsPosition, true).commit()
         await("position controls restored") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
         screenshot("aloud-transparent-restored")
-        scenario!!.onActivity { activity ->
-            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+        scenario!!.onActivity {
             assertTrue(BaseReadAloudService.pause)
             assertFalse(BaseReadAloudService.followReadAloudPosition)
-            assertFalse(activity.findViewById<View>(R.id.iv_pause_aloud).isShown)
+            assertFalse(it.findViewById<View>(R.id.iv_pause_aloud).isShown)
+        }
+        // 背景透明度 0：图标和文字本身必须完全不透明，且不再各自带色块
+        assertActionsHaveNoOwnBackdrop(0)
+        // 默认背景不透明度：同样不带独立底色，靠背景本身保证可读
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 90).commit()
+        await("default opacity applied") { activity ->
+            Color.alpha(
+                (activity.findViewById<View>(R.id.read_aloud_float_bar_container).background
+                    as GradientDrawable).color!!.defaultColor) == 229
+        }
+        screenshot("aloud-transparent-default-opacity")
+        assertActionsHaveNoOwnBackdrop(229)
+        // 深浅正文各留一张证据：正文颜色由主题决定，浮窗只保证自身可读
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 0).commit()
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+        scenario!!.recreate()
+        await("dark reader content") {
+            ReadBook.book != null && ReadBook.curTextChapter?.isCompleted == true &&
+                !it.findViewById<ReadView>(R.id.read_view).curPage.textPage.isMsgPage && it.bottomDialog == 0
+        }
+        scenario!!.onActivity { activity ->
+            playbackFlag("isRun", true)
+            playbackFlag("pause", true)
+            BaseReadAloudService.detachReadAloudFollow()
+            activity.showReadAloudControls()
+        }
+        await("dark position controls visible") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
+        screenshot("aloud-transparent-dark-body")
+        assertActionsHaveNoOwnBackdrop(0)
+        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 90).commit()
+        await("dark default opacity applied") { activity ->
+            Color.alpha(
+                (activity.findViewById<View>(R.id.read_aloud_float_bar_container).background
+                    as GradientDrawable).color!!.defaultColor) == 229
+        }
+        screenshot("aloud-transparent-default-opacity-dark-body")
+        assertActionsHaveNoOwnBackdrop(229)
+    }
+
+    /**
+     * 长条样式不再给图标和文字单独的底色或阴影：可读性只靠「背景不透明度」，
+     * 所以这里检查文字/图标本身完全不透明、可点击区域仍在，且没有额外色块。
+     */
+    private fun assertActionsHaveNoOwnBackdrop(expectedBackgroundAlpha: Int) {
+        scenario!!.onActivity { activity ->
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
             assertEquals(1f, bar.alpha, 0f)
             assertEquals(0f, bar.elevation, 0f)
-            assertEquals(0, Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
+            assertEquals(expectedBackgroundAlpha,
+                Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
             for (id in listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here)) {
                 val icon = activity.findViewById<ImageView>(id)
-                val backing = icon.background as GradientDrawable
-                assertTrue(icon.isShown)
-                assertTrue(Color.alpha(backing.color!!.defaultColor) >= 210)
+                assertTrue("Icon stays visible", icon.isShown)
+                assertNull("Icon keeps no independent backdrop", icon.background)
+                assertTrue("Icon keeps a tappable area", icon.width > 0 && icon.height > 0)
             }
             for (id in listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here)) {
                 val label = activity.findViewById<TextView>(id)
-                assertTrue(label.isShown)
-                assertEquals(255, Color.alpha(label.currentTextColor))
-                val text = label.text as Spanned
-                val backing = text.getSpans(0, text.length, BackgroundColorSpan::class.java).single()
-                assertEquals(0, text.getSpanStart(backing))
-                assertEquals(text.length, text.getSpanEnd(backing))
-                assertTrue(Color.alpha(backing.backgroundColor) >= 210)
-                assertEquals(Color.green(label.shadowColor), Color.green(backing.backgroundColor))
-                assertTrue(label.shadowRadius > 0f)
-                assertEquals(255, Color.alpha(label.shadowColor))
-                assertTrue(kotlin.math.abs(Color.green(label.shadowColor) -
-                    Color.green(label.currentTextColor)) > 128)
+                assertTrue("Label stays visible", label.isShown)
+                assertEquals("Label text keeps full opacity", 255, Color.alpha(label.currentTextColor))
+                assertEquals("Label keeps no shadow", 0f, label.shadowRadius, 0f)
+                val spans = (label.text as? Spanned)?.getSpans(
+                    0, label.text.length, BackgroundColorSpan::class.java)
+                assertTrue("Label keeps no independent backdrop", spans.isNullOrEmpty())
+                assertTrue("Label keeps a tappable area", label.width > 0 && label.height > 0)
             }
         }
-        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 100).commit()
-        await("opaque background no longer needs a contrasting shadow") { activity ->
-            listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here).all {
-                activity.findViewById<ImageView>(it).background == null
-            } && listOf(R.id.tv_back_to_speech, R.id.tv_read_from_here).all {
-                val label = activity.findViewById<TextView>(it)
-                val spans = label.text as? Spanned
-                label.shadowRadius == 0f &&
-                    spans?.getSpans(0, spans.length, BackgroundColorSpan::class.java).isNullOrEmpty()
-            }
+    }
+
+    /** 默认为胶囊样式：可拖动，闲置几秒收起成圆，点圆再展开；高度仍按控件宽高比。 */
+    @Test fun capsuleStyleIsDefaultAndCollapsesBackToCircle() {
+        prefs.edit().putBoolean(PreferKey.readAloudControlsImmersive, true)
+            .putInt("readAloudControlsWidth", 288).commit()
+        scenario!!.onActivity {
+            playbackFlag("isRun", true)
+            playbackFlag("pause", true)
+            BaseReadAloudService.restoreReadAloudFollow()
+            it.showReadAloudControls()
         }
+        await("capsule visible") { it.findViewById<View>(R.id.iv_capsule_cover).isShown }
+        screenshot("aloud-capsule-expanded")
+        scenario!!.onActivity { activity ->
+            val root = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+            val pause = activity.findViewById<View>(R.id.iv_capsule_pause)
+            val density = activity.resources.displayMetrics.density
+            val parent = root.parent as View
+            // 与实现同一口径：用户宽度，但不超过父容器可用宽度，且不小于最小宽度
+            val expectedWidth = minOf(
+                (288 * density).roundToInt(),
+                (parent.width - (32 * density).roundToInt())
+                    .coerceAtLeast((120 * density).roundToInt()),
+            )
+            val expectedHeight = (expectedWidth / .74f / 6f).roundToInt()
+            assertFalse("统一开关关闭长条样式时不再叠一条长条",
+                activity.findViewById<View>(R.id.ll_legacy_controls).isShown)
+            assertEquals("胶囊高度仍按控件宽高比", expectedHeight, root.height)
+            assertEquals("封面保持正方形", cover.width, cover.height)
+            assertTrue("封面不超过控件高度", cover.height <= root.height)
+            assertTrue("播放按钮不超过控件高度", pause.height <= root.height)
+            assertTrue("展开态按钮可见", pause.isShown)
+            assertEquals("展开态按钮完全显示", 1f, pause.alpha, 0f)
+        }
+        // 拖动：默认胶囊也能拖走，松手后停在拖到的位置
+        var beforeX = 0f
+        var beforeY = 0f
+        scenario!!.onActivity { activity ->
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            beforeX = bar.x
+            beforeY = bar.y
+            val step = 40 * activity.resources.displayMetrics.density
+            val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN,
+                bar.width / 2f, bar.height / 2f, 0)
+            val move = MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_MOVE,
+                bar.width / 2f - step, bar.height / 2f - step, 0)
+            val up = MotionEvent.obtain(0L, 40L, MotionEvent.ACTION_UP,
+                bar.width / 2f - step, bar.height / 2f - step, 0)
+            bar.dispatchTouchEvent(down)
+            bar.dispatchTouchEvent(move)
+            bar.dispatchTouchEvent(up)
+            down.recycle()
+            move.recycle()
+            up.recycle()
+        }
+        await("capsule dragged to the new place") { activity ->
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            bar.x != beforeX || bar.y != beforeY
+        }
+        // 数秒无操作后收起：宽度收到「封面 + 左右留白」，按钮让位，封面仍是正方形
+        await("capsule collapsed to a circle") { activity ->
+            val root = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+            val pause = activity.findViewById<View>(R.id.iv_capsule_pause)
+            val slack = (8 * activity.resources.displayMetrics.density).roundToInt()
+            root.width <= root.height + slack && cover.width == cover.height &&
+                cover.height >= root.height - slack && pause.alpha == 0f
+        }
+        screenshot("aloud-capsule-collapsed")
+        scenario!!.onActivity { it.findViewById<View>(R.id.iv_capsule_cover).performClick() }
+        await("capsule expanded after tapping the circle") {
+            it.findViewById<View>(R.id.iv_capsule_pause).alpha == 1f
+        }
+        screenshot("aloud-capsule-expanded-again")
     }
 
     @Test fun legacySizeAndSelectedWidthSurviveSettingsAndReaderRecreation() {
@@ -293,9 +406,9 @@ class ReadAloudScaleUiTest {
                 as ReadAloudControlsDialog.ControlsPreferenceFragment
             val width = checkNotNull(fragment.findPreference<SeekBarPreference>("readAloudControlsWidth"))
             assertEquals("Old 72dp height maps to the original long width", 432, width.value)
-            assertEquals(85, width.min)
+            assertEquals(120, width.min)
             assertEquals(432, width.max)
-            width.value = 85
+            width.value = 120
             dialog.dismiss()
         }
         await("settings dismissed") { it.bottomDialog == 0 }
@@ -306,11 +419,11 @@ class ReadAloudScaleUiTest {
             it.showReadAloudControls()
         }
         await("restored position control") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
-        screenshot("aloud-scale-restored-85")
+        screenshot("aloud-scale-restored-120")
         scenario!!.onActivity { activity ->
-            assertEquals(85, prefs.getInt("readAloudControlsWidth", -1))
+            assertEquals(120, prefs.getInt("readAloudControlsWidth", -1))
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
-            assertEquals((85 * activity.resources.displayMetrics.density).roundToInt(), bar.width)
+            assertEquals((120 * activity.resources.displayMetrics.density).roundToInt(), bar.width)
         }
     }
 
@@ -323,7 +436,7 @@ class ReadAloudScaleUiTest {
         prefs.edit().remove(PreferKey.readAloudControlsX).remove(PreferKey.readAloudControlsY)
             .putBoolean(PreferKey.readAloudControlsDrag, true)
             .putBoolean(PreferKey.readAloudControlsPause, true)
-            .putInt(PreferKey.readAloudControlsWidth, 85).commit()
+            .putInt(PreferKey.readAloudControlsWidth, 120).commit()
         scenario!!.onActivity {
             playbackFlag("isRun", true)
             if (pauseControl) BaseReadAloudService.restoreReadAloudFollow()
@@ -418,10 +531,10 @@ class ReadAloudScaleUiTest {
             it.showReadAloudControls()
         }
         await("clamped control") { it.findViewById<View>(R.id.ll_back_to_speech).isShown }
-        screenshot("aloud-scale-old40-clamped85-opacity90")
+        screenshot("aloud-scale-old40-clamped120-opacity90")
         scenario!!.onActivity { activity ->
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
-            assertEquals((85 * activity.resources.displayMetrics.density).roundToInt(), bar.width)
+            assertEquals((120 * activity.resources.displayMetrics.density).roundToInt(), bar.width)
             assertEquals("Unset opacity uses 90 percent", 229,
                 Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
             ReadAloudControlsDialog().show(activity.supportFragmentManager, "new-defaults")
@@ -436,8 +549,8 @@ class ReadAloudScaleUiTest {
             val dialog = activity.supportFragmentManager.findFragmentByTag("new-defaults") as ReadAloudControlsDialog
             val fragment = dialog.childFragmentManager.findFragmentByTag("controls")
                 as ReadAloudControlsDialog.ControlsPreferenceFragment
-            assertEquals(85, fragment.findPreference<SeekBarPreference>("readAloudControlsWidth")!!.value)
-            assertEquals(85, prefs.getInt("readAloudControlsWidth", -1))
+            assertEquals(120, fragment.findPreference<SeekBarPreference>("readAloudControlsWidth")!!.value)
+            assertEquals(120, prefs.getInt("readAloudControlsWidth", -1))
             val opacity = fragment.findPreference<SeekBarPreference>(PreferKey.readAloudControlsOpacity)!!
             assertEquals(90, opacity.value)
             opacity.value = 30

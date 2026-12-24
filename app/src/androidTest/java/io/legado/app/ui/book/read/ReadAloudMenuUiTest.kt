@@ -115,6 +115,7 @@ class ReadAloudMenuUiTest {
         PreferKey.readAloudControlsRealtime, PreferKey.readAloudControlsPosition,
         PreferKey.readAloudControlsAutoHide, PreferKey.readAloudFollowManualPage,
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsWidth,
+        PreferKey.readAloudControlsImmersive,
         PreferKey.readAloudControlsX, PreferKey.readAloudControlsY,
         PreferKey.readAloudWakeLock, PreferKey.ttsTimer, PreferKey.readAloudStart,
         PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.recordLog,
@@ -140,7 +141,9 @@ class ReadAloudMenuUiTest {
             .putBoolean(PreferKey.readAloudControlsRealtime, false)
             .putBoolean(PreferKey.readAloudControlsPosition, true)
             .putBoolean(PreferKey.readAloudControlsAutoHide, false)
-            .putBoolean(PreferKey.readAloudFollowManualPage, false).commit()
+            .putBoolean(PreferKey.readAloudFollowManualPage, false)
+            // 本文件按长条样式校验按钮与手势，胶囊样式由 ReadAloudScaleUiTest 单独覆盖
+            .putBoolean(PreferKey.readAloudControlsImmersive, false).commit()
         LocalConfig.edit().putInt("readMenuHelpVersion", 1).commit()
         val file = File.createTempFile("aloud-menu-", ".txt", context.cacheDir).also { textFile = it }
         file.writeText((0..60).joinToString("\n") { "Reader content line $it for the playback menu regression." })
@@ -210,9 +213,9 @@ class ReadAloudMenuUiTest {
 
     @Test fun fixedPausedControlLongPressStopsTheService() = verifyLongPressStops(paused = true, movable = false, width = 288)
 
-    @Test fun movablePlayingControlLongPressStopsTheService() = verifyLongPressStops(paused = false, movable = true, width = 85)
+    @Test fun movablePlayingControlLongPressStopsTheService() = verifyLongPressStops(paused = false, movable = true, width = 120)
 
-    @Test fun movablePausedControlLongPressStopsTheService() = verifyLongPressStops(paused = true, movable = true, width = 85)
+    @Test fun movablePausedControlLongPressStopsTheService() = verifyLongPressStops(paused = true, movable = true, width = 120)
 
     private fun startReadAloudService(paused: Boolean, movable: Boolean = false, width: Int = 288): TTSReadAloudService {
         serviceStarted = true
