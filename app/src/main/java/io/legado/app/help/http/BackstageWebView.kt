@@ -30,8 +30,7 @@ import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
-import io.legado.app.help.webView.beforeTaskPage
-import io.legado.app.help.webView.saveTaskPage
+import io.legado.app.help.webView.TaskWebCookies
 import io.legado.app.help.webView.toWebViewRequestConfig
 import io.legado.app.model.Debug
 import io.legado.app.utils.runOnUI
@@ -73,6 +72,7 @@ class BackstageWebView(
     private val mHandler = Handler(Looper.getMainLooper())
     private var callback: Callback? = null
     private var pooledWebView: PooledWebView? = null
+    private val pageCookies = TaskWebCookies()
 
     suspend fun getStrResponse(): StrResponse = withTimeout(timeout ?: 60000L) {
         suspendCancellableCoroutine { block ->
@@ -116,7 +116,7 @@ class BackstageWebView(
     private fun load(navigationContext: CoroutineContext) {
         val requestConfig = headerMap.toWebViewRequestConfig(AppConfig.userAgent)
         val webView = createWebView(requestConfig, navigationContext)
-        source.taskCookies.beforeTaskPage(webView, url) {
+        pageCookies.beforeLoad(source.taskCookies, webView, url) {
             if (ownsWebView(webView, navigationContext)) {
                 loadPage(webView, requestConfig, navigationContext)
             }
@@ -215,7 +215,7 @@ class BackstageWebView(
 
     private fun setCookie(url: String) {
         source.taskCookies?.let { task ->
-            pooledWebView?.let { task.saveTaskPage(it.realWebView, url) }
+            pooledWebView?.let { pageCookies.save(task, it.realWebView, url) }
             return
         }
         tag?.let {
@@ -301,7 +301,7 @@ class BackstageWebView(
                         buildStrResponse(content)
                     }.onSuccess {
                         if (ownsWebView(webView, navigationContext)) {
-                            source.taskCookies?.saveTaskPage(webView, url)
+                            pageCookies.save(source.taskCookies, webView, url)
                             callback?.onResult(it)
                             destroy()
                         }

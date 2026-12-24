@@ -124,7 +124,9 @@ object AutoTask {
             existingRules = rules,
             read = { CacheManager.get(LEGACY_RULES_KEY) },
             persist = { legacyRules ->
-                appDb.autoTaskRuleDao.upsert(*legacyRules.toTypedArray())
+                replaceRules(legacyRules) {
+                    appDb.autoTaskRuleDao.upsert(*legacyRules.toTypedArray())
+                }
             },
             clear = { CacheManager.delete(LEGACY_RULES_KEY) }
         )
@@ -187,11 +189,29 @@ object AutoTask {
         if (rules.isEmpty()) return emptyList()
         val saved = synchronized(this) {
             val imported = prepareImportedAutoTasks(all(), rules)
-            appDb.autoTaskRuleDao.upsert(*imported.toTypedArray())
+            replaceRules(imported) {
+                appDb.autoTaskRuleDao.upsert(*imported.toTypedArray())
+            }
             imported
         }
         AutoTaskScheduler.refresh(context)
         return saved
+    }
+
+    // Imported IDs identify records, not credentials. Keep the local opt-in but retire
+    // the previous namespace before replacing any executable or login configuration.
+    @Synchronized
+    internal fun replaceRules(rules: List<AutoTaskRule>, write: () -> Unit) {
+        fun AutoTaskRule.identity() = executionSnapshot().copy(
+            cron = null, enable = false, lastRunAt = 0L
+        )
+        val replaced = rules.associateBy { it.id }.values.mapNotNull { incoming ->
+            val id = incoming.id
+            if (TaskCookieStore.forTask(id, false) == null) return@mapNotNull null
+            id.takeIf { appDb.autoTaskRuleDao.getById(id)?.identity() != incoming.identity() }
+        }
+        TaskCookieStore.rotate(replaced)
+        write()
     }
 
     fun delete(ids: Collection<String>, context: Context = appCtx) {

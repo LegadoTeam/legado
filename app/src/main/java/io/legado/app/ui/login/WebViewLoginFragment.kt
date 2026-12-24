@@ -35,8 +35,7 @@ import io.legado.app.utils.snackbar
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import androidx.core.net.toUri
 import io.legado.app.help.webView.WebViewPool
-import io.legado.app.help.webView.beforeTaskPage
-import io.legado.app.help.webView.saveTaskPage
+import io.legado.app.help.webView.TaskWebCookies
 import io.legado.app.help.webView.toWebViewRequestConfig
 import splitties.views.bottomPadding
 
@@ -45,6 +44,7 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
     private val binding by viewBinding(FragmentWebViewLoginBinding::bind)
     private val viewModel by activityViewModels<SourceLoginViewModel>()
     private var pooledWebView: PooledWebView? = null
+    private val pageCookies = TaskWebCookies()
     private var currentWebView: WebView? = null
 
     private var checking = false
@@ -115,7 +115,7 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
                 if (task == null) {
                     CookieStore.setCookie(source.getKey(), CookieManager.getInstance().getCookie(url))
                 } else {
-                    task.saveTaskPage(webView, url)
+                    pageCookies.save(task, webView, url)
                 }
                 if (checking) {
                     activity?.finish()
@@ -179,7 +179,7 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
             settings.userAgentString = requestConfig.userAgent
             val view = this
             // A second load checks the login the user just completed in this profile.
-            source.taskCookies.takeUnless { checking }.beforeTaskPage(view, absoluteUrl) {
+            pageCookies.beforeLoad(source.taskCookies.takeUnless { checking }, view, absoluteUrl) {
                 if (currentWebView === view) view.loadUrl(absoluteUrl, requestConfig.additionalHeaders)
             }
         }

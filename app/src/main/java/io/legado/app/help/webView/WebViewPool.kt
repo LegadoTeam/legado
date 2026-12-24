@@ -84,8 +84,11 @@ object WebViewPool {
         source: BaseSource?,
         forBackground: Boolean = false
     ): PooledWebView {
-        if (source.taskCookies == null) return acquire(context, forBackground)
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        val task = source.taskCookies ?: return acquire(context, forBackground)
+        check(
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+                (!task.automatic || WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO))
+        ) {
             "当前系统 WebView 不支持隔离 Cookie，请更新系统 WebView"
         }
         // Recover profiles left after process death or providers deferring deletion.

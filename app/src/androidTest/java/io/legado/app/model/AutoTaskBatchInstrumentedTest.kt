@@ -40,6 +40,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.Cookie
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -191,6 +193,91 @@ class AutoTaskBatchInstrumentedTest {
     }
 
     @Test
+    fun serverCookiesKeepTheirOriginalScopeOnRedirectAndAcrossPageSync() {
+        val id = UUID.randomUUID().toString()
+        val url = "https://reader.example.org/private/page".toHttpUrl()
+        val sibling = "https://images.example.org/private/page"
+        val child = "https://sub.reader.example.org/private/page"
+        TaskCookieStore.configure(id, true)
+        try {
+            val store = requireNotNull(TaskCookieStore.forTask(id, true))
+            store.save(url, Headers.Builder()
+                .add("Set-Cookie", "sid=private; Path=/private; Secure; HttpOnly; Max-Age=3600")
+                .add("Set-Cookie", "sid=site; Domain=example.org; Path=/; Max-Age=3600")
+                .add("Set-Cookie", "old=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+                .build())
+            val jar = requireNotNull(TaskCookieStore.forTask(id, true))
+            assertEquals("sid=private; sid=site", jar.getCookie(url.toString()))
+            assertEquals("private", jar.getKey(url.toString(), "sid"))
+            assertEquals("sid=site", jar.getCookie("http://reader.example.org/private/page"))
+            assertEquals("sid=site", jar.getCookie("https://reader.example.org/private-extra"))
+            assertEquals("sid=site", jar.getCookie(child))
+            val tag = TaskCookieRequest(jar, url, "explicit=first")
+            val first = tag.load(Request.Builder().url(url).build())
+            assertEquals("sid=site", tag.load(first.newBuilder().url(sibling).build()).header("Cookie"))
+
+            val seed = jar.webCookies(url.toString())
+            val parsed = seed.map { requireNotNull(Cookie.parse(url, it)) }
+            val privateCookie = parsed.first()
+            assertTrue(privateCookie.hostOnly && privateCookie.secure && privateCookie.httpOnly)
+            assertTrue(privateCookie.persistent)
+            assertEquals("/private", privateCookie.path)
+            jar.savePageCookies(url, listOf(
+                "sid=page; Domain=reader.example.org; Path=/private; Max-Age=7200", seed.last()
+            ), parsed)
+            assertEquals("sid=page; sid=site", jar.getCookie(url.toString()))
+            assertEquals("sid=site", jar.getCookie(child))
+            assertEquals("sid=site", jar.getCookie("http://reader.example.org/private/page"))
+            val updated = requireNotNull(Cookie.parse(url, jar.webCookies(url.toString()).first()))
+            assertTrue(updated.hostOnly && updated.httpOnly && updated.secure)
+            assertTrue(updated.expiresAt <= privateCookie.expiresAt)
+            jar.save(url, Headers.Builder()
+                .add("Set-Cookie", "sid=gone; Path=/private; Max-Age=0").build())
+            assertEquals("sid=site", jar.getCookie(url.toString()))
+            jar.save(url, Headers.Builder()
+                .add("Set-Cookie", "short=alive; Path=/; Max-Age=1").build())
+            assertEquals("alive", jar.getKey(url.toString(), "short"))
+            SystemClock.sleep(1100)
+            assertEquals("", jar.getKey(url.toString(), "short"))
+        } finally {
+            TaskCookieStore.configure(id, false)
+        }
+    }
+
+    @Test
+    fun importAndRestoreRotateOnlyReplacedTaskLogins() {
+        val task = AutoTaskRule(name = "Local replacement", enable = false, script = "'first'")
+        val url = "https://reader.example.org/"
+        try {
+            AutoTask.upsert(task, context, isolateCookies = true)
+            val early = AutoTask.buildSource(task)
+            early.cookieStore.setCookie(url, "sid=old")
+            early.putLoginHeader("""{"Cookie":"sid=login"}""")
+            val reordered = AutoTask.importRules(listOf(task.copy(cron = "1 * * * *")), context).single()
+            assertEquals("sid=old", AutoTask.buildSource(reordered).getCookie(url))
+
+            val edited = AutoTask.importRules(listOf(task.copy(script = "'second'")), context).single()
+            val current = AutoTask.buildSource(edited)
+            assertTrue(current.taskCookies != null)
+            early.cookieStore.setCookie(url, "sid=stale")
+            assertEquals("", current.getCookie(url))
+            assertNull(current.getLoginHeader())
+
+            current.cookieStore.setCookie(url, "sid=second")
+            val restored = edited.copy(loginUrl = "https://reader.example.org/login")
+            AutoTask.replaceRules(listOf(restored)) {
+                appDb.autoTaskRuleDao.upsert(restored)
+            }
+            val fromBackup = AutoTask.buildSource(requireNotNull(AutoTask.get(task.id)))
+            assertTrue(fromBackup.taskCookies != null)
+            current.cookieStore.setCookie(url, "sid=stale")
+            assertEquals("", fromBackup.getCookie(url))
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
+        }
+    }
+
+    @Test
     fun isolatedWebViewUsesAPrivateProfileOrFailsBeforeLoading() = runBlocking(Dispatchers.IO) {
         val task = AutoTaskRule()
         val url = "https://task-${UUID.randomUUID()}.invalid/"
@@ -204,7 +291,9 @@ class AutoTaskBatchInstrumentedTest {
                 javaScript = "var seen = document.cookie; document.cookie = 'sid=web'; 'seen=' + seen",
                 timeout = 15000
             ).getStrResponse().body
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
+            ) {
                 assertEquals("seen=sid=task", page(source))
                 assertEquals("sid=web", source.getCookie(url))
                 assertEquals("seen=", page(AutoTask.buildSource(task.copy(enabledCookieJar = false))))
