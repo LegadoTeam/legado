@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -73,6 +74,12 @@ class ReadAloudControls(
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: Animator? = null
+    /** 返回过渡暂存的起始圆与角度，等胶囊展开后的布局落定再算落点。 */
+    private var pendingReturnBounds: IntArray? = null
+    private var pendingReturnAngle = 0f
+    private var returnCoverWaiting = false
+    private var returnLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private val returnStartFallback = Runnable { startReturnCover() }
     private var lastCoverKey: String? = null
     private val capsuleRotation = CoverRotationController(
         binding.ivCapsuleCover,
@@ -597,36 +604,86 @@ class ReadAloudControls(
     /**
      * 纯圆形大→小过渡：先算好起止两个圆的位置与直径，
      * 动画只做位移和等比缩放，角度保持不变，结束后从该角度恢复旋转。
+     * 起手时控件已经是完全展开且可见的状态，圆形落进小封面所在的位置。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
         if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) return
         val cover = binding.ivCapsuleCover
         if (cover.width <= 0 || cover.height <= 0) return
-        val target = CircleCoverTransition.screenBounds(cover)
+        pendingReturnBounds = bounds
+        pendingReturnAngle = angle
+        // 过渡期间真实小封面让位给承载层上的圆形，避免重复出现两张封面
         cover.alpha = 0f
-        bar.alpha = 0f
         freezeRotationForTransition()
+        returnCoverAnimator?.cancel()
+        // 胶囊刚被一次性展开到位，视图的实际宽度与位置要等这一轮布局才更新；
+        // 此时就取落点会拿到展开前的旧位置，圆形到点后控件再挪一下（看起来像乱跳）。
+        // 因此等布局落到目标宽度再开始，过渡本身的曲线、时长、角度都不变。
+        if (bar.width == barWidth) {
+            startReturnCover()
+            return
+        }
+        if (returnCoverWaiting) return
+        returnCoverWaiting = true
+        val observer = bar.viewTreeObserver
+        if (!observer.isAlive) {
+            startReturnCover()
+            return
+        }
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            if (bar.width == barWidth) startReturnCover()
+        }
+        returnLayoutListener = listener
+        observer.addOnGlobalLayoutListener(listener)
+        bar.requestLayout()
+        // 兜底：布局迟迟不落地也要把过渡走完，避免小封面一直不可见
+        bar.postDelayed(returnStartFallback, 48L)
+    }
+
+    private fun clearReturnWait() {
+        returnCoverWaiting = false
+        bar.removeCallbacks(returnStartFallback)
+        returnLayoutListener?.let {
+            val observer = bar.viewTreeObserver
+            if (observer.isAlive) observer.removeOnGlobalLayoutListener(it)
+        }
+        returnLayoutListener = null
+    }
+
+    private fun startReturnCover() {
+        val bounds = pendingReturnBounds
+        clearReturnWait()
+        if (bounds == null) return
+        pendingReturnBounds = null
+        val cover = binding.ivCapsuleCover
         returnCoverAnimator?.cancel()
         val animator = CircleCoverTransition.animate(
             container = parent,
             drawable = cover.drawable,
             fromScreen = bounds,
-            toScreen = target,
-            angle = angle,
+            toScreen = CircleCoverTransition.screenBounds(cover),
+            angle = pendingReturnAngle,
         ) {
-            cover.alpha = 1f
-            bar.alpha = 1f
             returnCoverAnimator = null
-            resetAutoCollapse()
+            cover.alpha = 1f
+            // 圆形落定即开始自动收起计时，到点缩成小圆
+            startAutoCollapseCountdown()
             resumeRotation()
         }
         if (animator == null) {
             cover.alpha = 1f
-            bar.alpha = 1f
-            resetAutoCollapse()
+            startAutoCollapseCountdown()
             resumeRotation()
         } else {
             returnCoverAnimator = animator
+        }
+    }
+
+    /** 过渡结束立即开始自动收起计时：此时已回到正文页，不再受沉浸页状态影响。 */
+    private fun startAutoCollapseCountdown() {
+        bar.removeCallbacks(autoCollapse)
+        if (immersiveMode && bar.isVisible && !dragging) {
+            bar.postDelayed(autoCollapse, 3000L)
         }
     }
 
@@ -634,6 +691,7 @@ class ReadAloudControls(
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
+        clearReturnWait()
         bar.removeCallbacks(autoCollapse)
         bar.removeCallbacks(resumeRotationAfterReturn)
         modeAnimator?.cancel()
