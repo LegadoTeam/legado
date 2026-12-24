@@ -91,6 +91,22 @@ class ImageDecoderContractTest {
         assertEquals(720, dimensions?.second)
     }
 
+    @Test
+    fun `heif size probe accepts a complete last box but never a truncated one`() {
+        val bytes = ByteArray(48)
+        for ((offset, width) in listOf(0 to 320, 28 to 1024)) {
+            writeUInt32(bytes, offset, 20)
+            "ispe".toByteArray().copyInto(bytes, offset + 4)
+            writeUInt32(bytes, offset + 12, width)
+            writeUInt32(bytes, offset + 16, width / 2)
+        }
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes, 20))
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes, bytes.size - 1))
+        assertEquals(1024 to 512, BitmapUtils.findHeifImageDimensions(bytes))
+        writeUInt32(bytes, 28, 21)
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes))
+    }
+
     private fun bytesWithBrand(brand: String): ByteArray {
         val bytes = ByteArray(24)
         "ftyp".toByteArray().copyInto(bytes, 4)
