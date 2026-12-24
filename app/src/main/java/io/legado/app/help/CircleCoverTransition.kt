@@ -57,8 +57,8 @@ object CircleCoverTransition {
         var firstFrame = true
         return ValueAnimator.ofFloat(0f, 1f).apply {
             duration = DURATION_MS
-            // MD3 强调减速曲线：起步利落、收尾柔和，避免匀速感
-            interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+            // 与 5 点前的实现保持同一条曲线：起步加速、收尾平顺，全程连贯不顿
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
             addUpdateListener {
                 // 第一帧圆形已经在原位置画出来了，这时才让原封面让位，避免中间闪白
                 if (firstFrame) {
@@ -96,5 +96,5 @@ object CircleCoverTransition {
         return intArrayOf(location[0], location[1], view.width, view.height)
     }
 
-    private const val DURATION_MS = 360L
+    private const val DURATION_MS = 320L
 }
