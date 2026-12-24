@@ -32,6 +32,9 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import io.github.rosemoe.sora.widget.CodeEditor
 import io.legado.app.R
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
@@ -40,6 +43,9 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.code.CodeEditActivity
+import io.legado.app.ui.code.CodeTextTransfer
+import io.legado.app.ui.widget.code.EditSafety
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.text.AutoCompleteTextView
 import io.legado.app.utils.GSON
@@ -109,6 +115,78 @@ class SourceImportFilterUiTest {
     @Test fun bookFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(false)
 
     @Test fun rssFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(true)
+
+    @Test fun longPressEditsOnlyTheFilteredBookSourceAfterRecreation() = longPressEdit(false)
+
+    @Test fun longPressEditsOnlyTheFilteredRssSourceAfterRecreation() = longPressEdit(true)
+
+    private fun longPressEdit(rss: Boolean) {
+        val otherUrl = url("other")
+        val targetUrl = url("long-press-target")
+        val script = "// 多行导入预览 long draft\n".repeat(700)
+        val target = source(rss, targetUrl, "Twin")
+        if (target is RssSource) target.jsLib = script else (target as BookSource).jsLib = script
+        withImport(rss, listOf(source(rss, otherUrl, "Twin"), target)) { host ->
+            host.query("Twin", 0, 1)
+            host.rowClick(0, R.id.cb_source_name)
+            host.query("long-press-target", 1)
+            host.selection(false, true)
+            val other = host.original(0)
+            val original = host.original(1)
+            val edited = original.replace("Twin", "Saved target")
+            assertTrue(EditSafety.isTooLongForInline(original) && !EditSafety.requiresSafeEditor(original))
+            val previousHost = main { host.parent.requireActivity() }
+            host.editFirstVisibleRow(original) { activity, editor ->
+                // A syntactically valid object without a source URL must remain editable.
+                main { editor.text.replace(0, editor.text.length, "{}") }
+                onView(withId(R.id.menu_save)).perform(click())
+                main {
+                    assertFalse(activity.isFinishing)
+                    assertTrue(editor.hasWindowFocus())
+                    assertEquals("{}", editor.text.toString())
+                }
+                assertEquals(original, host.original(1))
+                main { editor.text.replace(0, editor.text.length, edited) }
+                // Recreate the caller, leaving the real editor and its pending result intact.
+                main { previousHost.recreate() }
+                await("Import host was not recreated behind the editor") { main { previousHost.isDestroyed } }
+                onView(withId(R.id.menu_save)).perform(click())
+                await("Import host did not resume") { host.scenario.state == Lifecycle.State.RESUMED }
+                host.findParent()
+                assertNotSame(previousHost, main { host.parent.requireActivity() })
+            }
+            host.assertQuery("long-press-target", 1)
+            host.selection(false, true)
+            assertEquals(other, host.original(0))
+            assertEquals(edited, host.original(1))
+            assertNull(storedGroup(rss, targetUrl))
+            screenshot("source-long-press-saved-$rss")
+
+            host.editFirstVisibleRow(edited) { activity, editor ->
+                main {
+                    editor.text.replace(0, editor.text.length, edited.replace("Saved target", "Discarded"))
+                    editor.setSelection(0, 1)
+                    activity.finish()
+                }
+                onView(withText(R.string.no)).inRoot(isDialog()).perform(click())
+            }
+            host.selection(false, true)
+            assertEquals(other, host.original(0))
+            assertEquals(edited, host.original(1))
+            host.click(R.id.tv_ok)
+            host.awaitFinished()
+        }
+        assertNull(storedGroup(rss, otherUrl))
+        if (rss) {
+            val saved = checkNotNull(appDb.rssSourceDao.getByKey(targetUrl))
+            assertEquals("Saved target", saved.sourceName)
+            assertEquals(script, saved.jsLib)
+        } else {
+            val saved = checkNotNull(appDb.bookSourceDao.getBookSource(targetUrl))
+            assertEquals("Saved target", saved.bookSourceName)
+            assertEquals(script, saved.jsLib)
+        }
+    }
 
     @Test fun onlineAutoImportKeepsOnePreviewAndItsStateAfterRecreation() {
         for (rss in listOf(false, true)) {
@@ -579,14 +657,55 @@ class SourceImportFilterUiTest {
 
         fun click(id: Int) { main { assertTrue(view<View>(id).performClick()) } }
 
-        fun rowClick(position: Int, id: Int) {
+        fun rowClick(position: Int, id: Int, longPress: Boolean = false) {
             await("Filtered row $position is not laid out: rss=$rss") {
                 main { view<RecyclerView>(R.id.recycler_view).let {
                     !it.hasPendingAdapterUpdates() && it.findViewHolderForAdapterPosition(position) != null
                 } }
             }
-            main { view<RecyclerView>(R.id.recycler_view)
-                .findViewHolderForAdapterPosition(position)!!.itemView.findViewById<View>(id).performClick() }
+            main {
+                val row = view<RecyclerView>(R.id.recycler_view)
+                    .findViewHolderForAdapterPosition(position)!!.itemView.findViewById<View>(id)
+                if (longPress) assertTrue(row.performLongClick()) else row.performClick()
+            }
+        }
+
+        fun original(index: Int) = main {
+            checkNotNull(if (rss) feed.originalSourceJson(index) else book.originalSourceJson(index))
+        }
+
+        fun editFirstVisibleRow(expected: String, action: (CodeEditActivity, CodeEditor) -> Unit) {
+            rowClick(0, R.id.cb_source_name, longPress = true)
+            var resumed: CodeEditActivity? = null
+            await("Long press did not open the source editor: rss=$rss") {
+                main {
+                    resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<CodeEditActivity>().firstOrNull()
+                    val editor = resumed?.findViewById<CodeEditor>(R.id.editText)
+                    editor != null && editor.isEditable && editor.hasWindowFocus() && editor.text.isNotEmpty()
+                }
+            }
+            val activity = checkNotNull(resumed)
+            val editor = main { activity.findViewById<CodeEditor>(R.id.editText) }
+            try {
+                val path = main {
+                    assertEquals(expected, editor.text.toString())
+                    assertFalse(activity.intent.hasExtra("text"))
+                    assertTrue(activity.intent.getBooleanExtra("useTextFile", false))
+                    checkNotNull(activity.intent.getStringExtra("textFile"))
+                }
+                assertEquals(expected, CodeTextTransfer.read(context, path))
+                action(activity, editor)
+                awaitReady()
+                assertFalse("Editor input file leaked: rss=$rss", File(path).exists())
+            } finally {
+                main {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        editor.text.replace(0, editor.text.length, expected)
+                        activity.finish()
+                    }
+                }
+            }
         }
 
         fun rejectStaleRowAfterQuery(query: String, originalIndex: Int) {
