@@ -11,8 +11,6 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.addCallback
@@ -22,6 +20,8 @@ import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
+import android.transition.ChangeBounds
+import android.transition.TransitionSet
 import com.bumptech.glide.Glide
 import com.dirror.lyricviewx.LyricUtil
 import com.dirror.lyricviewx.OnPlayClickListener
@@ -39,7 +39,6 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.databinding.ActivityAudioPlayBinding
-import io.legado.app.help.CircleCoverTransition
 import io.legado.app.help.CoverRotationController
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
@@ -194,7 +193,23 @@ class ImmersiveListenActivity :
             }
         }
 
-    private var coverEntryAnimator: android.animation.Animator? = null
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // 只过渡位置与尺寸；返回转场也显式设为 ChangeBounds，
+        // 避免默认 move 转场附带 ChangeTransform 与封面旋转叠加造成回退乱跳。
+        val coverTransition = {
+            TransitionSet().apply {
+                addTransition(ChangeBounds())
+                duration = 320L
+            }
+        }
+        window.sharedElementEnterTransition = coverTransition()
+        window.sharedElementReturnTransition = coverTransition()
+        super.onCreate(savedInstanceState)
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+            postponeEnterTransition()
+        }
+    }
+
     private var finishingWithTransition = false
 
     override fun finish() {
@@ -203,84 +218,23 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
-        // 进入过渡还没走完就退出：取消后要把大封面恢复可见，否则留下一张空白封面
-        coverEntryAnimator?.cancel()
-        subtitlePager.coverBinding.ivCover.alpha = 1f
-        // 冻结大封面旋转并把当前角度与居中位置交给阅读页，由纯圆形过渡缩回小封面
-        val angle = coverRotationController?.currentAngle ?: 0f
-        coverRotationController?.setSuspended(true)
-        setResult(
-            RESULT_OK,
-            Intent()
+        val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
+        val onSubtitleList = subtitlePager.isShowingSubtitleList
+        // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
+        // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
+        val usedCoverTransition = hasSharedElement && !onSubtitleList
+        val coverBounds = coverBoundsOnScreen()
+        fun doFinish(angle: Float) {
+            if (isFinishing || isDestroyed) return
+            val data = Intent()
                 .putExtra(EXTRA_COVER_ROTATION, angle)
-                .putExtra(EXTRA_COVER_BOUNDS, coverBoundsOnScreen()),
-        )
-        super.finish()
-    }
-
-    /**
-     * 圆形过渡专用的覆盖层：随页面创建一次，之后只往里加/减那个圆形，
-     * 不再给页面里的任何布局增删子 View（在测量/布局过程中增删会让对方按缓存的
-     * 子 View 数量取值，直接越界或读到 null）。覆盖层与根布局同一坐标系，
-     * 圆形的起止位置和以前完全一致。
-     */
-    private var transitionOverlay: FrameLayout? = null
-
-    private fun ensureTransitionOverlay(): FrameLayout? {
-        transitionOverlay?.let { return it }
-        val content = binding.root.parent as? ViewGroup ?: return null
-        val overlay = FrameLayout(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            isClickable = false
-            isFocusable = false
+                .putExtra(EXTRA_USED_COVER_TRANSITION, usedCoverTransition)
+                .putExtra(EXTRA_COVER_BOUNDS, coverBounds)
+            setResult(RESULT_OK, data)
+            if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
         }
-        content.addView(overlay)
-        transitionOverlay = overlay
-        return overlay
-    }
-
-    /** 从阅读页小圆进入时，用纯圆形过渡把小圆长成大圆，全程角度不变、不旋转。 */
-    private fun startCircleCoverEntry(bounds: IntArray, angle: Float) {
-        val cover = subtitlePager.coverBinding.ivCover
-        // 放到两帧之间启动：圆形只能在没有遍历视图树的时候加入覆盖层
-        if (cover.width > 0 && cover.height > 0) {
-            cover.post { runCircleCoverEntry(bounds, angle) }
-        } else {
-            cover.doOnLayout { cover.post { runCircleCoverEntry(bounds, angle) } }
-        }
-    }
-
-    private fun runCircleCoverEntry(bounds: IntArray, angle: Float) {
-        val cover = subtitlePager.coverBinding.ivCover
-        val overlay = ensureTransitionOverlay()
-        fun releaseCover() {
-            cover.alpha = 1f
-            coverRotationController?.setSuspended(false)
-        }
-        if (overlay == null || isFinishing || isDestroyed || cover.width <= 0 || cover.height <= 0) {
-            releaseCover()
-            return
-        }
-        coverEntryAnimator?.cancel()
-        val animator = CircleCoverTransition.animate(
-            container = overlay,
-            drawable = cover.drawable,
-            fromScreen = bounds,
-            toScreen = CircleCoverTransition.screenBounds(cover),
-            angle = angle,
-            onFirstFrame = { cover.alpha = 0f },
-        ) {
-            coverEntryAnimator = null
-            releaseCover()
-        }
-        if (animator == null) {
-            releaseCover()
-        } else {
-            coverEntryAnimator = animator
-        }
+        // 原角度回传，缩到小封面后由阅读页从该角度无缝续转
+        doFinish(coverRotationController?.currentAngle ?: 0f)
     }
 
     /**
@@ -318,6 +272,7 @@ class ImmersiveListenActivity :
         onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
+            if (intent.hasExtra(EXTRA_COVER_ROTATION)) startPostponedEnterTransition()
             super.finish()
             return
         }
@@ -331,18 +286,16 @@ class ImmersiveListenActivity :
                 lyricViewX.post { forceLyricToCurrent() }
             }
         }
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+            subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
+        }
         BaseReadAloudService.immersiveListenActive = true
-        // 先把圆形过渡的覆盖层建好，之后只在它内部增删圆形
-        ensureTransitionOverlay()
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
             AudioPlay.pause(this)
         }
         initView()
         initListener()
         upBookInfo()
-        intent.getIntArrayExtra(EXTRA_FROM_COVER_BOUNDS)?.let { bounds ->
-            startCircleCoverEntry(bounds, intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f))
-        }
         if (!BaseReadAloudService.isRun) {
             ReadAloud.play(this, play = true)
         }
@@ -418,7 +371,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
-        ).also { it.setSuspended(intent.hasExtra(EXTRA_FROM_COVER_BOUNDS)) }
+        ).also { it.sync() }
     }
 
     private fun upSpeedDisplay() {
@@ -995,7 +948,7 @@ class ImmersiveListenActivity :
 
     companion object {
         const val EXTRA_COVER_ROTATION = CoverRotationController.EXTRA_COVER_ROTATION
-        const val EXTRA_FROM_COVER_BOUNDS = "fromCoverBoundsOnScreen"
+        const val EXTRA_USED_COVER_TRANSITION = "usedCoverTransition"
         const val EXTRA_COVER_BOUNDS = "coverBoundsOnScreen"
     }
 
