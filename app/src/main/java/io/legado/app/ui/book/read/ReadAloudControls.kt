@@ -346,8 +346,10 @@ class ReadAloudControls(
                 val padding = scaled(12f)
                 setPadding(padding, padding, padding, padding)
             }
-            // 外框两端对称留白 + 两个等权半区居中，使左右圆角到「图标+文字」的空白视觉一致
-            legacy.setPaddingRelative(scaled(8f), 0, scaled(8f), 0)
+            // 外框两端对称留白 + 两个等权半区居中，使左右圆角到「图标+文字」的空白视觉一致；
+            // 只显示暂停按钮时控件是正圆，暂停按钮本身已占满宽度，左右留白会把图标整体推到圆心右侧
+            val inset = if (showPause) 0 else scaled(8f)
+            legacy.setPaddingRelative(inset, 0, inset, 0)
             val compact = scale < .65f
             listOf(binding.llBackToSpeech, binding.llReadFromHere).forEach {
                 it.minimumHeight = 0
