@@ -313,12 +313,13 @@ abstract class AppDatabase : RoomDatabase() {
                     }
                 }
             }
-            // 两个导入分组固定排在「全部」后面
+            // 两个导入分组始终紧跟「全部」之后：老版本升级、或用户手动拖动分组后，打开数据库时自动拉回
             val allOrder = queryGroupOrder(db, BookGroup.IdAll) ?: -10
-            if (!AppConfig.importGroupOrderFixed) {
-                // 老版本里导入分组的 order 会让它们排到「全部」前面，升级后一次性挪到「全部」之后，
-                // 其余分组统一后移两支，保持用户原有相对顺序
-                runCatching {
+            runCatching {
+                val importingOrder = queryGroupOrder(db, BookGroup.IdImporting)
+                val failedOrder = queryGroupOrder(db, BookGroup.IdImportFailed)
+                if (importingOrder != allOrder + 1 || failedOrder != allOrder + 2) {
+                    // 先给这两个分组腾出位置，其余分组统一后移两支，保持原有相对顺序
                     db.execSQL(
                         "UPDATE book_groups SET `order` = `order` + 2 " +
                             "WHERE `order` > ? AND groupId NOT IN (?, ?)",
@@ -332,10 +333,9 @@ abstract class AppDatabase : RoomDatabase() {
                         "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
                         arrayOf<Any>(allOrder + 2, BookGroup.IdImportFailed)
                     )
-                    AppConfig.importGroupOrderFixed = true
-                }.onFailure {
-                    AppLog.put("修正书单导入分组顺序失败", it)
                 }
+            }.onFailure {
+                AppLog.put("修正书单导入分组顺序失败", it)
             }
             val groups = listOf(
                 Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, allOrder + 1),

@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.bookshelf
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -28,6 +29,33 @@ class BookListImportSummaryTest {
             "src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceDialog.kt"
         ).readText()
         assertTrue(dialog.contains("oldBook?.isImportPending == true"))
+    }
+
+    @Test
+    fun `pending import task stops when user changes source or deletes the book`() {
+        val dialog = projectFile(
+            "src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceDialog.kt"
+        ).readText()
+        assertTrue(
+            dialog.contains("BookListImportCoordinator.cancelImport(listOf(oldBook.bookUrl))")
+        )
+        val info = projectFile(
+            "src/main/java/io/legado/app/ui/book/info/BookInfoActivity.kt"
+        ).readText()
+        assertTrue(
+            info.contains("BookListImportCoordinator.cancelImport(listOf(book.bookUrl))")
+        )
+    }
+
+    @Test
+    fun `wrong backup password retries inside the same dialog`() {
+        val dialog = projectFile(
+            "src/main/java/io/legado/app/ui/association/ImportDataDialog.kt"
+        ).readText()
+        val input = dialog.substringAfter("private fun showPasswordInput")
+            .substringBefore("private fun confirmRestore")
+        assertFalse(input.contains("showPasswordInput("))
+        assertTrue(input.contains("dialog.getButton(AlertDialog.BUTTON_POSITIVE)"))
     }
 
     private fun projectFile(pathInApp: String): File =

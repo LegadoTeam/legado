@@ -99,26 +99,26 @@ class ImportDataDialog() : DialogFragment() {
             editView.inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        alert(
+        val dialog = alert(
             titleResource = R.string.set_local_password,
             messageResource = if (wrong) R.string.local_password_wrong else R.string.local_password_required
         ) {
             customView { binding.root }
-            okButton {
-                val input = binding.editView.text?.toString().orEmpty()
-                if (input.isBlank()) {
-                    requireContext().toastOnUi(R.string.local_password_wrong)
-                    showPasswordInput(state, wrong = true)
-                    return@okButton
-                }
-                if (state.verify(input)) {
-                    LocalConfig.password = input
-                    confirmRestore()
-                } else {
-                    showPasswordInput(state, wrong = true)
-                }
-            }
+            okButton()
             cancelButton()
+        }
+        // 密码错误时在当前弹窗内提示并清空重输，不再叠加新的对话框
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val input = binding.editView.text?.toString().orEmpty()
+            if (input.isNotBlank() && state.verify(input)) {
+                LocalConfig.password = input
+                dialog.dismiss()
+                confirmRestore()
+            } else {
+                dialog.setMessage(getString(R.string.local_password_wrong))
+                binding.editView.setText("")
+                binding.editView.requestFocus()
+            }
         }
     }
 

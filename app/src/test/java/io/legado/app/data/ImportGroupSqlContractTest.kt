@@ -21,12 +21,13 @@ class ImportGroupSqlContractTest {
     }
 
     @Test
-    fun `import groups stay behind all group with one time migration`() {
+    fun `import groups always stay right behind all group`() {
         val source = projectFile("src/main/java/io/legado/app/data/AppDatabase.kt").readText()
         val function = source.substringAfter("private fun insertDefaultImportGroups")
             .substringBefore("private fun queryGroupOrder")
-        // 「导入中」「导入失败」必须排在「全部」之后，且只修正一次，避免覆盖用户手动排序
-        assertTrue(function.contains("AppConfig.importGroupOrderFixed"))
+        // 「导入中」「导入失败」始终紧跟「全部」，老库升级与用户手动拖动后都会自动拉回
+        assertTrue(function.contains("importingOrder != allOrder + 1"))
+        assertTrue(function.contains("failedOrder != allOrder + 2"))
         assertTrue(function.contains("UPDATE book_groups SET `order` = `order` + 2"))
         assertTrue(function.contains("allOrder + 1"))
         assertTrue(function.contains("allOrder + 2"))

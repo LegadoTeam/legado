@@ -35,6 +35,7 @@ import io.legado.app.lib.theme.elevation
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.widget.dialog.WaitDialog
@@ -497,6 +498,10 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     }
 
     private fun changeSource(searchBook: SearchBook) {
+        // 手动选定书源后，原书单导入的后台搜索不再继续；本次换源自身的任务不受影响
+        callBack?.oldBook?.takeIf { it.isImportPending }?.let { oldBook ->
+            BookListImportCoordinator.cancelImport(listOf(oldBook.bookUrl))
+        }
         val book = viewModel.bookMap[searchBook.primaryStr()] ?: searchBook.toBook()
         viewModel.changeSource(book)
     }
