@@ -18,6 +18,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.SourceType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.databinding.DialogCustomGroupBinding
@@ -29,9 +30,6 @@ import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.book.read.EffectiveReplacesDialog
 import io.legado.app.ui.book.read.ManualReplaceRulesDialog
-import io.legado.app.ui.code.CodeEditActivity
-import io.legado.app.ui.code.CodeTextTransfer
-import io.legado.app.ui.widget.code.EditSafety
 import io.legado.app.utils.toastOnUi
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
@@ -63,30 +61,9 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
     private val adapter by lazy { SourcesAdapter(requireContext()) }
     private var sourceListReady = false
     private var pendingReplacementRefresh: Pair<String, String?>? = null
-    private var editorSourceIndex = -1
-    private var editorTextPath: String? = null
-    private val sourceEditorLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val context = requireContext().applicationContext
-            val outputPath = result.data?.getStringExtra("textFile")
-            try {
-                if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
-                val code = result.data?.getStringExtra("text")
-                    ?: outputPath?.let {
-                        CodeTextTransfer.read(context, it)
-                            ?: error(getString(R.string.code_editor_result_error))
-                    }
-                    ?: return@registerForActivityResult
-                onCodeSave(code, editorSourceIndex.takeIf { it >= 0 }?.toString())
-            } catch (error: Exception) {
-                toastOnUi(error.localizedMessage)
-            } finally {
-                CodeTextTransfer.delete(context, editorTextPath)
-                CodeTextTransfer.delete(context, outputPath)
-                editorTextPath = null
-                editorSourceIndex = -1
-            }
-        }
+    private val sourceEditor = ImportSourceEditor(
+        this, SourceType.rss, { viewModel.originalSourceJson(it) }, ::onCodeSave
+    )
     private val replaceRuleActivity =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) {
@@ -161,6 +138,7 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
             binding.rotateLoading.gone()
             if (it > 0) {
                 sourceListReady = true
+                sourceEditor.onSourcesReady()
                 refreshSources()
                 if (viewModel.sourceUpdatePending.value != true &&
                     !startPendingReplacementRefresh() &&
@@ -357,37 +335,6 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
                 updateGroupMenu()
             }
             cancelButton()
-        }
-    }
-
-    /**
-     * 长按源名字直接进全屏代码编辑器, 保存后回到预览列表并直接更新该源
-     */
-    private fun openSourceEditor(index: Int) {
-        if (viewModel.sourceUpdatePending.value == true) return
-        if (index !in viewModel.allSources.indices) return
-        if (!viewModel.canImportSource(index)) return
-        val code = viewModel.originalSourceJson(index) ?: return
-        val context = requireContext().applicationContext
-        val path = if (EditSafety.isTooLongForInline(code)) {
-            CodeTextTransfer.write(context, code)
-        } else {
-            null
-        }
-        editorTextPath = path
-        editorSourceIndex = index
-        try {
-            sourceEditorLauncher.launch(
-                Intent(context, CodeEditActivity::class.java).apply {
-                    putExtra("useTextFile", true)
-                    if (path != null) putExtra("textFile", path) else putExtra("text", code)
-                }
-            )
-        } catch (error: Exception) {
-            CodeTextTransfer.delete(context, path)
-            editorTextPath = null
-            editorSourceIndex = -1
-            toastOnUi(error.localizedMessage)
         }
     }
 
@@ -599,7 +546,7 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
                     }
                     val position = getItem(holder.bindingAdapterPosition)
                         ?: return@setOnLongClickListener true
-                    openSourceEditor(position)
+                    if (viewModel.canImportSource(position)) sourceEditor.open(position)
                     true
                 }
                 tvOpen.setOnClickListener {
