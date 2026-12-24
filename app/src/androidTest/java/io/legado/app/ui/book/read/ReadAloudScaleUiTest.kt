@@ -162,6 +162,24 @@ class ReadAloudScaleUiTest {
                 assertEquals("Height follows the control's width/height ratio", expectedHeight, bar.height)
                 assertEquals(1f, bar.scaleX, 0f)
                 assertEquals(1f, bar.scaleY, 0f)
+                // 内容尺寸跟着实际宽度走：同样实际宽度要和首版（用户宽度 288 → 实际 213dp）一样大
+                val contentScale = expectedWidth.toFloat() / (213 * density)
+                val compact = contentScale < .65f
+                val icon = activity.findViewById<View>(R.id.iv_back_to_speech)
+                val firstLabel = activity.findViewById<TextView>(R.id.tv_back_to_speech)
+                if (compact) {
+                    assertEquals("Icons give way when the content would be too small",
+                        View.GONE, icon.visibility)
+                } else {
+                    assertEquals("Icon keeps the 20dp it had at the same actual width",
+                        View.VISIBLE, icon.visibility)
+                    val iconDp = icon.layoutParams.width / density
+                    assertTrue("Icon size follows the actual width: $iconDp dp",
+                        kotlin.math.abs(iconDp - 20f * contentScale) <= 1f)
+                }
+                val expectedTextPx = (if (compact) 19f else 14f) * contentScale * density
+                assertEquals("Label keeps its size at the same actual width",
+                    expectedTextPx, firstLabel.textSize, 1f)
                 assertTrue(bar.getGlobalVisibleRect(bounds))
                 // An odd width can be centered on a half pixel; visible integer bounds round outward.
                 val globalTransform = Matrix()

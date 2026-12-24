@@ -302,7 +302,9 @@ class ReadAloudControls(
             readAloudControlWidth(prefs).dpToPx(),
             (parent.width - 32.dpToPx()).coerceAtLeast(MIN_BAR_WIDTH.dpToPx()),
         )
-        val scale = width / 288f.dpToPx()
+        // 内容缩放基准是首版的实际控件宽度（用户宽度 288 × 0.74 = 213dp）：
+        // 宽度恢复成用户全宽后，同样的实际宽度要对应同样的图标、字号，不能按 288 折算。
+        val scale = width / (288f * BAR_LEGACY_SHRINK).dpToPx()
         // 首版高度取「用户宽度 ÷ 6」，长条实际显示宽度是「用户宽度 × 0.74」，
         // 所以外形是 4.44 : 1（288 → 213 × 48）；宽度恢复成用户全宽后，
         // 高度按同一外形放大（288 → 288 × 65），既不拉长也不压扁。
