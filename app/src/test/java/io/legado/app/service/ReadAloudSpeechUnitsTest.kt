@@ -6,16 +6,63 @@ import org.junit.Test
 
 class ReadAloudSpeechUnitsTest {
 
-    private fun systemChunks(text: String, pageStarts: List<Int>, limit: Int = 4000) = buildList {
+    private fun systemChunks(
+        text: String,
+        pageStarts: List<Int>,
+        limit: Int = 4000,
+        mode: SystemSpeechPunctuation = SystemSpeechPunctuation.AUTO,
+    ) = buildList {
         for (unit in splitReadAloudSpeechText(text)) {
             var start = 0
             while (start < unit.text.length) {
-                val end = unit.systemSpeechChunkEnd(start, limit, pageStarts)
+                val end = unit.systemSpeechChunkEnd(start, limit, pageStarts, mode)
                 assertTrue(end > start && end - start <= limit)
                 add(ReadAloudSpeechUnit(unit.text.substring(start, end), unit.chapterPosition + start))
                 start = end
             }
         }
+    }
+
+    @Test
+    fun `explicit modes keep numbers titles and quoted punctuation together`() {
+        val first = "\"Dr. Lin paid 1,234.56 at example.com?!\""
+        val second = " He waited, e.g. until noon..."
+        val third = "她说，明天见。”"
+        val text = first + second + third
+        val sentence = systemChunks(text, emptyList(), mode = SystemSpeechPunctuation.SENTENCE)
+        val comma = systemChunks(text, emptyList(), mode = SystemSpeechPunctuation.COMMA)
+        assertEquals(listOf(first, second, third), sentence.map { it.text })
+        assertEquals(
+            listOf(first, " He waited,", " e.g. until noon...", "她说，", "明天见。”"),
+            comma.map { it.text },
+        )
+        assertEquals(text, comma.joinToString("") { it.text })
+        sentence.zipWithNext().forEach { (left, right) ->
+            assertEquals(left.chapterPosition + left.text.length, right.chapterPosition)
+        }
+        assertEquals(listOf(text), systemChunks(text, emptyList()).map { it.text })
+        assertEquals(SystemSpeechPunctuation.AUTO, SystemSpeechPunctuation.fromPreference(null))
+        assertEquals(SystemSpeechPunctuation.AUTO, SystemSpeechPunctuation.fromPreference("unknown"))
+    }
+
+    @Test
+    fun `configured chunks resume at the exact offset and respect the engine limit`() {
+        val unit = ReadAloudSpeechUnit("上次。？！\uFFFC后来，继续。", 37)
+        val start = unit.text.indexOf('。')
+        val end = unit.systemSpeechChunkEnd(start, 4000, listOf(0, 39), SystemSpeechPunctuation.COMMA)
+        assertEquals("。？！\uFFFC后来，", unit.text.substring(start, end))
+        assertEquals(unit.chapterPosition + unit.text.indexOf('继'), unit.chapterPosition + end)
+
+        val text = "甲".repeat(6) + "😀乙，丙。"
+        val chunks = systemChunks(text, emptyList(), limit = 7, mode = SystemSpeechPunctuation.COMMA)
+        assertEquals(listOf("甲".repeat(6), "😀乙，", "丙。"), chunks.map { it.text })
+        assertEquals(listOf(0, 6, 10), chunks.map { it.chapterPosition })
+        assertEquals(listOf("Value .75 is valid.", " Done."), systemChunks(
+            "Value .75 is valid. Done.", emptyList(), mode = SystemSpeechPunctuation.SENTENCE,
+        ).map { it.text })
+        assertEquals(listOf("共１，２３４．５６元，", "继续。"), systemChunks(
+            "共１，２３４．５６元，继续。", emptyList(), mode = SystemSpeechPunctuation.COMMA,
+        ).map { it.text })
     }
 
     @Test

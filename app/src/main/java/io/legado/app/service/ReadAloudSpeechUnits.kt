@@ -1,5 +1,6 @@
 package io.legado.app.service
 
+import io.legado.app.constant.AppPattern
 import io.legado.app.ui.book.read.page.entities.TextChapter
 
 /** One natural paragraph or explicit page fragment, in the original chapter coordinates. */
@@ -7,6 +8,16 @@ internal data class ReadAloudSpeechUnit(
     val text: String,
     val chapterPosition: Int,
 )
+
+internal enum class SystemSpeechPunctuation(val value: String) {
+    AUTO("auto"),
+    SENTENCE("sentence"),
+    COMMA("comma");
+
+    companion object {
+        fun fromPreference(value: String?) = entries.firstOrNull { it.value == value } ?: AUTO
+    }
+}
 
 private fun isSpeechBoundaryPunctuation(ch: Char): Boolean = when (ch) {
     '。', '！', '？', '；', '，', '、', '：', '…',
@@ -26,12 +37,74 @@ private fun isNumberSeparator(text: String, index: Int): Boolean {
         text[index - 1].isDigit() && text[index + 1].isDigit()
 }
 
+private fun String.isConfiguredNumberSeparator(index: Int, mark: Char): Boolean {
+    if (getOrNull(index + 1)?.isDigit() != true) return false
+    val previous = getOrNull(index - 1)
+    if (previous?.isDigit() == true) return mark in ".,．，"
+    // Also keep a leading decimal dot, such as .75 or -.75, with the number.
+    return mark in ".．" && (previous == null || previous.isWhitespace() || previous in "+-−")
+}
+
+private const val sentenceMarks = "。！？．.!?…"
+private const val clauseMarks = sentenceMarks + "，,"
+private const val asciiClosingMarks = "\"')]}"
+private val englishTitles = setOf("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st")
+
+private fun Char.isEnglishLetter() = this in 'A'..'Z' || this in 'a'..'z'
+
+private fun String.isEnglishAbbreviation(period: Int): Boolean {
+    if (getOrNull(period - 1)?.isEnglishLetter() != true) return false
+    if (getOrNull(period + 1)?.isEnglishLetter() == true) return true
+    var next = period + 1
+    while (next < length && this[next].isWhitespace()) next++
+    val nextWordInitial = getOrNull(next) ?: return false
+    if (!nextWordInitial.isEnglishLetter()) return false
+    // Keep dotted abbreviations and initials together, even when resuming inside them.
+    if (getOrNull(period - 2) == '.' && getOrNull(period - 3)?.isEnglishLetter() == true) return true
+    var start = period - 1
+    while (start > 0 && this[start - 1].isEnglishLetter()) start--
+    return (period - start == 1 && nextWordInitial.isUpperCase()) ||
+        substring(start, period).lowercase() in englishTitles
+}
+
+private fun String.configuredPunctuationEnd(
+    start: Int,
+    end: Int,
+    mode: SystemSpeechPunctuation,
+): Int? {
+    val marks = if (mode == SystemSpeechPunctuation.COMMA) clauseMarks else sentenceMarks
+    var next = start
+    while (next < end) {
+        val index = next++
+        val mark = this[index]
+        if (mark !in marks || isConfiguredNumberSeparator(index, mark)) continue
+        if (mark == '.' && isEnglishAbbreviation(index)) continue
+        while (next < end) {
+            val ch = this[next]
+            if (ch !in marks && ch !in asciiClosingMarks && !isClosingQuoteOrBracket(ch)) break
+            next++
+        }
+        // Do not create an utterance containing only punctuation or layout placeholders.
+        if (subSequence(start, next).matches(AppPattern.notReadAloudRegex)) continue
+        if (next < end && end == length && subSequence(next, end).matches(AppPattern.notReadAloudRegex)) {
+            return end
+        }
+        return next
+    }
+    return null
+}
+
 /** Only the system TTS queue subdivides a paragraph. Its cursor advances on the final chunk. */
 internal fun ReadAloudSpeechUnit.systemSpeechChunkEnd(
     start: Int,
     limit: Int,
     pageStarts: List<Int>,
+    punctuation: SystemSpeechPunctuation = SystemSpeechPunctuation.AUTO,
 ): Int {
+    if (punctuation != SystemSpeechPunctuation.AUTO) {
+        val maxEnd = start + (text.length - start).coerceAtMost(limit)
+        return text.configuredPunctuationEnd(start, maxEnd, punctuation) ?: speechChunkEnd(text, start, limit)
+    }
     val end = speechChunkEnd(text, start, limit)
     // Starting on a new page does not require another turn until the following page.
     val page = pageStarts.binarySearch(chapterPosition + start)
