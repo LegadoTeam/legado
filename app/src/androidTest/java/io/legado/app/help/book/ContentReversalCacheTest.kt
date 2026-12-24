@@ -547,23 +547,56 @@ class ContentReversalCacheTest {
             BookHelp.saveContent(BookSource(), book, chapter, "pending content", pendingDownload))
     }
 
-    @Test fun changingTheLineMirroringModeDoesNotAffectExactUndo() = withChapter { book, chapter ->
+    @Test fun plainTextMirroringOnlyMarksTheChapterForDisplay() = withChapter { book, chapter ->
         val content = "　;pma&😀甲\r\n\t《乙丙》 \n"
         BookHelp.saveText(book, chapter, content)
 
         assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
-        assertTrue(BookHelp.isContentReversed(book, chapter))
-        assertEquals("　甲😀&amp;\r\n\t《丙乙》 \n", BookHelp.getContent(book, chapter))
-        assertTrue(BookHelp.reverseContent(book, chapter))
-        assertEquals(content, BookHelp.getContent(book, chapter))
+        assertTrue(BookHelp.isContentMirrored(book, chapter))
         assertFalse(BookHelp.isContentReversed(book, chapter))
+        assertEquals("Mirroring must not rewrite the cache", content, BookHelp.getContent(book, chapter))
+        //取消镜像不看开关,否则菜单勾选状态清不掉
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        assertFalse(BookHelp.isContentMirrored(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
 
         assertTrue(BookHelp.reverseContent(book, chapter))
         assertTrue(BookHelp.isContentReversed(book, chapter))
         assertEquals(reverseContentText(content), BookHelp.getContent(book, chapter))
         assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
-        assertEquals(content, BookHelp.getContent(book, chapter))
+        assertEquals("Reversed content is undone before any marking", content, BookHelp.getContent(book, chapter))
         assertFalse(BookHelp.isContentReversed(book, chapter))
+        assertFalse(BookHelp.isContentMirrored(book, chapter))
+    }
+
+    @Test fun mirroringAlsoAppliesToPlainTextChaptersCarryingReviewBubbles() = withChapter { book, chapter ->
+        val bubble = """<img src="x,{"style":"text","reviewCount":"3"}">"""
+        val content = "甲乙$bubble\n丙丁"
+        BookHelp.saveText(book, chapter, content)
+        assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
+        assertTrue("Bubble lines are skipped by layout, the chapter still mirrors",
+            BookHelp.isContentMirrored(book, chapter))
+        assertFalse(BookHelp.isContentReversed(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+    }
+
+    @Test fun htmlChaptersAreReversedInsteadOfMirrored() = withChapter { book, chapter ->
+        val content = "<usehtml>甲乙</usehtml>"
+        BookHelp.saveText(book, chapter, content)
+        assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
+        assertFalse("A usehtml chapter has no rendered plain lines to mirror",
+            BookHelp.isContentMirrored(book, chapter))
+        assertTrue(BookHelp.isContentReversed(book, chapter))
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+    }
+
+    @Test fun freshContentInvalidatesTheDisplayMirror() = withChapter { book, chapter ->
+        BookHelp.saveText(book, chapter, "甲乙")
+        assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
+        assertTrue(BookHelp.isContentMirrored(book, chapter))
+        assertTrue(BookHelp.saveContent(BookSource(), book, chapter, "丙丁"))
+        assertFalse("A rewritten cache must drop the mirror", BookHelp.isContentMirrored(book, chapter))
     }
 
     @Test fun failedWriteDoesNotToggleStateOrReplaceTheOriginalCache() = withChapter { book, chapter ->

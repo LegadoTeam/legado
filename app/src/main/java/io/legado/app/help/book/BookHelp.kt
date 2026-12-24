@@ -312,6 +312,25 @@ object BookHelp {
         }.getOrDefault(false)
     }
 
+    /**
+     * 整章是 <usehtml> 的富文本章节不做行镜像;夹带图片/评论气泡的纯文本章节照样镜像,
+     * 气泡所在行由排版层整行跳过
+     */
+    private fun isHtmlChapter(content: String): Boolean = content.contains("<usehtml>")
+
+    /**
+     * 纯文本按渲染行镜像时正文不改写,只记一个标记,由排版层按行镜像
+     */
+    fun isContentMirrored(book: Book, chapter: BookChapter): Boolean {
+        val fileName = contentSaveFileName(book, chapter) ?: chapter.getFileName()
+        val file = downloadDir.getFile(cacheFolderName, book.getFolderName(), fileName)
+        val marker = File(file.path + ".mirrored")
+        return runCatching {
+            marker.isFile && file.isFile &&
+                marker.bufferedReader().use { it.readLine() } == file.inputStream().use(MD5Utils::md5Encode)
+        }.getOrDefault(false)
+    }
+
     fun reverseContent(
         book: Book,
         chapter: BookChapter,
@@ -327,10 +346,23 @@ object BookHelp {
             val content = file.readText().takeIf { it.isNotEmpty() } ?: return@replace
             val wasReversed = isContentReversed(book, chapter)
             val marker = File(file.path + ".reversed")
+            //镜像只做显示,正文保持原样;取消镜像时不看开关,保证菜单勾选状态总能被清掉
+            val mirrorMarker = File(file.path + ".mirrored")
+            if (isContentMirrored(book, chapter)) {
+                mirrorMarker.delete()
+                saved = true
+                return@replace
+            }
+            if (mirrorPlainTextByLine && !wasReversed && !isHtmlChapter(content)) {
+                //标记失效(刷新/重新下载后正文变化)即自动取消镜像
+                mirrorMarker.writeText(file.inputStream().use(MD5Utils::md5Encode))
+                saved = true
+                return@replace
+            }
             // Restore the original verbatim, even when reversing plain text
             // happened to create a sequence that looks like reader markup.
             val reversed = if (wasReversed) marker.readText().substringAfter('\n')
-                else reverseContentText(content, mirrorPlainTextByLine)
+                else reverseContentText(content)
             // Prepare the undo data before changing the cache. The fingerprint
             // only becomes valid after the atomic content write succeeds.
             if (!wasReversed) {

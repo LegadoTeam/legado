@@ -29,7 +29,6 @@ class ContentReversalTest {
         val original = "　　《甲乙》$review\r\n\t （丙丁）$review\n【戊己】$svg"
         val reversed = "　　《乙甲》$review\r\n\t （丁丙）$review\n【己戊】$svg"
         assertEquals(reversed, reverseContentText(original))
-        assertEquals(reversed, reverseContentText(original, mirrorPlainTextByLine = true))
         assertEquals(original, reverseContentText(reversed))
     }
 
@@ -39,11 +38,32 @@ class ContentReversalTest {
         assertEquals(content, reverseContentText(reverseContentText(content)))
     }
 
-    @Test fun `line mirroring keeps indentation and each original line ending`() {
-        val content = "　　《甲😀e\u0301𠀀》  \r\n\t丙（丁）\t\n \t\r【戊己】\n"
-        val mirrored = "　　《𠀀\u0301e😀甲》  \r\n\t（丁）丙\t\n \t\r【己戊】\n"
-        assertEquals(mirrored, reverseContentText(content, mirrorPlainTextByLine = true))
-        assertEquals(content, reverseContentText(mirrored, mirrorPlainTextByLine = true))
+    @Test fun `plain text reversal stays per paragraph not per rendered line`() {
+        assertEquals("丁丙\n乙甲", reverseContentText("甲乙\n丙丁"))
+        assertEquals("　　乙甲", reverseContentText("甲乙　　"))
+    }
+
+    @Test fun `display mirroring keeps clusters and swaps paired symbols`() {
+        assertEquals("》", mirrorDisplayCluster("《"))
+        assertEquals("）", mirrorDisplayCluster("（"))
+        assertEquals("←", mirrorDisplayCluster("→"))
+        assertEquals("甲", mirrorDisplayCluster("甲"))
+        //组合音标是一个字形簇,镜像时不能把重音符号翻到前面
+        assertEquals("e\u0301", mirrorDisplayCluster("e\u0301"))
+        assertEquals("😀", mirrorDisplayCluster("😀"))
+        //ASCII 版本的尖括号也要互换
+        assertEquals("<", mirrorDisplayCluster(">"))
+        assertEquals(">", mirrorDisplayCluster("<"))
+    }
+
+    @Test fun `angle brackets in plain text are mirrored but tags and review markup are not split`() {
+        assertEquals("甲>乙", reverseContentText("乙<甲"))
+        val review = """<img src="x,{"style":"text","reviewCount":"3","click":"f('《甲》')"}">"""
+        val html = """<usehtml><b title="正文">甲&amp;乙</b></usehtml>"""
+        assertEquals(
+            "丁丙$review\n$html",
+            reverseContentText("丙丁$review\n$html"),
+        )
     }
 
     @Test fun `reader images and their nonstandard JSON stay byte for byte unchanged`() {

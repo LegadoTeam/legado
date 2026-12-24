@@ -10,8 +10,10 @@ private val readerMarkup = Regex(
         "&(?:#\\d+|#x[\\da-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);",
     RegexOption.DOT_MATCHES_ALL,
 )
-private val lineBoundary = Regex("\\r\\n|\\r|\\n")
-private val richContentBoundary = Regex("${readerMarkup.pattern}|${lineBoundary.pattern}", RegexOption.DOT_MATCHES_ALL)
+private val richContentBoundary = Regex(
+    "${readerMarkup.pattern}|\\r\\n|\\r|\\n",
+    RegexOption.DOT_MATCHES_ALL,
+)
 private val mirroredSymbols = buildMap {
     "“”‘’【】()<>{}[]（）《》〈〉〖〗〔〕『』「」｛｝≤≥≦≧⊆⊇⊂⊃◢◣◤◥←→↖↗↙↘☜☞꧁꧂╭╮╰╯«»〝〞＜＞［］｢｣"
         .chunked(2).forEach { pair ->
@@ -20,16 +22,30 @@ private val mirroredSymbols = buildMap {
         }
 }
 
+private fun mirrorSymbol(codePoint: Int): Int = mirroredSymbols[codePoint] ?: codePoint
+
+/**
+ * 内容里是否含阅读器标记(html标签/图片/review等)
+ */
+internal fun isReaderMarkupContent(content: String): Boolean = readerMarkup.containsMatchIn(content)
+
+/**
+ * 渲染行镜像用:单个字形簇换成镜像字符,成对标点互换。
+ * 组合音标这类多码点簇整体保留,不能拆散。
+ */
+internal fun mirrorDisplayCluster(cluster: String): String {
+    if (cluster.codePointCount(0, cluster.length) != 1) return cluster
+    return String(Character.toChars(mirrorSymbol(cluster.codePointAt(0))))
+}
+
 internal fun reverseContentText(
     content: String,
-    mirrorPlainTextByLine: Boolean = false,
 ): String = buildString(content.length) {
-    val richContent = readerMarkup.containsMatchIn(content)
-    val preserveLineOrder = richContent || mirrorPlainTextByLine
+    val richContent = isReaderMarkupContent(content)
     fun appendReversed(start: Int, end: Int) {
         var textStart = start
         var textEnd = end
-        if (preserveLineOrder && (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r')) {
+        if (richContent && (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r')) {
             // Keep indentation and trailing whitespace at their respective edges.
             while (textStart < textEnd && content[textStart].isWhitespace()) textStart++
             while (textEnd > textStart && content[textEnd - 1].isWhitespace()) textEnd--
@@ -38,18 +54,14 @@ internal fun reverseContentText(
         var position = textEnd
         while (position > textStart) {
             val codePoint = content.codePointBefore(position)
-            appendCodePoint(mirroredSymbols[codePoint] ?: codePoint)
+            appendCodePoint(mirrorSymbol(codePoint))
             position -= Character.charCount(codePoint)
         }
         append(content, textEnd, end)
     }
     var start = 0
     // Rich content keeps its markup and paragraph boundaries in place.
-    val boundaries = when {
-        richContent -> richContentBoundary.findAll(content)
-        preserveLineOrder -> lineBoundary.findAll(content)
-        else -> emptySequence()
-    }
+    val boundaries = if (richContent) richContentBoundary.findAll(content) else emptySequence()
     for (boundary in boundaries) {
         appendReversed(start, boundary.range.first)
         append(boundary.value)

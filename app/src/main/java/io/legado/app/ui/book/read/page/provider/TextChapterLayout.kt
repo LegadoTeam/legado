@@ -19,6 +19,8 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.isReaderMarkupContent
+import io.legado.app.help.book.mirrorDisplayCluster
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isMobi
@@ -87,6 +89,9 @@ class TextChapterLayout(
 
     @Volatile
     private var listener: LayoutProgressListener? = textChapter
+
+    /**纯文本按渲染行镜像(只影响显示,正文不改写)*/
+    private var mirrorPlainTextLines = false
 
     private val paddingLeft = ChapterProvider.paddingLeft
     private val paddingRight = ChapterProvider.paddingRight
@@ -323,6 +328,8 @@ class TextChapterLayout(
         bookContent: BookContent,
     ) {
         val contents = bookContent.textList
+        mirrorPlainTextLines = AppConfig.mirrorPlainTextByLine &&
+            BookHelp.isContentMirrored(book, bookChapter)
         val imageStyle = book.getImageStyle()
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
 
@@ -1322,7 +1329,18 @@ class TextChapterLayout(
             val lineEnd = layout.getLineEnd(lineIndex)
             textLine.chapterPosition = chapterStart + lineStart
             val lineText = text.substring(lineStart, lineEnd)
-            val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
+            var (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
+            //镜像只改列的顺序,行长与行区间不变,章节偏移仍指向同一行
+            val mirrorLine = mirrorPlainTextLines && !isTitle && !isTitleNumber && !tableRow &&
+                lineText.none { it == srcReplaceChar || it == reviewChar } &&
+                //含图片占位或残留标记的行整行不动,避免把标记拆散
+                !isReaderMarkupContent(lineText)
+            if (mirrorLine) {
+                val indentSize = if (lineIndex == 0 && isFirstLine) paragraphIndent.length else 0
+                val mirrored = mirrorLineColumns(words, widths, indentSize)
+                words = mirrored.first
+                widths = mirrored.second
+            }
             val lineIndentWidth = if (lineIndex == 0 && isFirstLine && !isTitle) {
                 if (textFullJustify) {
                     paragraphIndent.length * indentCharWidth
@@ -1341,6 +1359,7 @@ class TextChapterLayout(
             }
             val lineStartX = absStartX + lineLeftInset
             if (
+                !mirrorLine &&
                 punctuationCompressMode.compressLineEnd &&
                 lineIndex < layout.lineCount - 1
             ) {
@@ -1348,12 +1367,20 @@ class TextChapterLayout(
                 compressor?.compressLineEnd(words, widths, lineStart)
             }
             //挤压过的列窄于字宽,整行一次性绘制会按原字宽排字,须退回逐列绘制
-            val drawOffsets = compressor?.lineDrawOffsets(words, lineStart)
+            val drawOffsets = if (mirrorLine) null else compressor?.lineDrawOffsets(words, lineStart)
             if (drawOffsets != null) {
                 textLine.compressedPunctuation = true
             }
+            if (mirrorLine) {
+                //镜像后的列顺序与整行字符串不一致,只能逐列绘制
+                textLine.compressedPunctuation = true
+            }
             val desiredWidth = widths.fastSum()
-            textLine.text = lineText
+            textLine.text = if (mirrorLine) words.joinToString("") else lineText
+            //镜像行不再套用标点悬挂/挤压与替换符定位,统一按列绘制
+            val lineSrcList = if (mirrorLine) null else srcList
+            val lineClickList = if (mirrorLine) null else clickList
+            val lineHangingWidth = if (mirrorLine) 0f else hangingWidth
             val titleStartX = when {
                 !isTitle -> null
                 emptyContent || isVolumeTitle ||
@@ -1376,8 +1403,8 @@ class TextChapterLayout(
                     //多行的第一行 非标题
                     addCharsToLineFirst(
                         book, lineStartX, textLine, words, textPaint,
-                        desiredWidth, widths, srcList, clickList, hangingWidth, drawOffsets,
-                        lineAvailableWidth
+                        desiredWidth, widths, lineSrcList, lineClickList, lineHangingWidth,
+                        drawOffsets, lineAvailableWidth
                     )
                 }
                 layout.lineCount - 1 -> {
@@ -1385,21 +1412,23 @@ class TextChapterLayout(
                     addCharsToLineNatural(
                         book, lineStartX, textLine, words,
                         titleStartX ?: 0f, !isTitle && lineIndex == 0 && isFirstLine,
-                        widths, srcList, clickList,
-                        if (lineIndex == 0) hangingWidth else 0f, drawOffsets, lineAvailableWidth
+                        widths, lineSrcList, lineClickList,
+                        if (lineIndex == 0) lineHangingWidth else 0f, drawOffsets, lineAvailableWidth
                     )
                 }
                 else -> {
                     if (titleStartX != null) {
                         addCharsToLineNatural(
                             book, lineStartX, textLine, words,
-                            titleStartX, false, widths, srcList, clickList, lineWidth = lineAvailableWidth
+                            titleStartX, false, widths, lineSrcList, lineClickList,
+                            lineWidth = lineAvailableWidth
                         )
                     } else {
                         //中间行
                         addCharsToLineMiddle(
                             book, lineStartX, textLine, words, textPaint,
-                            desiredWidth, 0f, widths, srcList, clickList, drawOffsets, lineAvailableWidth
+                            desiredWidth, 0f, widths, lineSrcList, lineClickList, drawOffsets,
+                            lineAvailableWidth
                         )
                     }
                 }
@@ -1865,6 +1894,35 @@ class TextChapterLayout(
             floatArray = FloatArray(size)
         }
         return floatArray
+    }
+
+    /**
+     * 按渲染行镜像: 首行缩进留在行首,其余列从右往左,列内逐字倒序并镜像成对标点。
+     * 只调换列的顺序与内容,每列宽度随字走,行长不变。
+     */
+    private fun mirrorLineColumns(
+        words: List<String>,
+        widths: List<Float>,
+        indentSize: Int,
+    ): Pair<ArrayList<String>, ArrayList<Float>> {
+        var indentCount = 0
+        while (indentCount < indentSize && indentCount < words.size && words[indentCount].isBlank()) {
+            indentCount++
+        }
+        val bodySize = words.size - indentCount
+        if (bodySize <= 1) return ArrayList(words) to ArrayList(widths)
+        val mirroredWords = ArrayList<String>(words.size)
+        val mirroredWidths = ArrayList<Float>(widths.size)
+        for (index in 0 until indentCount) {
+            mirroredWords.add(words[index])
+            mirroredWidths.add(widths[index])
+        }
+        for (index in 0 until bodySize) {
+            val source = words.size - 1 - index
+            mirroredWords.add(mirrorDisplayCluster(words[source]))
+            mirroredWidths.add(widths[source])
+        }
+        return mirroredWords to mirroredWidths
     }
 
     private fun measureTextSplit(

@@ -642,13 +642,18 @@ class ContentReversalUiTest {
 
         setLineMirroring(true)
         reverseFromMenu(true, content)
-        reverseFromMenu(false, "  !enil tsriF\n\t（😀乙甲）  \n.drihT")
-        assertPlainTextOrder("!enil tsriF", ".drihT")
+        reverseFromMenu(false, content)
+        assertTrue(BookHelp.isContentMirrored(book, chapters[0]))
+        //正文保持原样,镜像只体现在排版后的行上
+        assertPlainTextOrder("First line!", "Third.")
+        assertRenderedLineText("!enil tsriF", "drihT")
         screenshot("content-reversal-plain-line-mirror")
 
         setLineMirroring(false)
         reverseFromMenu(true, content)
+        assertFalse(BookHelp.isContentMirrored(book, chapters[0]))
         assertPlainTextOrder("First line!", "Third.")
+        assertRenderedLineText("First line!", "Third.")
         screenshot("content-reversal-plain-restored")
     }
 
@@ -747,6 +752,18 @@ class ContentReversalUiTest {
         }
     }
 
+    /**
+     * 排版后的行文字(镜像时行内从右往左),用于区分「改正文」和「只改显示」
+     */
+    private fun assertRenderedLineText(first: String, second: String) {
+        scenario!!.onActivity {
+            val rendered = checkNotNull(ReadBook.curTextChapter).pages
+                .flatMap { it.lines }
+                .joinToString("\n") { it.text }
+            assertTrue(rendered, rendered.indexOf(first) in 0 until rendered.indexOf(second))
+        }
+    }
+
     private fun reverseFromMenu(wasChecked: Boolean, expectedRaw: String? = null) {
         val index = ReadBook.durChapterIndex
         val previous = ReadBook.curTextChapter
@@ -754,7 +771,9 @@ class ContentReversalUiTest {
         assertReverseCheck(wasChecked)
         onView(withText(R.string.reverse_content)).inRoot(isPlatformPopup()).perform(click())
         await("chapter $index reverse state changed") {
-            BookHelp.isContentReversed(book, chapters[index]) != wasChecked &&
+            val reversed = BookHelp.isContentReversed(book, chapters[index]) ||
+                BookHelp.isContentMirrored(book, chapters[index])
+            reversed != wasChecked &&
                 (expectedRaw == null || BookHelp.getContent(book, chapters[index]) == expectedRaw)
         }
         awaitReader(index, previous)
