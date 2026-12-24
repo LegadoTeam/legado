@@ -303,8 +303,7 @@ class ReadAloudControls(
             (parent.width - 32.dpToPx()).coerceAtLeast(85.dpToPx()),
         )
         val scale = width / 288f.dpToPx()
-        // 高度按控件的宽高比等比跟随宽度（约 4.44 : 1），不再用旧的 6 : 1 把控件拉扁；
-        // 最小档也沿用同一比例，控件在各尺寸下保持一致的形状
+        // 高度沿用控件原本的宽高比（6 : 1）等比跟随宽度：宽度按用户设置变大，控件形状不变
         val height = (width / BAR_WIDTH_HEIGHT_RATIO).roundToInt().coerceAtLeast(1)
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
@@ -721,7 +720,7 @@ class ReadAloudControls(
 }
 
 /** 控件宽度与高度的比例：宽度变化时高度等比跟随，避免长条被拉扁。 */
-private const val BAR_WIDTH_HEIGHT_RATIO = 4.44f
+private const val BAR_WIDTH_HEIGHT_RATIO = 6f
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(

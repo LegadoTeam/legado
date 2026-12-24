@@ -41,6 +41,7 @@ class AudioSubtitlePager(
     var onPageChanged: ((Boolean) -> Unit)? = null
     private var lines: List<String> = emptyList()
     private var activeIndex = -1
+    private var chapterSwitching = false
     private var userInteracting = false
     private var lastUserTouchAt = 0L
     private val autoReturnToActive = Runnable {
@@ -121,6 +122,21 @@ class AudioSubtitlePager(
         }
     }
 
+    /**
+     * 换章开始：旧章的字幕先留在原位但不可点、清掉选中索引，
+     * 等新歌词解析出结果再决定是替换还是退回封面，避免空列表把界面闪回封面。
+     */
+    fun beginChapterSwitch() {
+        chapterSwitching = true
+        val previous = activeIndex
+        activeIndex = -1
+        updateHighlight(previous, active = false)
+    }
+
+    fun endChapterSwitch() {
+        chapterSwitching = false
+    }
+
     fun setSubtitles(newLines: List<String>) {
         if (lines == newLines) return
         lines = newLines
@@ -129,6 +145,7 @@ class AudioSubtitlePager(
         // 导致复用同一预加载封面视图时发生重复 attach。
         pager.setSwipeAllowed(lines.isNotEmpty())
         if (lines.isEmpty()) {
+            activeIndex = -1
             if (pager.currentItem != 0) pager.setCurrentItem(0, false)
             subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         } else if (activeIndex !in lines.indices) {
@@ -138,6 +155,8 @@ class AudioSubtitlePager(
     }
 
     fun setActiveIndex(index: Int, scrollToActive: Boolean = false) {
+        // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
+        if (chapterSwitching) return
         if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
         val previous = activeIndex
         activeIndex = index
@@ -260,6 +279,8 @@ class AudioSubtitlePager(
             binding.tvSubtitleItem.apply {
                 this.text = text.ifEmpty { " " }
                 setOnClickListener {
+                    // 换章期间旧行仍可见但时间轴已失效，点击不能再用旧时间跳转
+                    if (chapterSwitching) return@setOnClickListener
                     val position = bindingAdapterPosition
                     if (position == RecyclerView.NO_POSITION) return@setOnClickListener
                     // 点击后立即固定高亮并在空闲期内保持用户选择，不被中间进度打断

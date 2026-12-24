@@ -479,20 +479,32 @@ class AudioPlayActivity :
         if (oldLyric == lyric) return
         oldLyric = lyric
         lyricViewX.gone()
-        // 换歌词就先清掉上一章的时间轴、列表和选中项：新歌词只有元信息时解析结果为空，
-        // 不能把上一章的字幕留在列表里，否则点击会用旧时间跳转
+        // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
+        // 新歌词只有元信息时解析结果为空，不能让旧字幕继续用旧时间跳转；
+        // 也不能立刻清空列表，否则相邻两章都有字幕时会先闪一下封面页
         lyricTimes = emptyList()
-        subtitlePager.setSubtitles(emptyList())
-        if (lyric.isNullOrBlank()) return
+        subtitlePager.beginChapterSwitch()
+        if (lyric.isNullOrBlank()) {
+            subtitlePager.setSubtitles(emptyList())
+            subtitlePager.endChapterSwitch()
+            return
+        }
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
             val lyricEntries = withContext(Default) {
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
-            // 结果已过期或本章没有时间轴：前面已清空，直接返回
-            if (oldLyric != lyric || lyricEntries.isNullOrEmpty()) return@launch
+            // 结果已过期：新的换章流程会自己收尾
+            if (oldLyric != lyric) return@launch
+            // 本章没有时间轴：这时才退回封面页
+            if (lyricEntries.isNullOrEmpty()) {
+                subtitlePager.setSubtitles(emptyList())
+                subtitlePager.endChapterSwitch()
+                return@launch
+            }
             lyricTimes = lyricEntries.map(LyricEntry::time)
             subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))
+            subtitlePager.endChapterSwitch()
             if (!lyricOn) {
                 lyricOn = true
                 lyricViewX.apply {
