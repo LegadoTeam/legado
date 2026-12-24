@@ -1617,6 +1617,8 @@
     <string name="move_to_floating_bar">移至浮动条</string>
     <string name="reader_menu_config">自定义阅读菜单</string>
     <string name="reader_menu_config_summary">选择和调整阅读页右上角菜单中的操作</string>
+    <string name="mirror_plain_text_by_line">逐行镜像纯文本</string>
+    <string name="mirror_plain_text_by_line_summary">使用「反转内容」时保留行序和缩进，只镜像每行文字。</string>
     <string name="reader_menu_more">更多</string>
     <string name="reader_menu_all_features">全部功能</string>
     <string name="reader_menu_select_all">全部显示</string>

@@ -547,6 +547,25 @@ class ContentReversalCacheTest {
             BookHelp.saveContent(BookSource(), book, chapter, "pending content", pendingDownload))
     }
 
+    @Test fun changingTheLineMirroringModeDoesNotAffectExactUndo() = withChapter { book, chapter ->
+        val content = "　;pma&😀甲\r\n\t《乙丙》 \n"
+        BookHelp.saveText(book, chapter, content)
+
+        assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
+        assertTrue(BookHelp.isContentReversed(book, chapter))
+        assertEquals("　甲😀&amp;\r\n\t《丙乙》 \n", BookHelp.getContent(book, chapter))
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+        assertFalse(BookHelp.isContentReversed(book, chapter))
+
+        assertTrue(BookHelp.reverseContent(book, chapter))
+        assertTrue(BookHelp.isContentReversed(book, chapter))
+        assertEquals(reverseContentText(content), BookHelp.getContent(book, chapter))
+        assertTrue(BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine = true))
+        assertEquals(content, BookHelp.getContent(book, chapter))
+        assertFalse(BookHelp.isContentReversed(book, chapter))
+    }
+
     @Test fun failedWriteDoesNotToggleStateOrReplaceTheOriginalCache() = withChapter { book, chapter ->
         val original = "甲乙😀"
         BookHelp.saveText(book, chapter, original)
