@@ -223,10 +223,12 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
-        setResult(
-            RESULT_OK,
-            Intent().putExtra(EXTRA_COVER_ROTATION, coverRotationController?.currentAngle ?: 0f),
-        )
+        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+            setResult(
+                RESULT_OK,
+                Intent().putExtra(EXTRA_COVER_ROTATION, coverRotationController?.currentAngle ?: 0f),
+            )
+        }
         supportFinishAfterTransition()
     }
 
