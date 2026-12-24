@@ -11,6 +11,7 @@ import io.legado.app.R
 import io.legado.app.constant.AppConst.androidId
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
@@ -348,13 +349,25 @@ object Restore {
                 AppLog.put("恢复高亮规则出错\n${it.localizedMessage}", it)
             }
         }
-        fileToListT<BookGroup>(path, "bookGroup.json")?.let { groups ->
+        fileToListT<BookGroup>(path, "bookGroup.json")?.let { rawGroups ->
+            // 分组顺序随 bookGroup.json 的 order 一起恢复；
+            // 「导入中」「导入失败」是临时系统分组，备份里没有也要忽略，恢复后统一重建
+            val groups = rawGroups.filterNot {
+                it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
+            }
             groups.forEach { group ->
                 group.cover = group.cover?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
                 }
             }
-            appDb.bookGroupDao.insert(*groups.toTypedArray())
+            if (groups.isNotEmpty()) {
+                appDb.bookGroupDao.insert(*groups.toTypedArray())
+            }
+            runCatching {
+                AppDatabase.insertDefaultImportGroups(appDb.openHelper.writableDatabase)
+            }.onFailure {
+                AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
+            }
         }
         fileToListT<BookSource>(path, "bookSource.json")?.let {
             appDb.bookSourceDao.insert(*it.toTypedArray())

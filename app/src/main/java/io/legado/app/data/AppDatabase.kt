@@ -305,7 +305,7 @@ abstract class AppDatabase : RoomDatabase() {
          * 创建「导入中」「导入失败」两个系统分组，与「全部」「更新失败」同级。
          * 已存在同名自定义分组时为系统分组追加数字后缀，并记住最终名称。
          */
-        private fun insertDefaultImportGroups(db: SupportSQLiteDatabase) {
+        internal fun insertDefaultImportGroups(db: SupportSQLiteDatabase) {
             val existingNames = db.query("SELECT groupName FROM book_groups").use { cursor ->
                 linkedSetOf<String>().apply {
                     while (cursor.moveToNext()) {

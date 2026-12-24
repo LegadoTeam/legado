@@ -74,6 +74,16 @@ class BookListImportSummaryTest {
         assertTrue(coordinator.contains("appDb.bookDao.getBook(item.name, item.author) != null"))
     }
 
+    @Test
+    fun `backup keeps group order but leaves out the temporary import groups`() {
+        val backup = projectFile("src/main/java/io/legado/app/help/storage/Backup.kt").readText()
+        assertTrue(backup.contains("appDb.bookGroupDao.all.filterNot"))
+        assertTrue(backup.contains("BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed"))
+        val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt").readText()
+        assertTrue(restore.contains("groups.isNotEmpty()"))
+        assertTrue(restore.contains("AppDatabase.insertDefaultImportGroups("))
+    }
+
     private fun projectFile(pathInApp: String): File =
         sequenceOf(File(pathInApp), File("app/$pathInApp")).first(File::exists)
 }

@@ -10,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.data.entities.BookGroup
 import io.legado.app.help.book.isImportPending
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
@@ -293,7 +294,14 @@ object Backup {
             backupPath,
             writeEmpty = true
         )
-        writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
+        // 「导入中」「导入失败」是本机的临时系统分组，不写入备份，老版本恢复新备份也不会多出未知分组
+        writeListToJson(
+            appDb.bookGroupDao.all.filterNot {
+                it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
+            },
+            "bookGroup.json",
+            backupPath
+        )
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
         writeListToJson(appDb.rssSourceDao.all, "rssSources.json", backupPath)
         writeListToJson(appDb.rssStarDao.all, "rssStar.json", backupPath)
