@@ -13,7 +13,6 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
@@ -126,7 +125,7 @@ class AboutFragment : PreferenceFragmentCompat() {
             when (index) {
                 0 -> {
                     AppConfig.backupPath = null
-                    saveLogTo(Backup.backupPath)
+                    saveLogTo(appCtx.externalFiles.absolutePath)
                 }
                 1 -> selectBackupPath.launch {}
                 2 -> shareLogZip()
@@ -137,7 +136,7 @@ class AboutFragment : PreferenceFragmentCompat() {
     private fun saveLogTo(path: String) {
         Coroutine.async {
             if (!AppConfig.recordLog) {
-                appCtx.toastOnUi("未开启日志记录，请去其他设置里打开记录日志")
+                appCtx.toastOnUi("未开启日志记录，请去其他设置打开记录日志")
                 delay(3000)
             }
             val doc = FileDoc.fromUri(Uri.parse(path), true)
@@ -152,7 +151,7 @@ class AboutFragment : PreferenceFragmentCompat() {
     private fun shareLogZip() {
         Coroutine.async {
             if (!AppConfig.recordLog) {
-                appCtx.toastOnUi("未开启日志记录，请去其他设置里打开记录日志")
+                appCtx.toastOnUi("未开启日志记录，请去其他设置打开记录日志")
                 delay(3000)
             }
             val zipFile = File(appCtx.externalCache, "logs.zip")
@@ -172,7 +171,7 @@ class AboutFragment : PreferenceFragmentCompat() {
                 return@async
             }
             if (!AppConfig.recordHeapDump) {
-                appCtx.toastOnUi("未开启堆转储记录，请去其他设置里打开记录堆转储")
+                appCtx.toastOnUi("未开启堆转储记录，请去其他设置打开记录堆转储")
                 delay(3000)
             }
             appCtx.toastOnUi("开始创建堆转储")

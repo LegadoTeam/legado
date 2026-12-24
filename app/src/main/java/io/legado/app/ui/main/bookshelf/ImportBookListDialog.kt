@@ -83,6 +83,8 @@ class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view)
 
     private fun upFooter(selected: Set<Int>) {
         binding.tvFooterLeft.visible()
+        binding.tvCancel.visible()
+        binding.tvOk.visible()
         binding.tvFooterLeft.text = if (selected.size == items.size) {
             getString(R.string.book_list_import_deselect_all)
         } else {
