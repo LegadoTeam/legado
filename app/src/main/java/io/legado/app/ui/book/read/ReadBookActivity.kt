@@ -2275,7 +2275,8 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
-        startActivity<ImmersiveListenActivity>()
+        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
+        immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }
 
     /**
