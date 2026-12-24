@@ -18,7 +18,7 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.help.storage.Restore
-import io.legado.app.help.storage.selectedBackupFileNames
+import io.legado.app.help.storage.isBackupRootEntry
 import io.legado.app.ui.main.bookshelf.loadBookList
 import io.legado.app.ui.book.import.local.ImportBook
 import io.legado.app.utils.*
@@ -142,12 +142,14 @@ class FileAssociationViewModel(application: Application, private val savedState:
 
     private suspend fun dispatchFile(fileDoc: FileDoc, shared: Boolean = false) {
         if (fileDoc.name.matches(AppPattern.archiveFileRegex)) {
-            val backupNames = selectedBackupFileNames { true }.toSet()
-            val entries = ArchiveUtils.getArchiveFilesName(fileDoc) {
-                it in backupNames || it.matches(bookFileRegex)
+            val entries = if (fileDoc.name.endsWith(".zip", ignoreCase = true)) {
+                ArchiveUtils.getArchiveFilesName(fileDoc) {
+                    isBackupRootEntry(it) || it.matches(bookFileRegex)
+                }
+            } else {
+                emptyList()
             }
-            // 备份压缩包作为一个整体恢复；即使其中同时存在书单或本地书籍文件，也按备份恢复处理
-            if (entries.any { it in backupNames }) {
+            if (entries.any(::isBackupRootEntry) && entries.none { it.matches(bookFileRegex) }) {
                 successLive.postValue("backup" to fileDoc.uri.toString())
             } else {
                 prepareLocalBooks(listOf(fileDoc.uri), false)
@@ -157,14 +159,14 @@ class FileAssociationViewModel(application: Application, private val savedState:
         }
     }
 
-    fun importData(type: String, source: String) {
+    fun importData(type: String, source: String, backupPassword: String? = null) {
         if (importingData.value == true || importedData.value == true) return
         importingData.value = true
         execute {
             when (type) {
                 "bookshelf" -> loadBookList(Uri.parse(source).readText(context))
                 "backup" -> {
-                    Restore.restoreOrThrow(context, Uri.parse(source))
+                    Restore.restoreOrThrow(context, Uri.parse(source), backupPassword = backupPassword)
                     null
                 }
                 else -> error("Unsupported import")

@@ -2,10 +2,21 @@ package io.legado.app.help.storage
 
 import android.content.Context
 import android.net.Uri
+import io.legado.app.R
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.isJsonObject
 import java.util.zip.ZipInputStream
+
+private val backupRestoreFileNames by lazy { selectedBackupFileNames { true }.toSet() }
+
+internal fun isBackupRootEntry(path: String): Boolean = path.removePrefix("./") in backupRestoreFileNames
+
+internal fun isBackupRestoreEntry(path: String): Boolean {
+    val name = path.removePrefix("./")
+    return isBackupRootEntry(name) ||
+        ('/' in name && name.substringBefore('/') in backupMediaDirectoryNames)
+}
 
 /**
  * 分享/长按打开的备份压缩包本地密码校验。
@@ -41,15 +52,16 @@ internal object BackupArchivePasswordCheck {
         val checkRuntimeCaches = !BackupConfig.ignoreSourceVariables
         if (!checkCookies && !checkRuntimeCaches) return BackupPasswordState.NotRequired
         val entries = linkedMapOf<String, String>()
+        var hasBackupData = false
         uri.inputStream(context).getOrThrow().use { input ->
             ZipInputStream(input.buffered()).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
-                    val name = entry.name.substringAfterLast('/')
-                    val needCookies = name == BackupConfig.cookieFileName && checkCookies
-                    val needRuntimeCaches =
-                        name == BackupConfig.runtimeSourceCacheFileName && checkRuntimeCaches
-                    if (needCookies || needRuntimeCaches) {
+                    val name = entry.name.removePrefix("./")
+                    if (!entry.isDirectory && isBackupRestoreEntry(name)) hasBackupData = true
+                    val needCookies = checkCookies && name == BackupConfig.cookieFileName
+                    val needRuntimeCaches = checkRuntimeCaches && name == BackupConfig.runtimeSourceCacheFileName
+                    if (!entry.isDirectory && (needCookies || needRuntimeCaches)) {
                         val bytes = zip.readBytes(MAX_ENTRY_BYTES)
                         val raw = String(bytes, Charsets.UTF_8)
                         // 旧版未加密的 JSON 数组无需密码
@@ -62,6 +74,7 @@ internal object BackupArchivePasswordCheck {
                 }
             }
         }
+        require(hasBackupData) { context.getString(R.string.wrong_format) }
         return if (entries.isEmpty()) {
             BackupPasswordState.NotRequired
         } else {

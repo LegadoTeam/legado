@@ -111,9 +111,8 @@ class ImportDataDialog() : DialogFragment() {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val input = binding.editView.text?.toString().orEmpty()
             if (input.isNotBlank() && state.verify(input)) {
-                LocalConfig.password = input
                 dialog.dismiss()
-                confirmRestore()
+                confirmRestore(input)
             } else {
                 dialog.setMessage(getString(R.string.local_password_wrong))
                 binding.editView.setText("")
@@ -122,12 +121,12 @@ class ImportDataDialog() : DialogFragment() {
         }
     }
 
-    private fun confirmRestore() {
+    private fun confirmRestore(backupPassword: String? = null) {
         alert(
             titleResource = R.string.restore_confirmation,
             messageResource = R.string.restore_backup_confirm
         ) {
-            okButton { viewModel.importData("backup", source) }
+            okButton { viewModel.importData("backup", source, backupPassword) }
             cancelButton()
         }
     }

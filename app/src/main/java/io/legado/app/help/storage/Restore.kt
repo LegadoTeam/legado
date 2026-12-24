@@ -167,6 +167,7 @@ object Restore {
         context: Context,
         uri: Uri,
         lanTransfer: Boolean = false,
+        backupPassword: String? = null,
     ) = backupRestoreMutex.withLock {
         LogUtils.d(TAG, "开始恢复备份 uri:$uri")
         val restorePath = if (lanTransfer) {
@@ -176,7 +177,8 @@ object Restore {
         }
         try {
             extractBackup(context, uri, restorePath, lanTransfer)
-            restoreUnpacked(restorePath, lanTransfer)
+            restoreUnpacked(restorePath, lanTransfer, backupPassword ?: LocalConfig.password)
+            if (backupPassword != null) LocalConfig.password = backupPassword
         } finally {
             FileUtils.delete(restorePath)
         }
@@ -206,15 +208,19 @@ object Restore {
                 if (lanTransfer) LAN_BACKUP_MAX_ENTRIES else Int.MAX_VALUE
             ) { entry -> !ignoreBooks || !entry.startsWith("$localBookBackupDirectory/") }
         }
+        val hasBackupData = directory.walkTopDown().any {
+            it.isFile && it.length() > 0L && isBackupRestoreEntry(it.relativeTo(directory).invariantSeparatorsPath)
+        }
+        require(hasBackupData) { context.getString(R.string.wrong_format) }
     }
 
     suspend fun restoreLocked(path: String, lanTransfer: Boolean = false) {
         backupRestoreMutex.withLock {
-            restoreUnpacked(path, lanTransfer)
+            restoreUnpacked(path, lanTransfer, LocalConfig.password)
         }
     }
 
-    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean = false) {
+    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean, password: String?) {
         val root = File(path)
         val bookBytes = localBookRestoreBytes(root)
         if (lanTransfer || bookBytes != 0L) {
@@ -222,23 +228,41 @@ object Restore {
                 appCtx, root, includeBackgrounds = !BackupConfig.ignoreReadConfig, extraBytes = bookBytes
             )
         }
-        BookListImportCoordinator.withImportStartsPaused {
-            if (lanTransfer) {
-                currentCoroutineContext().ensureActive()
-                withContext(NonCancellable) {
-                    restore(path, lanTransfer = true)
+        val bookshelf = File(root, "bookshelf.json")
+        val restoredBooks = if (bookshelf.isFile) {
+            val books = checkNotNull(fileToListT<Book>(path, bookshelf.name)) { "无法读取书架备份" }
+            books.filterNot { it.isImportPending }.onEach { it.upType() }
+                .filterNot { BackupConfig.ignoreLocalBook && it.isLocal }
+        } else {
+            emptyList()
+        }
+        suspend fun restoreContent() {
+            if (restoredBooks.isNotEmpty()) {
+                BookListImportCoordinator.withImportStartsPaused {
+                    restore(path, lanTransfer, password, restoredBooks)
                     BookListImportCoordinator.clearRestoredImportPlaceholders()
                 }
             } else {
-                restore(path)
-                BookListImportCoordinator.clearRestoredImportPlaceholders()
+                restore(path, lanTransfer, password, restoredBooks)
             }
+        }
+        if (lanTransfer) {
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                restoreContent()
+            }
+        } else {
+            restoreContent()
         }
         LocalConfig.lastBackup = System.currentTimeMillis()
     }
 
-    private suspend fun restore(path: String, lanTransfer: Boolean = false) {
-        val password = LocalConfig.password
+    private suspend fun restore(
+        path: String,
+        lanTransfer: Boolean,
+        password: String?,
+        restoredBooks: List<Book>,
+    ) {
         val aes = BackupAES(password)
         val backupRoot = File(path)
         val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
@@ -278,16 +302,14 @@ object Restore {
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
         // 校验完成后停止后台导入；仅在恢复成功后清理仍存在的占位书。
-        BookListImportCoordinator.cancelAllImports()
+        if (restoredBooks.isNotEmpty()) BookListImportCoordinator.cancelAllImports()
         val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
             restoreReadingFonts(backupRoot, appCtx.externalFiles)
         }
         val restoredBookUrls = hashSetOf<String>()
-        fileToListT<Book>(path, "bookshelf.json")?.let { rawBooks ->
-            val it = rawBooks.filterNot { book -> book.isImportPending }
+        restoredBooks.takeIf { it.isNotEmpty() }?.let {
             it.forEach { book ->
                 if (lanTransfer) book.variable = null
-                book.upType()
                 book.normalizeLegacyPersistedCover()
                 book.customCoverUrl = book.customCoverUrl?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
@@ -304,9 +326,6 @@ object Restore {
             val ignoreLocalBook = BackupConfig.ignoreLocalBook
             if (!ignoreLocalBook) restoreLocalBooks(it, backupRoot)
             it.forEach { book ->
-                if (ignoreLocalBook && book.isLocal) {
-                    return@forEach
-                }
                 restoredBookUrls.add(book.bookUrl)
                 if (lanTransfer) {
                     appDb.bookDao.upsertPreservingVariable(book)

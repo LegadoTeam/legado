@@ -3,11 +3,14 @@ package io.legado.app.help.storage
 import androidx.core.net.toUri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.constant.BookType
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.utils.GSON
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -34,6 +37,15 @@ class BackupRestoreConcurrencyTest {
         name = "Restored book $id", author = "Backup regression", durChapterIndex = 12)
     private val savedIgnore = HashMap(BackupConfig.ignoreConfig)
     private val savedLastBackup = LocalConfig.lastBackup
+    private val savedPassword = LocalConfig.password
+    private val importing = Book(
+        bookUrl = "legado-importing://restore-active-$id", name = "Pending $id",
+        type = BookType.importing, canUpdate = false,
+    )
+    private val failed = Book(
+        bookUrl = "legado-importing://restore-failed-$id", name = "Failed $id",
+        type = BookType.importFailed, canUpdate = false,
+    )
     private lateinit var input: File
     private var output: File? = null
 
@@ -53,13 +65,14 @@ class BackupRestoreConcurrencyTest {
     }
 
     @After fun cleanUp() {
-        appDb.bookDao.delete(book)
+        appDb.bookDao.delete(book, importing, failed)
         appDb.bookSourceDao.delete(source)
         input.delete()
         output?.parentFile?.deleteRecursively()
         BackupConfig.ignoreConfig.clear()
         BackupConfig.ignoreConfig.putAll(savedIgnore)
         LocalConfig.lastBackup = savedLastBackup
+        LocalConfig.password = savedPassword
     }
 
     @Test fun firstLocalRestoreSurvivesConcurrentBackupAndStartupCleanup(): Unit = runBlocking {
@@ -120,6 +133,87 @@ class BackupRestoreConcurrencyTest {
             Restore.restoreOrThrow(context, input.toUri(), lanTransfer = true)
             assertRestored()
             assertTrue(LocalConfig.lastBackup > 0)
+        }
+    }
+
+    @Test fun partialRestorePreservesPendingImports(): Unit = runBlocking {
+        appDb.bookDao.insert(importing, failed)
+        val sourceJson = GSON.toJson(listOf(source))
+        writeInput(mapOf("bookSource.json" to sourceJson))
+        Restore.restoreOrThrow(context, input.toUri())
+        assertEquals(source.bookSourceName, appDb.bookSourceDao.getBookSource(source.bookSourceUrl)!!.bookSourceName)
+        assertPendingImportsUnchanged()
+
+        writeInput(mapOf("bookshelf.json" to "[]", "bookSource.json" to sourceJson))
+        Restore.restoreOrThrow(context, input.toUri())
+        assertPendingImportsUnchanged()
+    }
+
+    @Test fun invalidArchiveCannotRestoreAnEmptyBackupOrChangeSettings(): Unit = runBlocking {
+        val preferences = context.defaultSharedPreferences
+        val autoBackup = preferences.getBoolean(PreferKey.autoBackup, true)
+        val hadAutoBackup = preferences.contains(PreferKey.autoBackup)
+        appDb.bookDao.insert(importing, failed)
+        LocalConfig.password = "existing-local-password"
+        try {
+            preferences.edit().putBoolean(PreferKey.autoBackup, false).commit()
+
+            input.writeText("not a zip")
+            assertRejectedArchive()
+            writeInput(emptyMap())
+            assertRejectedArchive()
+            writeInput(mapOf("book.txt" to "unrelated file"))
+            assertRejectedArchive()
+            writeInput(mapOf("config.xml" to "<map><boolean name=\"autoBackup\" value=\"true\"></map>"))
+            assertRejectedArchive()
+
+            assertFalse(preferences.getBoolean(PreferKey.autoBackup, true))
+            assertEquals("existing-local-password", LocalConfig.password)
+            assertEquals(0L, LocalConfig.lastBackup)
+            assertPendingImportsUnchanged()
+        } finally {
+            preferences.edit().apply {
+                if (hadAutoBackup) putBoolean(PreferKey.autoBackup, autoBackup)
+                else remove(PreferKey.autoBackup)
+            }.commit()
+        }
+    }
+
+    @Test fun enteredPasswordIsSavedOnlyAfterProtectedRestoreSucceeds(): Unit = runBlocking {
+        val entered = "backup-password"
+        LocalConfig.password = "existing-local-password"
+        BackupConfig.ignoreConfig["ignoreCookies"] = false
+        writeInput(mapOf(BackupConfig.cookieFileName to BackupAES(entered).encryptBase64("[]")))
+
+        assertTrue(runCatching {
+            Restore.restoreOrThrow(context, input.toUri(), backupPassword = "incorrect-password")
+        }.isFailure)
+        assertEquals("existing-local-password", LocalConfig.password)
+        assertEquals(0L, LocalConfig.lastBackup)
+
+        Restore.restoreOrThrow(context, input.toUri(), backupPassword = entered)
+        assertEquals(entered, LocalConfig.password)
+        assertTrue(LocalConfig.lastBackup > 0)
+    }
+
+    private suspend fun assertRejectedArchive() {
+        assertTrue(runCatching {
+            Restore.restoreOrThrow(context, input.toUri(), backupPassword = "entered-password")
+        }.isFailure)
+    }
+
+    private fun assertPendingImportsUnchanged() {
+        assertEquals(BookType.importing, appDb.bookDao.getBook(importing.bookUrl)!!.type)
+        assertEquals(BookType.importFailed, appDb.bookDao.getBook(failed.bookUrl)!!.type)
+    }
+
+    private fun writeInput(entries: Map<String, String>) {
+        ZipOutputStream(input.outputStream()).use { zip ->
+            for ((name, content) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray())
+                zip.closeEntry()
+            }
         }
     }
 
