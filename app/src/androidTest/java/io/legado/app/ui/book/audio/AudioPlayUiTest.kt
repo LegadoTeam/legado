@@ -187,21 +187,34 @@ class AudioPlayUiTest {
                     }
                     assertEquals((48 * density).roundToInt(), tvSpeed.width)
                     assertFits(tvSpeed)
-                    // 封面随封面页移入了分页：分页夹在定时器与副标题之间，
-                    // 封面在封面页顶端、位于歌词之上，按实际容器尺寸测量后再核对边界
+                    // The pager stays between the timer and subtitle in both orientations.
                     assertTrue(playerPager.height > 0)
                     assertTrue(playerPager.top >= tvTimer.bottom)
                     assertTrue(playerPager.bottom <= tvSubTitle.top + 1)
                     val coverPage = ViewAudioCoverPageBinding.inflate(
                         LayoutInflater.from(themed), root as ViewGroup, false
                     )
-                    coverPage.root.measure(
-                        MeasureSpec.makeMeasureSpec(playerPager.width, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(playerPager.height, MeasureSpec.EXACTLY)
-                    )
-                    coverPage.root.layout(0, 0, playerPager.width, playerPager.height)
-                    assertTrue(coverPage.ivCover.height > 0)
-                    assertTrue(coverPage.ivCover.bottom <= coverPage.lyricViewX.top + 1)
+                    val cover = coverPage.ivCover
+                    val lyrics = coverPage.lyricViewX
+                    for (showLyrics in listOf(false, true)) {
+                        lyrics.visibility = if (showLyrics) View.VISIBLE else View.GONE
+                        coverPage.root.measure(
+                            MeasureSpec.makeMeasureSpec(playerPager.width, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(playerPager.height, MeasureSpec.EXACTLY)
+                        )
+                        coverPage.root.layout(0, 0, playerPager.width, playerPager.height)
+                        assertTrue(cover.width > 0 && cover.height > 0)
+                        assertTrue(cover.left >= -1 && cover.right <= playerPager.width + 1)
+                        assertTrue(cover.top >= -1 && cover.bottom <= playerPager.height + 1)
+                        if (showLyrics) {
+                            assertTrue(lyrics.width > 0 && lyrics.height > 0)
+                            if (width < height) {
+                                assertTrue(cover.bottom <= lyrics.top + 1)
+                            } else {
+                                assertTrue(cover.right <= lyrics.left + 1 || lyrics.right <= cover.left + 1)
+                            }
+                        }
+                    }
                     assertTrue(tvSubTitle.bottom <= llPlayerProgress.top + 1)
                     val controls = listOf(ivTimer, tvSpeed, ivSkipPrevious, fabPlayStop.parent as View,
                         ivSkipNext, ivPlayMode, ivChapter).sortedBy { it.left }

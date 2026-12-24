@@ -40,6 +40,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.CoverRotationController
+import io.legado.app.help.coverBoundsOnScreenWithoutRotation
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
@@ -248,9 +249,7 @@ class ImmersiveListenActivity :
         val pagerPos = intArrayOf(0, 0)
         pager.getLocationOnScreen(pagerPos)
         if (!subtitlePager.isShowingSubtitleList) {
-            val viewPos = intArrayOf(0, 0)
-            view.getLocationOnScreen(viewPos)
-            return intArrayOf(viewPos[0], viewPos[1], view.width, view.height)
+            return view.coverBoundsOnScreenWithoutRotation()
         }
         val size = minOf(view.width, view.height).takeIf { it > 0 } ?: 260.dpToPx()
         val landscape = resources.configuration.orientation ==

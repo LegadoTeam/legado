@@ -25,6 +25,7 @@ class CoverRotationController(
     private var rotating = false
     private var rotationEnabled = true
     private var suspended = false
+    private var obscured = false
 
     init {
         cover.rotation = angle
@@ -36,15 +37,7 @@ class CoverRotationController(
     /** 共享元素转场期间冻结旋转：避免控制器与转场动画同时驱动同一角度造成卡顿或跳变。 */
     fun setSuspended(value: Boolean) {
         suspended = value
-        if (value) {
-            rotationAnimator?.cancel()
-            rotationAnimator = null
-            settleAnimator?.cancel()
-            settleAnimator = null
-            rotating = false
-        } else {
-            sync()
-        }
+        sync()
     }
 
     /** 从另一个页面返回时对齐封面角度，并从该角度无缝续转。 */
@@ -52,7 +45,7 @@ class CoverRotationController(
         if (!value.isFinite()) return
         angle = value
         cover.rotation = angle
-        if (!suspended && rotationAnimator?.isRunning == true) {
+        if (!suspended && !obscured && rotationAnimator?.isRunning == true) {
             rotationAnimator?.cancel()
             rotationAnimator = null
             rotating = false
@@ -65,19 +58,14 @@ class CoverRotationController(
      * 与 [setSuspended] 分开：转场期间的冻结优先，这里只处理可见性。
      */
     fun setObscured(value: Boolean) {
-        if (value) {
-            rotationAnimator?.cancel()
-            rotationAnimator = null
-            rotating = false
-        } else if (!suspended) {
-            sync()
-        }
+        obscured = value
+        sync()
     }
 
     /** 播放状态或偏好发生变化时调用，保持动画状态与设置一致。 */
     fun sync() {
         rotationEnabled = AppConfig.coverRotation
-        if (suspended) {
+        if (suspended || obscured) {
             rotationAnimator?.cancel()
             rotationAnimator = null
             settleAnimator?.cancel()
@@ -149,4 +137,15 @@ class CoverRotationController(
         private const val ROTATION_DURATION_MS = 20_000L
         const val EXTRA_COVER_ROTATION = "coverRotationAngle"
     }
+}
+
+// getLocationOnScreen maps the rotated origin. Locate the cover from its
+// unrotated container so its centre stays fixed as the artwork turns.
+internal fun View.coverBoundsOnScreenWithoutRotation(): IntArray {
+    val container = parent as? View ?: return intArrayOf(0, 0, 0, 0)
+    val bounds = intArrayOf(0, 0, width, height)
+    container.getLocationOnScreen(bounds)
+    bounds[0] += x.roundToInt() - container.scrollX
+    bounds[1] += y.roundToInt() - container.scrollY
+    return bounds
 }

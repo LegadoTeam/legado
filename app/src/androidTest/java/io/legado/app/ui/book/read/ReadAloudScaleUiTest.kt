@@ -16,6 +16,9 @@ import android.view.View
 import android.widget.TextView
 import android.widget.ImageView
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.preference.SeekBarPreference
 import androidx.test.core.app.ActivityScenario
@@ -28,7 +31,9 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.CoverRotationController
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.coverBoundsOnScreenWithoutRotation
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.service.BaseReadAloudService
@@ -62,7 +67,7 @@ class ReadAloudScaleUiTest {
         PreferKey.readAloudControlsAutoHide,
         PreferKey.readAloudControlsDrag, PreferKey.readAloudControlsDock, PreferKey.readAloudControlsOpacity,
         PreferKey.readAloudControlsX, PreferKey.readAloudControlsY, "readAloudControlsWidth",
-        PreferKey.readAloudControlsImmersive)
+        PreferKey.readAloudControlsImmersive, PreferKey.coverRotation)
         .associateWith { prefs.all[it] }
     private val savedRunning = BaseReadAloudService.isRun
     private val savedPaused = BaseReadAloudService.pause
@@ -123,7 +128,7 @@ class ReadAloudScaleUiTest {
             if (savedMenuHelp == null) remove("readMenuHelpVersion")
             else putInt("readMenuHelpVersion", savedMenuHelp as Int)
         }.commit()
-        AppCompatDelegate.setDefaultNightMode(savedNightMode)
+        instrumentation.runOnMainSync { AppCompatDelegate.setDefaultNightMode(savedNightMode) }
         prefs.edit().apply {
             savedPrefs.forEach { (key, value) ->
                 when (value) {
@@ -138,8 +143,16 @@ class ReadAloudScaleUiTest {
 
     @Test fun widthControlsWholeBarAndCircleWithMatchingTouchBounds() {
         val evidence = StringBuilder()
-        for (widthDp in listOf(288, 144, 120, 432)) {
-            prefs.edit().putInt("readAloudControlsWidth", widthDp).commit()
+        for (selectedWidth in listOf(null, 288, 144, 120, 432)) {
+            val widthDp = selectedWidth ?: 213
+            prefs.edit().apply {
+                if (selectedWidth == null) {
+                    remove(PreferKey.readAloudControlsSize)
+                    remove(PreferKey.readAloudControlsWidth)
+                } else {
+                    putInt(PreferKey.readAloudControlsWidth, selectedWidth)
+                }
+            }.commit()
             scenario!!.onActivity {
                 playbackFlag("isRun", true)
                 BaseReadAloudService.detachReadAloudFollow()
@@ -154,7 +167,10 @@ class ReadAloudScaleUiTest {
                 val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
                 val density = activity.resources.displayMetrics.density
                 val parent = bar.parent as View
-                val expectedWidth = minOf((widthDp * density).roundToInt(), parent.width - (32 * density).roundToInt())
+                val expectedWidth = minOf(
+                    widthDp.dpToPx(),
+                    (parent.width - 32.dpToPx()).coerceAtLeast(120.dpToPx()),
+                )
                 expectedHeight = (expectedWidth / .74f / 6f).roundToInt()
                 evidence.appendLine("requested=$widthDp actual=${bar.width}x${bar.height} expected=${expectedWidth}x$expectedHeight")
                 File(context.getExternalFilesDir("ui-regression"), "aloud-scale-bounds.txt").writeText(evidence.toString())
@@ -275,10 +291,15 @@ class ReadAloudScaleUiTest {
         assertActionsHaveNoOwnBackdrop(229)
         // 深浅正文各留一张证据：正文颜色由主题决定，浮窗只保证自身可读
         prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 0).commit()
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
-        scenario!!.recreate()
+        instrumentation.runOnMainSync {
+            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+        }
+        instrumentation.waitForIdleSync()
         await("dark reader content") {
-            ReadBook.book != null && ReadBook.curTextChapter?.isCompleted == true &&
+            val configuration = it.resources.configuration
+            configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES &&
+                ReadBook.book != null && ReadBook.curTextChapter?.isCompleted == true &&
                 !it.findViewById<ReadView>(R.id.read_view).curPage.textPage.isMsgPage && it.bottomDialog == 0
         }
         scenario!!.onActivity { activity ->
@@ -330,29 +351,135 @@ class ReadAloudScaleUiTest {
         }
     }
 
-    /** 默认为胶囊样式：可拖动，闲置几秒收起成圆，点圆再展开；高度仍按控件宽高比。 */
-    @Test fun capsuleStyleIsDefaultAndCollapsesBackToCircle() {
+    @Test fun rotatingCoverKeepsItsReturnTargetAfterLayout() {
         prefs.edit().putBoolean(PreferKey.readAloudControlsImmersive, true)
-            .putInt("readAloudControlsWidth", 288).commit()
+            .putBoolean(PreferKey.coverRotation, true)
+            .putFloat(PreferKey.readAloudControlsX, .93f)
+            .putFloat(PreferKey.readAloudControlsY, .75f).commit()
         scenario!!.onActivity {
             playbackFlag("isRun", true)
             playbackFlag("pause", true)
             BaseReadAloudService.restoreReadAloudFollow()
             it.showReadAloudControls()
         }
-        await("capsule visible") { it.findViewById<View>(R.id.iv_capsule_cover).isShown }
-        screenshot("aloud-capsule-expanded")
+        await("collapsed capsule before return") {
+            val cover = it.findViewById<View>(R.id.iv_capsule_cover)
+            val bar = it.findViewById<View>(R.id.read_aloud_float_bar_container)
+            cover.isShown && cover.width > 0 && bar.width <= bar.height + 8.dpToPx() &&
+                it.findViewById<View>(R.id.iv_capsule_pause).alpha == 0f
+        }
+        val frame = CountDownLatch(1)
+        val evidence = StringBuilder()
+        var started = false
+        var expanded = false
+        var targetError = Float.POSITIVE_INFINITY
+        scenario!!.onActivity { activity ->
+            val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            val field = ReadBookActivity::class.java.getDeclaredField("aloudControls\$delegate")
+            field.isAccessible = true
+            val controls = (field.get(activity) as Lazy<*>).value as ReadAloudControls
+            controls.pauseRotationForTransition()
+            controls.setCoverRotationAngle(0f)
+            val origin = IntArray(2).also(cover::getLocationOnScreen)
+            for (angle in listOf(0f, 90f, 180f, 270f)) {
+                controls.setCoverRotationAngle(angle)
+                val bounds = cover.coverBoundsOnScreenWithoutRotation()
+                assertEquals(origin[0].toFloat(), bounds[0].toFloat(), 1f)
+                assertEquals(origin[1].toFloat(), bounds[1].toFloat(), 1f)
+                assertEquals(cover.width, bounds[2])
+                assertEquals(cover.height, bounds[3])
+                evidence.appendLine("angle=$angle target=${bounds.contentToString()}")
+            }
+            val collapsedWidth = bar.width
+            val animatorField = ReadAloudControls::class.java.getDeclaredField("returnCoverAnimator")
+            animatorField.isAccessible = true
+            controls.onReturnFromImmersive()
+            val size = 180.dpToPx()
+            controls.animateCoverReturn(intArrayOf(20, 80, size, size), 270f)
+            bar.doOnPreDraw {
+                expanded = bar.width > collapsedWidth
+                val animator = animatorField.get(controls) as? android.animation.ObjectAnimator
+                val ghost = animator?.target as? View
+                started = cover.alpha == 0f && ghost != null
+                if (animator != null && ghost != null) {
+                    // Seek to the last frame before cleanup, then compare screen centres.
+                    animator.currentPlayTime = animator.duration
+                    val parent = IntArray(2).also((bar.parent as View)::getLocationOnScreen)
+                    val target = cover.coverBoundsOnScreenWithoutRotation()
+                    val dx = parent[0] + ghost.x + ghost.width / 2f - target[0] - target[2] / 2f
+                    val dy = parent[1] + ghost.y + ghost.height / 2f - target[1] - target[3] / 2f
+                    targetError = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy))
+                    evidence.appendLine("expanded=${target.contentToString()} dx=$dx dy=$dy")
+                    animator.end()
+                }
+                frame.countDown()
+            }
+            bar.invalidate()
+        }
+        assertTrue(frame.await(5, TimeUnit.SECONDS))
+        assertTrue("The target must be measured after the capsule expands", expanded)
+        if (android.os.Build.VERSION.SDK_INT >= 26 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            assertTrue("Overlay should take over while the real cover is hidden", started)
+            assertTrue("Return centre differs by $targetError px", targetError <= 1f)
+        }
+        await("cover restored after return") {
+            val cover = it.findViewById<View>(R.id.iv_capsule_cover)
+            cover.isShown && cover.alpha == 1f
+        }
+        screenshot("aloud-capsule-return")
+        scenario!!.onActivity {
+            var checks = 0
+            val controller = CoverRotationController(View(it), isPlaying = { checks++; false })
+            try {
+                controller.setObscured(true)
+                controller.setSuspended(false)
+                controller.sync()
+                assertEquals(0, checks)
+                controller.setObscured(false)
+                assertEquals(1, checks)
+            } finally {
+                controller.dispose()
+            }
+        }
+        evidence.appendLine("overlay=$started restored=true hiddenPlaybackChecks=0")
+        File(context.getExternalFilesDir("ui-regression"), "aloud-capsule-return.txt")
+            .writeText(evidence.toString())
+    }
+
+    /** 默认为胶囊样式：可拖动，闲置几秒收起成圆，点圆再展开；高度仍按控件宽高比。 */
+    @Test fun capsuleStyleIsDefaultAndCollapsesBackToCircle() {
+        prefs.edit().remove(PreferKey.readAloudControlsImmersive)
+            .remove(PreferKey.readAloudControlsSize)
+            .remove(PreferKey.readAloudControlsWidth)
+            .remove(PreferKey.readAloudControlsX)
+            .remove(PreferKey.readAloudControlsY)
+            .putBoolean(PreferKey.readAloudControlsDrag, true)
+            .commit()
+        scenario!!.onActivity {
+            playbackFlag("isRun", true)
+            playbackFlag("pause", true)
+            BaseReadAloudService.restoreReadAloudFollow()
+            it.showReadAloudControls()
+        }
+        await("expanded capsule visible") { activity ->
+            val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+            cover.isShown && cover.width > 0 &&
+                !activity.findViewById<View>(R.id.ll_legacy_controls).isShown
+        }
+        var beforeX = 0f
+        var beforeY = 0f
+        var startX = 0f
+        var startY = 0f
         scenario!!.onActivity { activity ->
             val root = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
             val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
             val pause = activity.findViewById<View>(R.id.iv_capsule_pause)
-            val density = activity.resources.displayMetrics.density
             val parent = root.parent as View
             // 与实现同一口径：用户宽度，但不超过父容器可用宽度，且不小于最小宽度
             val expectedWidth = minOf(
-                (288 * density).roundToInt(),
-                (parent.width - (32 * density).roundToInt())
-                    .coerceAtLeast((120 * density).roundToInt()),
+                213.dpToPx(),
+                (parent.width - 32.dpToPx()).coerceAtLeast(120.dpToPx()),
             )
             val expectedHeight = (expectedWidth / .74f / 6f).roundToInt()
             assertFalse("统一开关关闭长条样式时不再叠一条长条",
@@ -363,32 +490,40 @@ class ReadAloudScaleUiTest {
             assertTrue("播放按钮不超过控件高度", pause.height <= root.height)
             assertTrue("展开态按钮可见", pause.isShown)
             assertEquals("展开态按钮完全显示", 1f, pause.alpha, 0f)
+            beforeX = root.x
+            beforeY = root.y
+            val location = IntArray(2)
+            cover.getLocationOnScreen(location)
+            startX = location[0] + cover.width / 2f
+            startY = location[1] + cover.height / 2f
         }
-        // 拖动：默认胶囊也能拖走，松手后停在拖到的位置
-        var beforeX = 0f
-        var beforeY = 0f
+
+        // A vertical gesture lets us distinguish real movement from the capsule shrinking on X.
+        drag(startX, startY, startX, startY - 64.dpToPx())
         scenario!!.onActivity { activity ->
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
-            beforeX = bar.x
-            beforeY = bar.y
-            val step = 40 * activity.resources.displayMetrics.density
-            val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN,
-                bar.width / 2f, bar.height / 2f, 0)
-            val move = MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_MOVE,
-                bar.width / 2f - step, bar.height / 2f - step, 0)
-            val up = MotionEvent.obtain(0L, 40L, MotionEvent.ACTION_UP,
-                bar.width / 2f - step, bar.height / 2f - step, 0)
-            bar.dispatchTouchEvent(down)
-            bar.dispatchTouchEvent(move)
-            bar.dispatchTouchEvent(up)
-            down.recycle()
-            move.recycle()
-            up.recycle()
+            val pause = activity.findViewById<View>(R.id.iv_capsule_pause)
+            assertEquals("Verify the drag while the capsule is still expanded", 1f, pause.alpha, 0f)
+            assertEquals("A vertical drag must retain the capsule's X", beforeX, bar.x, 1f)
+            assertTrue("The capsule must move up before collapsing", bar.y < beforeY - 24.dpToPx())
+
+            val parent = bar.parent as View
+            val insets = ViewCompat.getRootWindowInsets(parent)?.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val left = insets?.left ?: 0
+            val top = insets?.top ?: 0
+            val availableX = parent.width - (insets?.right ?: 0) - bar.width - left
+            val availableY = parent.height - (insets?.bottom ?: 0) - bar.height - top
+            assertEquals("Releasing the capsule must save normalized X",
+                (bar.x - left) / availableX.coerceAtLeast(1),
+                prefs.getFloat(PreferKey.readAloudControlsX, Float.NaN), .001f)
+            assertEquals("Releasing the capsule must save normalized Y",
+                (bar.y - top) / availableY.coerceAtLeast(1),
+                prefs.getFloat(PreferKey.readAloudControlsY, Float.NaN), .001f)
         }
-        await("capsule dragged to the new place") { activity ->
-            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
-            bar.x != beforeX || bar.y != beforeY
-        }
+        screenshot("aloud-capsule-expanded")
+
         // 数秒无操作后收起：宽度收到「封面 + 左右留白」，按钮让位，封面仍是正方形
         await("capsule collapsed to a circle") { activity ->
             val root = activity.findViewById<View>(R.id.read_aloud_float_bar_container)

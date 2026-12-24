@@ -2,6 +2,8 @@ package io.legado.app.ui.book.read
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
@@ -18,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.TextViewCompat
@@ -25,6 +28,7 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
 import io.legado.app.help.CoverRotationController
+import io.legado.app.help.coverBoundsOnScreenWithoutRotation
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
@@ -161,7 +165,11 @@ class ReadAloudControls(
         val wasVisible = bar.isVisible
         bar.isVisible = shouldShow
         // 浮窗不可见时停掉封面旋转，重新显示后从当前角度续转
-        capsuleRotation.setObscured(!shouldShow)
+        capsuleRotation.setObscured(!shouldShow || !immersive)
+        if (!shouldShow || !immersive) {
+            coverReturnToken++
+            returnCoverAnimator?.cancel()
+        }
         if (!shouldShow) {
             bar.removeCallbacks(autoCollapse)
             collapseAnimator?.cancel()
@@ -223,7 +231,6 @@ class ReadAloudControls(
             position()
             if (immersive && (!wasVisible || startNewRun)) startAutoCollapseCountdown()
         }
-        capsuleRotation.sync()
         if (!immersive) {
             bar.removeCallbacks(autoCollapse)
             collapseAnimator?.cancel()
@@ -588,7 +595,10 @@ class ReadAloudControls(
 
     fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
 
-    private val resumeRotationAfterReturn = Runnable { resumeRotation() }
+    private val resumeRotationAfterReturn = Runnable {
+        if (returnCoverAnimator == null) resumeRotation()
+    }
+    private var coverReturnToken = 0
 
     /** 返回前把胶囊一次展开到位：返回过渡一开始所有控件就在位，不补播展开动画。 */
     fun prepareCapsuleForReturn() {
@@ -649,69 +659,70 @@ class ReadAloudControls(
      * 用临时圆形封面把大封面缩放移动回小封面，补足退出过渡。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
-        if (!immersiveMode || !bar.isVisible || !binding.ivCapsuleCover.isAttachedToWindow) return
-        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0) return
+        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0 || !bar.isAttachedToWindow) return
+        val token = ++coverReturnToken
+        // Expanding the capsule requests layout. Use the final position after layout.
+        bar.doOnPreDraw {
+            if (token == coverReturnToken && immersiveMode && bar.isShown) {
+                startCoverReturn(bounds, angle)
+            }
+        }
+    }
+
+    private fun startCoverReturn(bounds: IntArray, angle: Float) {
         val cover = binding.ivCapsuleCover
-        if (cover.width <= 0 || cover.height <= 0) return
+        if (!cover.isShown || cover.width <= 0 || cover.height <= 0) return
+        returnCoverAnimator?.cancel()
         val parentPos = intArrayOf(0, 0)
         parent.getLocationOnScreen(parentPos)
         val startSize = minOf(bounds[2], bounds[3]).toFloat()
         val startX = bounds[0] - parentPos[0] + (bounds[2] - startSize) / 2f
         val startY = bounds[1] - parentPos[1] + (bounds[3] - startSize) / 2f
         val endSize = minOf(cover.width, cover.height).toFloat()
-        val coverPos = intArrayOf(0, 0)
-        cover.getLocationOnScreen(coverPos)
+        val coverPos = cover.coverBoundsOnScreenWithoutRotation()
         val endX = coverPos[0] - parentPos[0] + (cover.width - endSize) / 2f
         val endY = coverPos[1] - parentPos[1] + (cover.height - endSize) / 2f
         val ghost = CircleImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageDrawable(cover.drawable)
-            layoutParams = FrameLayout.LayoutParams(startSize.roundToInt(), startSize.roundToInt())
+            setImageDrawable(cover.drawable?.constantState?.newDrawable(resources) ?: cover.drawable)
+            layout(0, 0, startSize.roundToInt(), startSize.roundToInt())
             x = startX
             y = startY
             rotation = angle
         }
-        parent.addView(ghost)
+        val overlay = parent.overlay
+        overlay.add(ghost)
         cover.alpha = 0f
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
         // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
         pauseRotationForTransition()
         val endAngle = capsuleRotation.currentAngle
-        returnCoverAnimator?.cancel()
-        returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        // Scale around the centre without laying out the reader on every frame.
+        val offset = (endSize - startSize) / 2f
+        returnCoverAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            ghost,
+            PropertyValuesHolder.ofFloat(View.X, startX, endX + offset),
+            PropertyValuesHolder.ofFloat(View.Y, startY, endY + offset),
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, endSize / startSize),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, endSize / startSize),
+            PropertyValuesHolder.ofFloat(View.ROTATION, angle, endAngle),
+        ).apply {
             duration = 320L
             interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                val size = startSize + (endSize - startSize) * t
-                ghost.updateLayoutParams<FrameLayout.LayoutParams> {
-                    width = size.roundToInt()
-                    height = size.roundToInt()
-                }
-                ghost.x = startX + (endX - startX) * t
-                ghost.y = startY + (endY - startY) * t
-                ghost.rotation = angle + (endAngle - angle) * t
-            }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    parent.removeView(ghost)
-                    cover.alpha = 1f
-                    returnCoverAnimator = null
-                    resumeRotation()
-                }
-
-                override fun onAnimationCancel(animation: Animator) {
-                    parent.removeView(ghost)
+                    overlay.remove(ghost)
                     cover.alpha = 1f
                     returnCoverAnimator = null
                     resumeRotation()
                 }
             })
-            start()
         }
+        returnCoverAnimator?.start()
     }
 
     fun dispose() {
+        coverReturnToken++
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
