@@ -2300,7 +2300,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
         }
         val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
-        immersiveListenLauncher.launch(intent, options.toBundle())
+        immersiveListenLauncher.launch(intent, options)
     }
 
     /**

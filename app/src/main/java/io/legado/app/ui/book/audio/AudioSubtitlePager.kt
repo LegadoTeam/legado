@@ -78,7 +78,7 @@ class AudioSubtitlePager(
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
                         RecyclerView.SCROLL_STATE_DRAGGING,
-                        RecyclerView.SCROLL_STATE_SETTING_UP -> noteUserActivity(),
+                        RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity(),
                         RecyclerView.SCROLL_STATE_IDLE -> scheduleAutoReturn(),
                     }
                 }

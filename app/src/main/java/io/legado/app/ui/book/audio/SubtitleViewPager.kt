@@ -4,18 +4,25 @@ import android.content.Context
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import kotlin.math.abs
 
 /**
  * 封面与完整字幕的分页容器：只有明确的横向滑动才会切页，
  * 竖向滑动交给字幕列表处理，避免轻微横移打断上下滚动。
+ * ViewPager2 为 final 类，故用容器代理其触摸手势与分页接口。
  */
 class SubtitleViewPager @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-) : ViewPager2(context, attrs) {
+) : FrameLayout(context, attrs) {
 
+    private val viewPager = ViewPager2(context).apply {
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        isUserInputEnabled = false
+    }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val horizontalThreshold = 36f * context.resources.displayMetrics.density
     private var swipeAllowed = false
@@ -24,12 +31,34 @@ class SubtitleViewPager @JvmOverloads constructor(
     private var deciding = true
     private var swipeConsumed = false
 
+    init {
+        addView(viewPager)
+    }
+
+    var adapter: RecyclerView.Adapter<*>?
+        get() = viewPager.adapter
+        set(value) {
+            viewPager.adapter = value
+        }
+
+    var offscreenPageLimit: Int
+        get() = viewPager.offscreenPageLimit
+        set(value) {
+            viewPager.offscreenPageLimit = value
+        }
+
+    val currentItem: Int get() = viewPager.currentItem
+
+    fun setCurrentItem(item: Int, smoothScroll: Boolean) {
+        viewPager.setCurrentItem(item, smoothScroll)
+    }
+
     /** 无字幕时禁止切页；有字幕时仍需横向位移达到阈值才切换。 */
     fun setSwipeAllowed(allowed: Boolean) {
         swipeAllowed = allowed
-        // 始终关闭 ViewPager2 自身的触摸拖拽，改由本类按方向锁定后做程序化切页，
-        // 这样内部横向 RecyclerView 不会因几个像素的横移抢走竖向滚动手势。
-        isUserInputEnabled = false
+        // 关闭 ViewPager2 自身触摸拖拽，由本容器按方向锁定后做程序化切页，
+        // 避免内部横向 RecyclerView 因轻微横移抢走竖向滚动手势。
+        viewPager.isUserInputEnabled = false
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -39,7 +68,6 @@ class SubtitleViewPager @JvmOverloads constructor(
                 downY = event.y
                 deciding = true
                 swipeConsumed = false
-                isUserInputEnabled = false
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -64,7 +92,6 @@ class SubtitleViewPager @JvmOverloads constructor(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 deciding = false
-                isUserInputEnabled = false
                 if (swipeConsumed) {
                     swipeConsumed = false
                     return true
