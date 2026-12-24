@@ -40,6 +40,7 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.LauncherIconHelp
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.normalizeLegacyPersistedCover
 import io.legado.app.help.book.upType
@@ -48,6 +49,7 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReplacePreviewConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.http.CookieStore
 import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
@@ -270,11 +272,15 @@ object Restore {
             null
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
+        // 密码与备份内容校验通过后，停止进行中的书单导入并清理占位书，
+        // 避免后台导入在恢复过程中继续写入书架
+        BookListImportCoordinator.cancelAllImports()
         val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
             restoreReadingFonts(backupRoot, appCtx.externalFiles)
         }
         val restoredBookUrls = hashSetOf<String>()
-        fileToListT<Book>(path, "bookshelf.json")?.let {
+        fileToListT<Book>(path, "bookshelf.json")?.let { rawBooks ->
+            val it = rawBooks.filterNot { book -> book.isImportPending }
             it.forEach { book ->
                 if (lanTransfer) book.variable = null
                 book.upType()

@@ -52,6 +52,7 @@ object BookListImportCoordinator {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val summaryMutex = Mutex()
+    private val importGeneration = AtomicInteger(0)
     private var pendingSuccess = 0
     private var pendingFailure = 0
 
@@ -158,6 +159,27 @@ object BookListImportCoordinator {
         bookUrls.forEach { url -> activeJobs[url]?.cancel() }
     }
 
+    /**
+     * 恢复备份或整体重置书架前调用：停止全部后台导入并清理占位书籍，
+     * 避免恢复过程中仍有协程写入，也避免残留汇总通知。
+     */
+    suspend fun cancelAllImports() = summaryMutex.withLock {
+        importGeneration.incrementAndGet()
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        withContext(IO) {
+            val pending = runCatching {
+                appDb.bookDao.getImportingBooks() + appDb.bookDao.getImportFailedBooks()
+            }.getOrDefault(emptyList())
+            if (pending.isNotEmpty()) {
+                runCatching { appDb.bookDao.delete(*pending.toTypedArray()) }
+                    .onFailure { AppLog.put("清理书单导入占位书籍失败", it) }
+            }
+        }
+        pendingSuccess = 0
+        pendingFailure = 0
+    }
+
     private fun launchImport(books: List<Book>) {
         if (books.isEmpty()) return
         val semaphore = Semaphore(AppConfig.threadCount.coerceAtLeast(1))
@@ -183,9 +205,10 @@ object BookListImportCoordinator {
                 }
             }
         }
+        val generation = importGeneration.get()
         scope.launch {
             jobs.joinAll()
-            notifyIfFinished(success.get(), failure.get())
+            notifyIfFinished(success.get(), failure.get(), generation)
         }
     }
 
@@ -288,8 +311,9 @@ object BookListImportCoordinator {
         }
     }
 
-    private suspend fun notifyIfFinished(batchSuccess: Int, batchFailure: Int) {
+    private suspend fun notifyIfFinished(batchSuccess: Int, batchFailure: Int, generation: Int) {
         summaryMutex.withLock {
+            if (generation != importGeneration.get()) return@withLock
             pendingSuccess += batchSuccess
             pendingFailure += batchFailure
             if (appDb.bookDao.getImportingBooks().isNotEmpty()) return@withLock

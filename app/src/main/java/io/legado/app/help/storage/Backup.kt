@@ -10,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -267,7 +268,10 @@ object Backup {
             emptyList()
         }
         val (books, memos) = appDb.runInTransaction(Callable {
-            appDb.bookDao.all to appDb.bookMemoDao.all()
+            // 「导入中」「导入失败」只是书单导入的临时占位书，不纳入备份
+            val shelfBooks = appDb.bookDao.all.filterNot { it.isImportPending }
+            val shelfBookUrls = shelfBooks.mapTo(hashSetOf()) { it.bookUrl }
+            shelfBooks to appDb.bookMemoDao.all().filter { it.bookUrl in shelfBookUrls }
         })
         writeListToJson(
             books.map { book ->
