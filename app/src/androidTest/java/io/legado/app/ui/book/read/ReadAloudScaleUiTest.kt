@@ -148,9 +148,7 @@ class ReadAloudScaleUiTest {
                 val density = activity.resources.displayMetrics.density
                 val parent = bar.parent as View
                 val expectedWidth = minOf((widthDp * density).roundToInt(), parent.width - (32 * density).roundToInt())
-                expectedHeight = maxOf(
-                    (expectedWidth / 4.44f).roundToInt(), (32 * density).roundToInt()
-                )
+                expectedHeight = (expectedWidth / 4.44f).roundToInt()
                 evidence.appendLine("requested=$widthDp actual=${bar.width}x${bar.height} expected=${expectedWidth}x$expectedHeight")
                 File(context.getExternalFilesDir("ui-regression"), "aloud-scale-bounds.txt").writeText(evidence.toString())
                 assertEquals("Long control must use the selected total width", expectedWidth, bar.width)

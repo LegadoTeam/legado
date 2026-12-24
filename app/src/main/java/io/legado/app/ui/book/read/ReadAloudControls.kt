@@ -304,9 +304,8 @@ class ReadAloudControls(
         )
         val scale = width / 288f.dpToPx()
         // 高度按控件的宽高比等比跟随宽度（约 4.44 : 1），不再用旧的 6 : 1 把控件拉扁；
-        // 最小档也要留住按钮和触区，高度不低于 32dp
-        val height = (width / BAR_WIDTH_HEIGHT_RATIO).roundToInt()
-            .coerceAtLeast(MIN_BAR_HEIGHT_DP.dpToPx())
+        // 最小档也沿用同一比例，控件在各尺寸下保持一致的形状
+        val height = (width / BAR_WIDTH_HEIGHT_RATIO).roundToInt().coerceAtLeast(1)
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
@@ -723,8 +722,6 @@ class ReadAloudControls(
 
 /** 控件宽度与高度的比例：宽度变化时高度等比跟随，避免长条被拉扁。 */
 private const val BAR_WIDTH_HEIGHT_RATIO = 4.44f
-/** 控件最小高度，保证图标、文字与触区不被裁切。 */
-private const val MIN_BAR_HEIGHT_DP = 32f
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int =
     prefs.getInt(
