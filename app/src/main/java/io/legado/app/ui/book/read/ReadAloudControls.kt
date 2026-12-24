@@ -210,6 +210,12 @@ class ReadAloudControls(
             updateSize(immersive)
             position()
         }
+        // 沉浸听书在前台期间胶囊始终保持完全展开：返回时直接就是展开状态，不再现场展开
+        if (immersive && BaseReadAloudService.immersiveListenActive &&
+            (collapsed || capsuleExpanded < 1f)
+        ) {
+            expandCapsuleForImmersive()
+        }
         capsuleRotation.sync()
         if (!immersive) {
             bar.removeCallbacks(autoCollapse)
@@ -579,8 +585,12 @@ class ReadAloudControls(
         bar.postDelayed(resumeRotationAfterReturn, 360L)
     }
 
-    /** 返回前把胶囊一次展开到位，避免圆形过渡期间小封面位置随展开动画移动。 */
-    fun prepareCapsuleForReturn() {
+    /**
+     * 进入沉浸听书前把胶囊一次展开到位（无动画）：
+     * 沉浸听书在前台期间它就保持完全展开，返回时直接是展开状态，
+     * 不会再出现"返回瞬间先展开、随后又收缩"的两次动作。
+     */
+    fun expandCapsuleForImmersive() {
         transitionPending = false
         if (!immersiveMode) return
         collapseAnimator?.cancel()
@@ -614,8 +624,8 @@ class ReadAloudControls(
             resumeRotation()
             return
         }
-        // 目标端先整体展开到位，保证圆形缩回时组件已经是展开状态
-        prepareCapsuleForReturn()
+        // 正常情况沉浸听书在前台期间胶囊已经是展开态，这里只做兜底修正，不播展开动画
+        if (collapsed || capsuleExpanded < 1f) expandCapsuleForImmersive()
         val target = CircleCoverTransition.screenBounds(cover)
         cover.alpha = 0f
         bar.alpha = 1f

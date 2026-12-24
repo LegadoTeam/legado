@@ -332,7 +332,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             val data = result.data ?: return@registerForActivityResult
             val angle = data.getFloatExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, 0f)
             aloudControls.setCoverRotationAngle(angle)
-            aloudControls.prepareCapsuleForReturn()
             val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
             if (bounds != null) {
                 // 纯圆形缩回动画结束后由 animateCoverReturn 从同一角度恢复旋转
@@ -2263,6 +2262,8 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
+        // 沉浸听书在前台期间胶囊保持展开，返回时直接就是展开状态，不需要现场展开
+        aloudControls.expandCapsuleForImmersive()
         // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
         immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }
@@ -2278,6 +2279,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
         aloudControls.freezeRotationForTransition()
+        // 先进沉浸页前把胶囊展开到位，沉浸页在前台时它就已经是展开状态
+        aloudControls.expandCapsuleForImmersive()
         val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
             putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
             putExtra(ImmersiveListenActivity.EXTRA_FROM_COVER_BOUNDS, bounds)
