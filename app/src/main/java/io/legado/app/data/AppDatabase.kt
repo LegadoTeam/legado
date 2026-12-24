@@ -322,15 +322,15 @@ abstract class AppDatabase : RoomDatabase() {
                     db.execSQL(
                         "UPDATE book_groups SET `order` = `order` + 2 " +
                             "WHERE `order` > ? AND groupId NOT IN (?, ?)",
-                        arrayOf(allOrder, BookGroup.IdImporting, BookGroup.IdImportFailed)
+                        arrayOf<Any>(allOrder, BookGroup.IdImporting, BookGroup.IdImportFailed)
                     )
                     db.execSQL(
                         "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
-                        arrayOf(allOrder + 1, BookGroup.IdImporting)
+                        arrayOf<Any>(allOrder + 1, BookGroup.IdImporting)
                     )
                     db.execSQL(
                         "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
-                        arrayOf(allOrder + 2, BookGroup.IdImportFailed)
+                        arrayOf<Any>(allOrder + 2, BookGroup.IdImportFailed)
                     )
                     AppConfig.importGroupOrderFixed = true
                 }.onFailure {
