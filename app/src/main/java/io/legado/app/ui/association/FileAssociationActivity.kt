@@ -96,13 +96,9 @@ class FileAssociationActivity :
             }
         }
         viewModel.bookListPreviewLive.observe(this) { items ->
-            viewModel.bookListPreviewLive.value = null
+            if (items.isEmpty()) return@observe
+            viewModel.bookListPreviewLive.value = emptyList()
             binding.rotateLoading.gone()
-            if (items.isEmpty()) {
-                toastOnUi(R.string.import_book_list_empty)
-                handler.postDelayed(2000) { finish() }
-                return@observe
-            }
             if (supportFragmentManager.findFragmentByTag("importBookList") != null) return@observe
             ImportBookListDialog(items, 0).apply {
                 onDismissAction = { finish() }

@@ -125,10 +125,9 @@ class BookshelfManageActivity :
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         importViewModel.bookListPreviewLive.observe(this) { items ->
-            importViewModel.bookListPreviewLive.value = null
-            if (items.isNotEmpty()) {
-                showDialogFragment(ImportBookListDialog(items, if (viewModel.groupId > 0) viewModel.groupId else 0))
-            }
+            if (items.isEmpty()) return@observe
+            importViewModel.bookListPreviewLive.value = emptyList()
+            showDialogFragment(ImportBookListDialog(items, if (viewModel.groupId > 0) viewModel.groupId else 0))
         }
         viewModel.groupId = intent.getLongExtra("groupId", -1)
         lifecycleScope.launch {

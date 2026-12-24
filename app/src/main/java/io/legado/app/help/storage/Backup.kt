@@ -359,6 +359,7 @@ object Backup {
             if (!File(it).exists()) preferenceSnapshot[PreferKey.coverFont] = ""
         }
         writePreferenceSnapshot(appCtx, backupPath, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, GSON.toJson(BackupConfig.ignoreConfig))
             putInt("readRecordSort", LocalConfig.getInt("readRecordSort", 0))
             BackupConfig.contentSelectionPrefKeys.forEach { (key, prefKey) ->
                 putBoolean(prefKey, key in selectedContentKeys)

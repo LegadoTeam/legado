@@ -13,9 +13,13 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.storage.Backup
+import io.legado.app.lib.dialogs.selector
+import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.compress.ZipUtils
+import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.delete
@@ -26,6 +30,7 @@ import io.legado.app.utils.openInputStream
 import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.sendMail
+import io.legado.app.utils.share
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
@@ -34,6 +39,14 @@ import splitties.init.appCtx
 import java.io.File
 
 class AboutFragment : PreferenceFragmentCompat() {
+
+    private val selectBackupPath = registerForActivityResult(HandleFileContract()) { result ->
+        val uri = result.uri ?: return@registerForActivityResult
+        val path = if (uri.isContentScheme()) uri.toString() else uri.path
+        if (path.isNullOrBlank()) return@registerForActivityResult
+        AppConfig.backupPath = path
+        saveLogTo(path)
+    }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         addPreferencesFromResource(R.xml.about)
@@ -96,21 +109,59 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     private fun saveLog() {
-        Coroutine.async {
-            val backupPath = AppConfig.backupPath ?: let {
-                appCtx.toastOnUi("未设置备份目录")
-                return@async
+        val backupPath = AppConfig.backupPath
+        if (!backupPath.isNullOrBlank()) {
+            saveLogTo(backupPath)
+            return
+        }
+        context?.selector(
+            title = getString(R.string.save_log),
+            items = listOf(
+                getString(R.string.default_path),
+                getString(R.string.select_folder),
+                getString(R.string.share_selected_source)
+            )
+        ) { _, index ->
+            if (!isAdded) return@selector
+            when (index) {
+                0 -> {
+                    AppConfig.backupPath = null
+                    saveLogTo(Backup.backupPath)
+                }
+                1 -> selectBackupPath.launch()
+                2 -> shareLogZip()
             }
+        }
+    }
+
+    private fun saveLogTo(path: String) {
+        Coroutine.async {
             if (!AppConfig.recordLog) {
                 appCtx.toastOnUi("未开启日志记录，请去其他设置里打开记录日志")
                 delay(3000)
             }
-            val doc = FileDoc.fromUri(Uri.parse(backupPath), true)
+            val doc = FileDoc.fromUri(Uri.parse(path), true)
             copyLogs(doc)
             copyHeapDump(doc)
             appCtx.toastOnUi("已保存至备份目录")
         }.onError {
             AppLog.put("保存日志出错\n${it.localizedMessage}", it, true)
+        }
+    }
+
+    private fun shareLogZip() {
+        Coroutine.async {
+            if (!AppConfig.recordLog) {
+                appCtx.toastOnUi("未开启日志记录，请去其他设置里打开记录日志")
+                delay(3000)
+            }
+            val zipFile = File(appCtx.externalCache, "logs.zip")
+            zipLogs(zipFile)
+            zipFile
+        }.onSuccess { zipFile ->
+            if (isAdded) context?.share(zipFile, "application/zip")
+        }.onError {
+            AppLog.put("分享日志出错\n${it.localizedMessage}", it, true)
         }
     }
 
@@ -138,16 +189,19 @@ class AboutFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun copyLogs(doc: FileDoc) {
+    private fun zipLogs(zipFile: File) {
         val cacheDir = appCtx.externalCache
         val logFiles = File(cacheDir, "logs")
         val crashFiles = File(cacheDir, "crash")
         val logcatFile = File(cacheDir, "logcat.txt")
 
         dumpLogcat(logcatFile)
-
-        val zipFile = File(cacheDir, "logs.zip")
         ZipUtils.zipFiles(arrayListOf(logFiles, crashFiles, logcatFile), zipFile)
+    }
+
+    private fun copyLogs(doc: FileDoc) {
+        val zipFile = File(appCtx.externalCache, "logs.zip")
+        zipLogs(zipFile)
 
         doc.find("logs.zip")?.delete()
 

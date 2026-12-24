@@ -43,6 +43,8 @@ object BackupConfig {
     internal const val cookieFileName = "cookies.json"
     internal const val runtimeSourceCacheContentKey = "backupSourceVariables"
     internal const val runtimeSourceCacheFileName = "runtimeSourceCache.json"
+    /** 随备份一起保存的「备份-忽略内容」勾选状态 */
+    internal const val ignoreConfigBackupKey = "backupIgnoreConfig"
 
     val contentKeys = arrayOf(
         bookshelfContentKey,
@@ -118,6 +120,7 @@ object BackupConfig {
         PreferKey.defaultCover,
         PreferKey.defaultCoverDark,
         PreferKey.backupPath,
+        ignoreConfigBackupKey,
         PreferKey.defaultBookTreeUri,
         PreferKey.webDavDeviceName,
         PreferKey.webDavBookAutoRestore,
@@ -271,6 +274,17 @@ object BackupConfig {
     fun saveIgnoreConfig() {
         val json = GSON.toJson(ignoreConfig)
         FileUtils.createFileIfNotExist(ignoreConfigPath).writeText(json)
+    }
+
+    /** 从备份配置快照还原忽略内容勾选，老备份缺少该键时保持本机设置不变 */
+    internal fun restoreIgnoreConfig(json: String?) {
+        if (json.isNullOrBlank()) return
+        val parsed = runCatching {
+            GSON.fromJsonObject<HashMap<String, Boolean>>(json).getOrNull()
+        }.getOrNull() ?: return
+        ignoreConfig.clear()
+        ignoreConfig.putAll(parsed)
+        saveIgnoreConfig()
     }
 
 }

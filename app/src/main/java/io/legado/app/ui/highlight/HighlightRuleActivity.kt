@@ -103,6 +103,7 @@ class HighlightRuleActivity :
         binding.selectActionBar.inflateMenu(R.menu.replace_rule_sel)?.apply {
             findItem(R.id.menu_add_group)?.isVisible = false
             findItem(R.id.menu_remove_group)?.isVisible = false
+            findItem(R.id.menu_export_selection)?.setTitle(R.string.export_rules)
         }
         binding.selectActionBar.setOnMenuItemClickListener(this)
         binding.selectActionBar.setCallBack(this)

@@ -50,7 +50,7 @@ class FileAssociationViewModel(application: Application, private val savedState:
     val notSupportedLiveData = MutableLiveData<FileDoc?>()
     val importingData = MutableLiveData(false)
     val importedData = MutableLiveData(false)
-    val bookListPreviewLive = MutableLiveData<List<io.legado.app.ui.main.bookshelf.BookListItem>>()
+    val bookListPreviewLive = MutableLiveData<List<io.legado.app.ui.main.bookshelf.BookListItem>>(emptyList())
     private var sharedImportFile: File? = null
     private var initialIntentDispatched = false
 
@@ -171,7 +171,11 @@ class FileAssociationViewModel(application: Application, private val savedState:
             }
         }.onSuccess { preview ->
             if (preview != null) {
-                bookListPreviewLive.postValue(preview)
+                if (preview.isEmpty()) {
+                    errorLive.value = context.getString(R.string.import_book_list_empty)
+                } else {
+                    bookListPreviewLive.postValue(preview)
+                }
             }
             importedData.value = true
         }.onError {

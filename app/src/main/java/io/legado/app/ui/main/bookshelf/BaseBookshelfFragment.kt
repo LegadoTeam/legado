@@ -252,10 +252,9 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
 
     override fun observeLiveBus() {
         viewModel.bookListPreviewLive.observe(viewLifecycleOwner) { items ->
-            viewModel.bookListPreviewLive.value = null
-            if (items.isNotEmpty()) {
-                showDialogFragment(ImportBookListDialog(items, if (groupId > 0) groupId else 0))
-            }
+            if (items.isEmpty()) return@observe
+            viewModel.bookListPreviewLive.value = emptyList()
+            showDialogFragment(ImportBookListDialog(items, if (groupId > 0) groupId else 0))
         }
         viewModel.addBookProgressLiveData.observe(this) { count ->
             if (count < 0) {

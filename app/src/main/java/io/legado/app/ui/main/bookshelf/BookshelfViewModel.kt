@@ -129,7 +129,7 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
         }
     }
 
-    val bookListPreviewLive = MutableLiveData<List<BookListItem>>()
+    val bookListPreviewLive = MutableLiveData<List<BookListItem>>(emptyList())
 
     fun importBookshelf(str: String, groupId: Long) {
         execute {
@@ -138,7 +138,11 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
             AppLog.put("导入书单失败\n${it.localizedMessage}", it, true)
             context.toastOnUi(it.localizedMessage ?: "ERROR")
         }.onSuccess {
-            bookListPreviewLive.postValue(it)
+            if (it.isEmpty()) {
+                context.toastOnUi(R.string.import_book_list_empty)
+            } else {
+                bookListPreviewLive.postValue(it)
+            }
         }
     }
 

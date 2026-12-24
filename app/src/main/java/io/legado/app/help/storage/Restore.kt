@@ -235,6 +235,7 @@ object Restore {
         val aes = BackupAES(password)
         val backupRoot = File(path)
         val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
+        val restoredIgnoreConfig = restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
         val restoredVideoPreferences = readPreferenceSnapshot(appCtx, path, "videoConfig")
         val restoredCookies = if (!lanTransfer && !BackupConfig.ignoreCookies) {
             File(path, BackupConfig.cookieFileName).takeIf { it.exists() }?.let { file ->
@@ -668,6 +669,7 @@ object Restore {
         if (!restoredAutoTasks.isNullOrEmpty()) {
             appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
         }
+        BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
         restoredPreferences?.let(BackupConfig::restoreContentSelection)
         AutoTaskScheduler.refresh(appCtx)
         appCtx.toastOnUi(R.string.restore_success)
