@@ -1,7 +1,7 @@
 <resources>
     <string name="paragraph_read_mode">段落阅读模式</string>
-    <string name="paragraph_read_settings">段落阅读模式设置</string>
-    <string name="paragraph_read_mode_summary">每段正文和图片作为独立的读屏焦点，对所有书籍生效</string>
+    <string name="paragraph_read_settings">段落阅读模式</string>
+    <string name="paragraph_read_mode_summary">无障碍读屏增强，每段正文与图片作为独立读屏焦点</string>
     <string name="paragraph_read_controls">显示段落阅读控制按钮</string>
     <string name="paragraph_read_progress">显示段落阅读进度</string>
     <string name="paragraph_read_chapter_swipe">章节首尾滑动切章</string>
@@ -1701,6 +1701,7 @@
     <string name="auto_task_header">请求头</string>
     <string name="auto_task_js_lib">共享 JavaScript 库</string>
     <string name="auto_task_concurrent_rate">并发率</string>
+    <string name="auto_task_isolate_cookies">本机隔离该任务的 Cookie（关闭时清空隔离数据）</string>
     <string name="auto_task_cookie_jar">Cookie 管理</string>
     <string name="auto_task_name_required">请输入任务名称</string>
     <string name="auto_task_cron_invalid">请输入有效的五段 Cron 计划</string>
@@ -1774,7 +1775,7 @@
     <string name="code_editor_result_error">无法读取编辑器返回内容，已保留预览内容。</string>
     <string name="reimport_book_source">重新导入本书书源</string>
     <string name="book_metadata_sync">同步书籍信息</string>
-    <string name="book_metadata_sync_summary">修改书名或作者时，同步书签与阅读记录。</string>
+    <string name="book_metadata_sync_summary">修改书名或作者时，同步书签与阅读记录</string>
     <string name="book_metadata_sync_always">同步</string>
     <string name="book_metadata_sync_never">不同步</string>
     <string name="book_metadata_sync_ask">每次提醒</string>

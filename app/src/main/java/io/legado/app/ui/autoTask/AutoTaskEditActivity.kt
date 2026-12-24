@@ -14,6 +14,7 @@ import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.databinding.ActivityAutoTaskEditBinding
+import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.model.AutoTask
 import io.legado.app.ui.code.CodeEditActivity
@@ -41,6 +42,7 @@ class AutoTaskEditActivity : BaseActivity<ActivityAutoTaskEditBinding>() {
     override val binding by viewBinding(ActivityAutoTaskEditBinding::inflate)
     private var task = AutoTaskRule()
     private var originTask: AutoTaskRule? = null
+    private var originalIsolation = false
     private var pendingEditViewId = View.NO_ID
     private var pendingEditText: String? = null
     private var pendingEditCursor = -1
@@ -131,6 +133,8 @@ class AutoTaskEditActivity : BaseActivity<ActivityAutoTaskEditBinding>() {
 
     private fun bind(rule: AutoTaskRule) {
         applyRule(rule)
+        originalIsolation = TaskCookieStore.forTask(rule.id, rule.enabledCookieJar) != null
+        binding.cbIsolateCookies.isChecked = originalIsolation
         originTask = buildDraft()
         applyPendingEditResult()
     }
@@ -245,11 +249,13 @@ class AutoTaskEditActivity : BaseActivity<ActivityAutoTaskEditBinding>() {
 
     private fun save(after: (AutoTaskRule) -> Unit) {
         val draft = buildRule() ?: return
+        val isolate = binding.cbIsolateCookies.isChecked
         lifecycleScope.launch(Dispatchers.IO) {
-            val saved = AutoTask.upsert(draft, this@AutoTaskEditActivity)
+            val saved = AutoTask.upsert(draft, this@AutoTaskEditActivity, isolate)
             withContext(Dispatchers.Main) {
                 task = saved
                 originTask = saved
+                originalIsolation = isolate
                 setResult(RESULT_OK)
                 after(saved)
             }
@@ -292,7 +298,7 @@ class AutoTaskEditActivity : BaseActivity<ActivityAutoTaskEditBinding>() {
 
     override fun finish() {
         val changed = originTask?.let { it != buildDraft() } == true
-        if (changed) {
+        if (changed || originalIsolation != binding.cbIsolateCookies.isChecked) {
             alert(R.string.exit) {
                 setMessage(R.string.exit_no_save)
                 positiveButton(R.string.yes)

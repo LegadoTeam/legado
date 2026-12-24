@@ -20,10 +20,21 @@ class UpdateDialogLifecycleTest {
 
         assertGuardBeforeDialog(main, "supportFragmentManager.isStateSaved")
         assertGuardBeforeDialog(shared, "isAdded && !childFragmentManager.isStateSaved")
-        for (path in listOf("ui/about/AboutFragment.kt", "ui/main/my/MyFragment.kt")) {
-            val caller = projectFile("src/main/java/io/legado/app/$path").readText()
-            assertTrue(caller.contains("\"check_update\" -> checkAppUpdate()"))
-            assertTrue(caller.contains("\"check_beta_update\" -> checkAppUpdate(beta = true)"))
+    }
+
+    @Test
+    fun `manual update entries are defined in About`() {
+        val about = projectFile("src/main/java/io/legado/app/ui/about/AboutFragment.kt").readText()
+        val my = projectFile("src/main/java/io/legado/app/ui/main/my/MyFragment.kt").readText()
+        val aboutPreferences = projectFile("src/main/res/xml/about.xml").readText()
+        val myPreferences = projectFile("src/main/res/xml/pref_main.xml").readText()
+
+        assertTrue(about.contains("\"check_update\" -> checkAppUpdate()"))
+        assertTrue(about.contains("\"check_beta_update\" -> checkAppUpdate(beta = true)"))
+        assertFalse(my.contains("checkAppUpdate("))
+        for (key in listOf("check_update", "check_beta_update")) {
+            assertTrue(aboutPreferences.contains("android:key=\"$key\""))
+            assertFalse(myPreferences.contains("android:key=\"$key\""))
         }
     }
 

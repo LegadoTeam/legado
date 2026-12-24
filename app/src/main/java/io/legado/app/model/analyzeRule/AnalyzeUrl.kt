@@ -27,6 +27,9 @@ import io.legado.app.help.http.BackstageWebView
 import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieManager.mergeCookies
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.TaskCookieRequest
+import io.legado.app.help.http.cookieStore
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.http.Cronet
 import io.legado.app.help.http.RequestMethod
 import io.legado.app.help.http.StrResponse
@@ -55,6 +58,7 @@ import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.isXml
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -401,7 +405,7 @@ class AnalyzeUrl(
         val bindings = buildScriptBindings { bindings ->
             bindings["java"] = this
             bindings["baseUrl"] = baseUrl
-            bindings["cookie"] = CookieStore
+            bindings["cookie"] = source.cookieStore
             bindings["cache"] = CacheManager
             bindings["page"] = page
             bindings["key"] = key
@@ -488,7 +492,7 @@ class AnalyzeUrl(
                 strResponse = when (method) {
                     RequestMethod.POST -> {
                         val res = getClient().newCallStrResponse(retry) {
-                            addHeaders(headerMap)
+                            addRequestHeaders()
                             url(urlNoQuery)
                             if (!encodedForm.isNullOrEmpty() || body.isNullOrBlank()) {
                                 postForm(encodedForm ?: "")
@@ -503,6 +507,7 @@ class AnalyzeUrl(
                                 url = res.url,
                                 html = res.body,
                                 tag = source?.getKey(),
+                                source = source,
                                 javaScript = webJs ?: jsStr,
                                 sourceRegex = sourceRegex,
                                 headerMap = headerMap,
@@ -514,6 +519,7 @@ class AnalyzeUrl(
                     else -> BackstageWebView(
                         url = url,
                         tag = source?.getKey(),
+                        source = source,
                         javaScript = webJs ?: jsStr,
                         sourceRegex = sourceRegex,
                         headerMap = headerMap,
@@ -522,7 +528,7 @@ class AnalyzeUrl(
                 }
             } else {
                 strResponse = getClient().newCallStrResponse(retry) {
-                    addHeaders(headerMap)
+                    addRequestHeaders()
                     when (method) {
                         RequestMethod.POST -> {
                             url(urlNoQuery)
@@ -600,7 +606,7 @@ class AnalyzeUrl(
         concurrentRateLimiter.withLimit {
             setCookie()
             val response = getClient().newCallResponse(retry) {
-                addHeaders(headerMap)
+                addRequestHeaders()
                 when (method) {
                     RequestMethod.POST -> {
                         url(urlNoQuery)
@@ -735,6 +741,10 @@ class AnalyzeUrl(
      */
     suspend fun upload(fileName: String, file: Any, contentType: String): StrResponse {
         return getClient().newCallStrResponse(retry) {
+            if (source.taskCookies != null) {
+                setCookie()
+                addRequestHeaders()
+            }
             url(urlNoQuery)
             val bodyMap = GSON.fromJsonObject<HashMap<String, Any>>(body).getOrNull()!!
             bodyMap.forEach { entry ->
@@ -755,17 +765,11 @@ class AnalyzeUrl(
      * urlOption临时cookie > 数据库cookie
      */
     private fun setCookie() {
-        val cookie = kotlin.run {
-            /* 每次调用getXX cookieJar已经保存过了
-            if (enabledCookieJar) {
-                val key = "${domain}_cookieJar"
-                CacheManager.getFromMemory(key)?.let {
-                    return@run it
-                }
-            }
-            */
-            CookieStore.getCookie(domain)
+        if (source.taskCookies != null) {
+            headerMap.keys.removeAll { it.equals(CookieManager.cookieJarHeader, true) }
+            return
         }
+        val cookie = CookieStore.getCookie(domain)
         if (cookie.isNotEmpty()) {
             mergeCookies(cookie, headerMap["Cookie"])?.let {
                 headerMap.put("Cookie", it)
@@ -778,19 +782,13 @@ class AnalyzeUrl(
         }
     }
 
-    /**
-     * 保存cookieJar中的cookie在访问结束时就保存,不等到下次访问
-     */
-    private fun saveCookie() {
-        //书源启用保存cookie时 添加内存中的cookie到数据库
-        if (enabledCookieJar) {
-            val key = "${domain}_cookieJar"
-            CacheManager.getFromMemory(key)?.let {
-                if (it is String) {
-                    CookieStore.replaceCookie(domain, it)
-                    CacheManager.deleteMemory(key)
-                }
-            }
+    private fun Request.Builder.addRequestHeaders() {
+        addHeaders(headerMap)
+        source.taskCookies?.let { store ->
+            val explicit = headerMap.entries.lastOrNull { it.key.equals("Cookie", true) }?.value
+            tag(TaskCookieRequest::class.java, TaskCookieRequest(store, urlNoQuery.toHttpUrl(), explicit))
+            // Always route isolated requests through the interceptor, including manual-only mode.
+            header(CookieManager.cookieJarHeader, "1")
         }
     }
 
