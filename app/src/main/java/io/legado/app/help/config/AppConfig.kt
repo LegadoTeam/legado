@@ -1191,9 +1191,6 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.showReadTitleChapterNameOnly, value)
         }
 
-    val mirrorPlainTextByLine: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.mirrorPlainTextByLine, false)
-
     var readBarStyleFollowPage: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.readBarStyleFollowPage, false)
         set(value) {
