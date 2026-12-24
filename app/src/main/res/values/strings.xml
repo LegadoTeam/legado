@@ -1918,6 +1918,7 @@
     <string name="book_list_import_summary">%1$d succeeded, %2$d failed</string>
     <string name="book_list_import_success">%1$d succeeded</string>
     <string name="book_list_import_only_failed">%1$d failed</string>
+    <string name="book_list_import_all_on_shelf">All %1$d books are already on the shelf</string>
     <string name="no_book_selected">No books selected</string>
     <string name="import_book_list_empty">No books in the list</string>
 </resources>

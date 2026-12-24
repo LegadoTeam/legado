@@ -1806,6 +1806,7 @@
     <string name="book_list_import_summary">成功%1$d本，失败%2$d本</string>
     <string name="book_list_import_success">成功%1$d本</string>
     <string name="book_list_import_only_failed">失败%1$d本</string>
+    <string name="book_list_import_all_on_shelf">书单中的 %1$d 本书都已在书架，无需导入</string>
     <string name="no_book_selected">未选择书籍</string>
     <string name="import_book_list_empty">书单中没有可导入的书籍</string>
 </resources>

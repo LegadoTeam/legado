@@ -97,7 +97,13 @@ object BookListImportCoordinator {
                     val newItems = items.filterNot { item ->
                         appDb.bookDao.getBook(item.name, item.author) != null
                     }
-                    if (newItems.isEmpty()) return@withContext emptyList()
+                    if (newItems.isEmpty()) {
+                        // 全部已在书架时给个明确反馈，不要让预览窗关掉后毫无动静
+                        appCtx.toastOnUi(
+                            appCtx.getString(R.string.book_list_import_all_on_shelf, items.size)
+                        )
+                        return@withContext emptyList()
+                    }
                     val minOrder = appDb.bookDao.minOrder
                     newItems.mapIndexed { index, item ->
                         Book(
