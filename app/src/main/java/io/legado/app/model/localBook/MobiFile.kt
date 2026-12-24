@@ -267,10 +267,13 @@ class MobiFile(var book: Book) : AutoCloseable {
     }
 
     private fun format(soup: Document, url: String): String {
-        val tables = soup.select("table")
-        if (tables.isNotEmpty()) soup.select("style,script").remove()
+        val candidates = soup.select(LocalBookTable.CANDIDATES)
+        val hasHtmlTable = candidates.any { it.normalName() == "table" }
+        if (hasHtmlTable) soup.select("style,script").remove()
         // Unlike EPUB, the MOBI path keeps escaped entities in its plain text.
-        tableSources.remember(url, LocalBookTable.preserve(tables, keepEntities = true))
+        val rows = LocalBookTable.preserve(candidates, keepEntities = true)
+        if (!hasHtmlTable && rows.isNotEmpty()) soup.select("style,script").remove()
+        tableSources.remember(url, rows)
         return HtmlFormatter.formatKeepImg(soup.outerHtml())
             .replace(xmlDeclarationRegex, "")
             .replace(doctypeDeclarationRegex, "")
