@@ -1802,7 +1802,7 @@
     <string name="book_list_import_preview">选择要导入书架的书籍</string>
     <string name="book_list_import_select_all">全选</string>
     <string name="book_list_import_deselect_all">取消全选</string>
-    <string name="book_list_import_selected_count">导入所选 %1$d / %2$d 本</string>
+    <string name="book_list_import_selected_count">已选 %1$d / %2$d 本</string>
     <string name="book_list_import_summary">书籍导入成功%1$d本，已加入书架\n书籍导入失败%2$d本，请手动处理</string>
     <string name="no_book_selected">未选择书籍</string>
     <string name="import_book_list_empty">书单中没有可导入的书籍</string>

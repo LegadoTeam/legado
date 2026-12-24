@@ -13,6 +13,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
@@ -123,10 +124,7 @@ class AboutFragment : PreferenceFragmentCompat() {
         ) { _, index ->
             if (!isAdded) return@selector
             when (index) {
-                0 -> {
-                    AppConfig.backupPath = null
-                    saveLogTo(appCtx.externalFiles.absolutePath)
-                }
+                0 -> saveLogTo(Backup.backupPath)
                 1 -> selectBackupPath.launch {}
                 2 -> shareLogZip()
             }

@@ -27,20 +27,24 @@ class BookListPreviewLiveContractTest {
     }
 
     @Test
-    fun `book list preview dialog shows confirm button`() {
+    fun `book list preview dialog shows confirm and cancel buttons`() {
         val dialog = projectFile(
             "src/main/java/io/legado/app/ui/main/bookshelf/ImportBookListDialog.kt"
         ).readText()
         assertTrue(dialog.contains("binding.tvOk.visible()"))
         assertTrue(dialog.contains("binding.tvCancel.visible()"))
+        assertFalse(dialog.contains("binding.tvOk.text"))
+        assertTrue(dialog.contains("R.string.select_all_count"))
+        assertTrue(dialog.contains("R.string.select_cancel_count"))
     }
 
     @Test
-    fun `save log default path matches backup default path`() {
+    fun `save log default path stays independent from backup path`() {
         val about = projectFile(
             "src/main/java/io/legado/app/ui/about/AboutFragment.kt"
         ).readText()
-        assertTrue(about.contains("saveLogTo(appCtx.externalFiles.absolutePath)"))
+        assertTrue(about.contains("saveLogTo(Backup.backupPath)"))
+        assertFalse(about.contains("saveLogTo(appCtx.externalFiles.absolutePath)"))
         assertFalse(about.contains("请去其他设置里打开"))
     }
 

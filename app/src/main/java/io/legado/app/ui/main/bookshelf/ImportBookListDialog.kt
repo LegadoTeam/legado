@@ -86,15 +86,10 @@ class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view)
         binding.tvCancel.visible()
         binding.tvOk.visible()
         binding.tvFooterLeft.text = if (selected.size == items.size) {
-            getString(R.string.book_list_import_deselect_all)
+            getString(R.string.select_cancel_count, selected.size, items.size)
         } else {
-            getString(R.string.book_list_import_select_all)
+            getString(R.string.select_all_count, selected.size, items.size)
         }
-        binding.tvOk.text = getString(
-            R.string.book_list_import_selected_count,
-            selected.size,
-            items.size
-        )
     }
 
     override fun onDismiss(dialog: DialogInterface) {
