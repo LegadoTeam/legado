@@ -282,16 +282,16 @@ object BackupConfig {
     }
 
     internal fun ignoreSelectionJson(): String =
-        GSON.toJson(portableIgnoreKeys.associateWith { ignoreConfig[it] == true })
+        GSON.toJson(ignoreConfig.filterKeys { it in portableIgnoreKeys })
 
     internal fun restoreIgnoreConfig(json: String?) {
         if (json.isNullOrBlank()) return
         val parsed = GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull() ?: return
         var changed = false
         for (key in portableIgnoreKeys) {
-            val ignored = parsed[key] as? Boolean ?: continue
-            if ((ignoreConfig[key] == true) == ignored) continue
-            ignoreConfig[key] = ignored
+            // A backup may initialize a new device, but must not change an explicit local choice.
+            if (key in ignoreConfig) continue
+            ignoreConfig[key] = parsed[key] as? Boolean ?: continue
             changed = true
         }
         if (changed) saveIgnoreConfig()

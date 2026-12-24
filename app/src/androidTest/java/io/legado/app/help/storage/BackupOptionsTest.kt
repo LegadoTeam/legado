@@ -1085,6 +1085,9 @@ class BackupOptionsTest {
         assertTrue(BackupConfig.contentKeys.none { it in saved })
         config["readConfig"] = false
         BackupConfig.restoreIgnoreConfig(snapshot)
+        assertFalse(BackupConfig.ignoreReadConfig)
+        config.remove("readConfig")
+        BackupConfig.restoreIgnoreConfig(snapshot)
         assertTrue(BackupConfig.ignoreReadConfig)
 
         val expected = HashMap(config)
@@ -1095,7 +1098,12 @@ class BackupOptionsTest {
         BackupConfig.restoreIgnoreConfig(null)
         assertEquals(expected, config)
         BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
-        assertFalse(BackupConfig.ignoreReadConfig)
+        assertTrue(BackupConfig.ignoreReadConfig)
+        config.remove("readConfig")
+        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
+        assertFalse("Reject non-boolean settings", config.containsKey("readConfig"))
+        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        assertEquals(false, config["readConfig"])
         assertTrue(local.all { config[it] == true })
     }
 
