@@ -96,16 +96,11 @@ class AudioPlayActivity :
     private val speedControlPopup by lazy { SliderPopup(this, SPEED) }
     private var adjustProgress = false
     private var playMode = AudioPlay.PlayMode.LIST_END_STOP
-    private val subtitlePager by lazy {
+    private val subtitlePager: AudioSubtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
             AudioPlay.adjustProgress(time.toInt())
             playButton(false)
-        }.also { pager ->
-            pager.onPageChanged = { showingList ->
-                // 切回封面页时强制对齐当前播放字幕，避免因 LyricViewX 同位置跳过而停在拖动处
-                if (!showingList) lyricViewX.post { forceLyricToCurrent() }
-            }
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -159,7 +154,10 @@ class AudioPlayActivity :
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
-        subtitlePager
+        subtitlePager.onPageChanged = { showingList ->
+            // 切回封面页时强制对齐当前播放字幕，避免因 LyricViewX 同位置跳过而停在拖动处
+            if (!showingList) lyricViewX.post { forceLyricToCurrent() }
+        }
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name

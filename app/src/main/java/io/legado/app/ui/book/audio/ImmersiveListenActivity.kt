@@ -102,17 +102,9 @@ class ImmersiveListenActivity :
 
     override val binding by viewBinding(ActivityAudioPlayBinding::inflate)
     private val speedControlPopup by lazy { ImmersiveSpeedPopup(this) { upSpeedDisplay() } }
-    private val subtitlePager by lazy {
+    private val subtitlePager: AudioSubtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             seekToParagraphIndex(index)
-        }.also { pager ->
-            pager.onPageChanged = { showingList ->
-                if (!showingList) {
-                    // 切回封面页时清除拖拽横线与百分比，并强制对齐当前播放字幕
-                    hideDragPercentImmediately()
-                    lyricViewX.post { forceLyricToCurrent() }
-                }
-            }
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -286,7 +278,13 @@ class ImmersiveListenActivity :
             super.finish()
             return
         }
-        subtitlePager
+        subtitlePager.onPageChanged = { showingList ->
+            if (!showingList) {
+                // 切回封面页时清除拖拽横线与百分比，并强制对齐当前播放字幕
+                hideDragPercentImmediately()
+                lyricViewX.post { forceLyricToCurrent() }
+            }
+        }
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
             subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
         }
