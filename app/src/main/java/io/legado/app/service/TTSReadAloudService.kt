@@ -169,6 +169,7 @@ class TTSReadAloudService : BaseReadAloudService() {
                 val textEnd = chunkStart + text.length
                 // Range-less engines can follow the next punctuation without advancing the paragraph.
                 while (chunkStart < textEnd) {
+                    ensureActive()
                     val chunkEnd = unit.chapterPosition + unit.systemSpeechChunkEnd(
                         chunkStart - unit.chapterPosition,
                         TextToSpeech.getMaxSpeechInputLength(),

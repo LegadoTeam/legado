@@ -41,6 +41,9 @@ class ReadAloudSpeechUnitsTest {
             assertEquals(left.chapterPosition + left.text.length, right.chapterPosition)
         }
         assertEquals(listOf(text), systemChunks(text, emptyList()).map { it.text })
+        val trailing = "第一句。后一段，  \uFFFC"
+        assertEquals(listOf("第一句。", "后一段，  \uFFFC"),
+            systemChunks(trailing, emptyList(), mode = SystemSpeechPunctuation.COMMA).map { it.text })
         assertEquals(SystemSpeechPunctuation.AUTO, SystemSpeechPunctuation.fromPreference(null))
         assertEquals(SystemSpeechPunctuation.AUTO, SystemSpeechPunctuation.fromPreference("unknown"))
     }

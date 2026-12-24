@@ -73,6 +73,8 @@ private fun String.configuredPunctuationEnd(
     mode: SystemSpeechPunctuation,
 ): Int? {
     val marks = if (mode == SystemSpeechPunctuation.COMMA) clauseMarks else sentenceMarks
+    // Match regions without copying the rest of the paragraph for each short phrase.
+    val silent = AppPattern.notReadAloudRegex.toPattern().matcher(this)
     var next = start
     while (next < end) {
         val index = next++
@@ -85,8 +87,8 @@ private fun String.configuredPunctuationEnd(
             next++
         }
         // Do not create an utterance containing only punctuation or layout placeholders.
-        if (subSequence(start, next).matches(AppPattern.notReadAloudRegex)) continue
-        if (next < end && end == length && subSequence(next, end).matches(AppPattern.notReadAloudRegex)) {
+        if (silent.region(start, next).matches()) continue
+        if (next < end && end == length && silent.region(next, end).matches()) {
             return end
         }
         return next
