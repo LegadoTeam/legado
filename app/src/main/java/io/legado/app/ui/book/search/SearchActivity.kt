@@ -564,7 +564,6 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
 
     private fun showSearchResultFilterDialog() {
         val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
-            editView.hint = getString(R.string.search_result_filter_hint)
             editView.setSingleLine(false)
             editView.minLines = 4
             editView.maxLines = 8
@@ -572,6 +571,8 @@ class SearchActivity : VMBaseActivity<ActivityBookSearchBinding, SearchViewModel
             editView.setSelection(editView.text?.length ?: 0)
         }
         alert(R.string.search_result_filter) {
+            // 说明文字放在弹窗正文，输入框的浮动提示只有一行，长说明会被裁掉
+            setMessage(R.string.search_result_filter_hint)
             customView { alertBinding.root }
             okButton {
                 val filter = alertBinding.editView.text?.toString().orEmpty().trim()
