@@ -92,8 +92,14 @@ object BookListImportCoordinator {
         scope.launch {
             val placeholders = runCatching {
                 withContext(IO) {
+                    // books 表有 (name, author) 唯一索引且 insert 使用 REPLACE，
+                    // 必须先跳过书架已有书籍，否则占位书会覆盖掉原有书籍。
+                    val newItems = items.filterNot { item ->
+                        appDb.bookDao.getBook(item.name, item.author) != null
+                    }
+                    if (newItems.isEmpty()) return@withContext emptyList()
                     val minOrder = appDb.bookDao.minOrder
-                    items.mapIndexed { index, item ->
+                    newItems.mapIndexed { index, item ->
                         Book(
                             bookUrl = "$PLACEHOLDER_PREFIX${UUID.randomUUID()}",
                             origin = "",
@@ -217,8 +223,10 @@ object BookListImportCoordinator {
         currentCoroutineContext().ensureActive()
         val current = appDb.bookDao.getBook(placeholder.bookUrl)
         if (current == null || !current.isImporting) return null
-        // 与原书单导入逻辑一致：书架上已有同名同作者书籍时静默跳过，不计入成功或失败
-        if (appDb.bookDao.has(placeholder.name, placeholder.author)) {
+        // 与原书单导入逻辑一致：书架上已有同名同作者书籍时静默跳过，不计入成功或失败。
+        // 注意排除占位书自身，否则 (name, author) 唯一索引命中的是占位书自己。
+        val existing = appDb.bookDao.getBook(placeholder.name, placeholder.author)
+        if (existing != null && existing.bookUrl != placeholder.bookUrl && !existing.isImportPending) {
             return ResolveResult.AlreadyOnShelf
         }
         return runCatching { searchBook(placeholder.name, placeholder.author) }
