@@ -1236,6 +1236,24 @@ class BackupOptionsTest {
         assertFalse(preferences.all.keys.any { it.startsWith("backupContent.") })
     }
 
+    @Test fun archiveWithEmptyLegacySettingsRestoresDefaultsAndKeepsLocalPassword() = runBlocking(Dispatchers.IO) {
+        val archive = File(directory, "legacy-settings.zip")
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("config.xml"))
+            zip.write("<map/>".toByteArray())
+            zip.closeEntry()
+        }
+        LocalConfig.password = "existing-local-password"
+        preferences.edit().putBoolean(PreferKey.autoBackup, false)
+            .putInt(PreferKey.autoBackupIntervalDays, 7).commit()
+
+        Restore.restoreOrThrow(context, archive.toUri())
+
+        assertTrue(AppConfig.autoBackup)
+        assertEquals(1, AppConfig.autoBackupIntervalDays)
+        assertEquals("existing-local-password", LocalConfig.password)
+    }
+
     @Test fun actualArchiveRestoresExplicitAutoSettingsAndLegacyMissingKeysUseDefaults() = runBlocking(Dispatchers.IO) {
         preferences.edit().putBoolean(PreferKey.autoBackup, false).commit()
         Backup.backupLocked(context, directory.path, uploadWebDav = false)

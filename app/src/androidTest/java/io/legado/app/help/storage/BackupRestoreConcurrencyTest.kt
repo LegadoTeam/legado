@@ -153,19 +153,20 @@ class BackupRestoreConcurrencyTest {
         assertPendingImportsUnchanged()
     }
 
-    @Test fun emptySettingsSnapshotPreservesLocalPreferences(): Unit = runBlocking {
+    @Test fun sourceOnlyArchivePreservesLocalPreferences(): Unit = runBlocking {
         withAutoBackupDisabled {
             LocalConfig.password = "existing-local-password"
-            writeInput(mapOf("config.xml" to "<map/>"))
+            writeInput(mapOf("bookSource.json" to GSON.toJson(listOf(source))))
 
             Restore.restoreOrThrow(context, input.toUri())
 
             assertFalse(context.defaultSharedPreferences.getBoolean(PreferKey.autoBackup, true))
             assertEquals("existing-local-password", LocalConfig.password)
+            assertTrue(appDb.bookSourceDao.has(source.bookSourceUrl))
         }
     }
 
-    @Test fun partialTaskRestoreWithEmptySettingsRotatesOnlyTheReplacedLogin(): Unit = runBlocking {
+    @Test fun partialTaskRestoreWithoutSettingsRotatesOnlyTheReplacedLogin(): Unit = runBlocking {
         withAutoBackupDisabled {
             val task = AutoTaskRule(name = "Restore task $id", enable = false, script = "'original'")
             val unchanged = AutoTaskRule(name = "Unchanged task $id", enable = false, script = "'unchanged'")
@@ -182,12 +183,7 @@ class BackupRestoreConcurrencyTest {
                 oldSource.putLoginHeader("""{"Cookie":"sid=old-login"}""")
                 unchangedSource.cookieStore.setCookie(cookieUrl, "sid=unchanged")
                 appDb.bookDao.insert(importing, failed)
-                writeInput(
-                    mapOf(
-                        "autoTask.json" to GSON.toJson(listOf(updated, unchanged)),
-                        "config.xml" to "<map/>",
-                    )
-                )
+                writeInput(mapOf("autoTask.json" to GSON.toJson(listOf(updated, unchanged))))
 
                 Restore.restoreOrThrow(context, input.toUri())
 
