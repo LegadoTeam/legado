@@ -1,6 +1,9 @@
 name: Build Booklist Test APK
 
 on:
+  push:
+    branches:
+      - booklist-import-export
   workflow_dispatch:
 
 permissions:
