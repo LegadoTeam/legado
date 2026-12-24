@@ -45,7 +45,6 @@ import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.normalizeLegacyPersistedCover
 import io.legado.app.help.book.upType
-import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.BookshelfReadProgressMode
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -350,17 +349,8 @@ object Restore {
                 AppLog.put("恢复高亮规则出错\n${it.localizedMessage}", it)
             }
         }
-        val savedImportGroups = fileToListT<BookGroup>(path, "importGroups.json")
-            ?.filter {
-                it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
-            }
-            .orEmpty()
-        fileToListT<BookGroup>(path, "bookGroup.json")?.let { rawGroups ->
-            // 分组顺序随 bookGroup.json 的 order 一起恢复；
-            // 「导入中」「导入失败」是临时系统分组，备份里没有也要忽略，恢复后统一重建
-            val groups = rawGroups.filterNot {
-                it.groupId == BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed
-            }
+        fileToListT<BookGroup>(path, "bookGroup.json")?.let { groups ->
+            // 分组连同 order 原样恢复，「导入中」「导入失败」与「全部」同样处理
             groups.forEach { group ->
                 group.cover = group.cover?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
@@ -370,16 +360,8 @@ object Restore {
                 appDb.bookGroupDao.insert(*groups.toTypedArray())
             }
             runCatching {
-                val db = appDb.openHelper.writableDatabase
-                AppDatabase.insertDefaultImportGroups(db)
-                if (savedImportGroups.isEmpty()) {
-                    // 老备份没有这两个分组的位置：按默认顺序放到「全部」之后
-                    AppDatabase.placeImportGroupsBehindAll(db)
-                } else {
-                    // 新备份带了这两个分组，按用户拖动后的原位置还原，不调整其它分组顺序
-                    appDb.bookGroupDao.insert(*savedImportGroups.toTypedArray())
-                }
-                AppConfig.importGroupOrderPlaced = true
+                // 老备份里没有这两个分组时补建，位置走默认（「全部」之后）或一次性迁移
+                AppDatabase.insertDefaultImportGroups(appDb.openHelper.writableDatabase)
             }.onFailure {
                 AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
             }

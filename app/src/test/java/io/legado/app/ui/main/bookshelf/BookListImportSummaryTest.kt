@@ -75,16 +75,23 @@ class BookListImportSummaryTest {
     }
 
     @Test
-    fun `backup keeps group order but leaves out the temporary import groups`() {
+    fun `backup and restore treat import groups like the all group`() {
         val backup = projectFile("src/main/java/io/legado/app/help/storage/Backup.kt").readText()
-        assertTrue(backup.contains("appDb.bookGroupDao.all.filterNot"))
-        assertTrue(backup.contains("BookGroup.IdImporting || it.groupId == BookGroup.IdImportFailed"))
-        assertTrue(backup.contains("\"importGroups.json\""))
+        // 分组整行连同 order 一起写入，和「全部」一样
+        assertTrue(backup.contains("writeListToJson(appDb.bookGroupDao.all, \"bookGroup.json\", backupPath)"))
         val restore = projectFile("src/main/java/io/legado/app/help/storage/Restore.kt").readText()
-        assertTrue(restore.contains("groups.isNotEmpty()"))
-        assertTrue(restore.contains("savedImportGroups"))
+        assertTrue(restore.contains("appDb.bookGroupDao.insert(*groups.toTypedArray())"))
         assertTrue(restore.contains("AppDatabase.insertDefaultImportGroups("))
-        assertTrue(restore.contains("AppDatabase.placeImportGroupsBehindAll("))
+        // 恢复时不再过滤这两个分组
+        assertFalse(restore.contains("BookGroup.IdImporting"))
+    }
+
+    @Test
+    fun `import groups cannot be deleted`() {
+        val viewModel = projectFile("src/main/java/io/legado/app/ui/book/group/GroupViewModel.kt").readText()
+        assertTrue(viewModel.contains("系统分组不可删除"))
+        val editDialog = projectFile("src/main/java/io/legado/app/ui/book/group/GroupEditDialog.kt").readText()
+        assertTrue(editDialog.contains("binding.btnDelete.visible(it.groupId > 0"))
     }
 
     private fun projectFile(pathInApp: String): File =
