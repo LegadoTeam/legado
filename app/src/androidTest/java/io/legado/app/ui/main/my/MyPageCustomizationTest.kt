@@ -72,7 +72,8 @@ class MyPageCustomizationTest {
     private val savedLocal = LocalConfig.all
     private var scenario: ActivityScenario<MainActivity>? = null
     private var moreActivity: ConfigActivity? = null
-    private val defaults = setOf("check_update", "check_beta_update")
+    private val retiredUpdateItems = setOf("check_update", "check_beta_update")
+    private val updateTitles = listOf(R.string.check_update, R.string.check_beta_update)
 
     @Before fun setUp() {
         prefs.edit().remove(PreferKey.myMoreItems)
@@ -195,7 +196,8 @@ class MyPageCustomizationTest {
     }
 
     @Test fun exitStaysOnMyPageByDefaultAndClosesMain() {
-        assertEquals(defaults, prefs.getStringSet(PreferKey.myMoreItems, null))
+        assertTrue(prefs.getStringSet(PreferKey.myMoreItems, emptySet()).orEmpty().isEmpty())
+        awaitMain { !it.findPreference<Preference>("myMore")!!.isVisible }
         scenario!!.onActivity { main(it).scrollToPreference("exit") }
         val exit = onView(allOf(withText(R.string.exit), isDescendantOfA(withId(R.id.pre_fragment))))
         exit.check(matches(isCompletelyDisplayed()))
@@ -206,7 +208,6 @@ class MyPageCustomizationTest {
 
     @Test fun exitAloneKeepsMoreVisibleAndOnlyExplicitExitClosesMain() {
         openPicker()
-        defaults.forEach(::choose)
         choose("exit")
         screenshot("my-exit-picker")
         onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
@@ -243,22 +244,29 @@ class MyPageCustomizationTest {
         assertEquals("Exit must close MainActivity", Lifecycle.State.DESTROYED, scenario!!.state)
     }
 
-    @Test fun emptyMoreDisappearsAndTheToolbarCanRestoreIt() {
-        openPicker()
-        defaults.forEach(::choose)
-        onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
-        awaitMain { !it.findPreference<Preference>("myMore")!!.isVisible }
-        assertEquals(emptySet<String>(), prefs.getStringSet(PreferKey.myMoreItems, null))
-        scenario!!.recreate()
+    @Test fun retiredUpdatesHideEmptyMoreAndBothAboutRoutesKeepUpdateActions() {
+        scenario!!.close()
+        scenario = null
+        assertTrue(prefs.edit().putStringSet(PreferKey.myMoreItems, retiredUpdateItems).commit())
+        scenario = ActivityScenario.launch(MainActivity::class.java)
         awaitMain { fragment ->
             !fragment.findPreference<Preference>("myMore")!!.isVisible &&
-                (defaults + "about" + "exit").all { fragment.findPreference<Preference>(it)!!.isVisible }
+                fragment.findPreference<Preference>("about")!!.isVisible &&
+                fragment.findPreference<Preference>("exit")!!.isVisible
         }
-        scenario!!.onActivity { main(it).scrollToPreference("exit") }
-        onView(withText(R.string.exit)).check(matches(isCompletelyDisplayed()))
-        val moreRow = allOf(withText(R.string.reader_menu_more), isDescendantOfA(withId(R.id.pre_fragment)))
+        assertEquals(emptySet<String>(), prefs.getStringSet(PreferKey.myMoreItems, null))
+        val mainList = isDescendantOfA(withId(R.id.pre_fragment))
+        val moreRow = allOf(withText(R.string.reader_menu_more), mainList)
+        val mainAbout = onView(allOf(withText(R.string.about), mainList))
+        scenario!!.onActivity { main(it).scrollToPreference("about") }
+        mainAbout.check(matches(isCompletelyDisplayed()))
         onView(moreRow).check(doesNotExist())
+        assertNoUpdateRows()
         screenshot("my-empty-more-hidden")
+        mainAbout.perform(click())
+        assertAboutUpdateRows("my-about-updates")
+        pressBack()
+        awaitMain { it.isResumed && it.requireActivity().hasWindowFocus() }
 
         // Obsolete keys from an older configuration must not leave an empty submenu.
         val stale = setOf("removedItem")
@@ -268,16 +276,25 @@ class MyPageCustomizationTest {
         onView(allOf(withContentDescription(androidx.appcompat.R.string.abc_action_menu_overflow_description),
             isCompletelyDisplayed())).perform(click())
         onView(withText(R.string.customize_my)).inRoot(isPlatformPopup()).perform(click())
+        scenario!!.onActivity {
+            val customization = main(it).findPreference<MultiSelectListPreference>(PreferKey.myMoreItems)!!
+            assertTrue(customization.entryValues.none { value -> value.toString() in retiredUpdateItems })
+        }
+        assertNoUpdateRows()
         choose("about")
         onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
         awaitMain { it.findPreference<Preference>("myMore")!!.isVisible &&
             !it.findPreference<Preference>("about")!!.isVisible }
         scenario!!.onActivity { main(it).scrollToPreference("myMore") }
         onView(moreRow).check(matches(isCompletelyDisplayed())).perform(click())
-        onView(allOf(withText(R.string.about), isDescendantOfA(withId(R.id.configFrameLayout))))
-            .check(matches(isCompletelyDisplayed()))
-        instrumentation.uiAutomation.waitForIdle(100, 5000)
+        val moreAbout = onView(allOf(withText(R.string.about), isDescendantOfA(withId(R.id.configFrameLayout))))
+        moreAbout.check(matches(isCompletelyDisplayed()))
+        assertNoUpdateRows()
         screenshot("my-more-restored-about")
+        moreAbout.perform(click())
+        assertAboutUpdateRows("my-more-about-updates")
+        pressBack()
+        moreAbout.check(matches(isCompletelyDisplayed()))
         pressBack()
         awaitMain { it.isResumed && it.findPreference<Preference>("exit")!!.isVisible }
     }
@@ -290,20 +307,20 @@ class MyPageCustomizationTest {
         choose("autoTaskManage")
         onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click())
         awaitMain { it.findPreference<Preference>("autoTaskManage")!!.isVisible }
-        assertEquals(defaults, prefs.getStringSet(PreferKey.myMoreItems, emptySet()))
+        assertTrue(prefs.getStringSet(PreferKey.myMoreItems, emptySet()).orEmpty().isEmpty())
 
         openPicker()
         for (key in listOf("autoTaskManage", PreferKey.autoTaskService, PreferKey.webService,
-            PreferKey.mcpService, "txtTocRuleManage", "replaceManage", "dictRuleManage", "check_update")) choose(key)
+            PreferKey.mcpService, "txtTocRuleManage", "replaceManage", "dictRuleManage", "about")) choose(key)
         screenshot("my-customization-picker")
         scenario!!.recreate()
         // The real native dialog must retain its unsaved checked items across recreation.
         onView(withText(android.R.string.ok)).inRoot(isDialog()).perform(click())
         val selected = setOf("autoTaskManage", PreferKey.autoTaskService, PreferKey.webService,
-            PreferKey.mcpService, "txtTocRuleManage", "replaceManage", "dictRuleManage", "check_beta_update")
+            PreferKey.mcpService, "txtTocRuleManage", "replaceManage", "dictRuleManage", "about")
         assertEquals(selected, prefs.getStringSet(PreferKey.myMoreItems, emptySet()))
         awaitMain { !it.findPreference<Preference>("autoTaskManage")!!.isVisible &&
-            it.findPreference<Preference>("check_update")!!.isVisible }
+            !it.findPreference<Preference>("about")!!.isVisible }
         assertEquals(webRunning, WebService.isRun)
         assertEquals(mcpRunning, McpService.isRun)
         assertEquals(scheduled, prefs.getBoolean(PreferKey.autoTaskService, false))
@@ -318,7 +335,7 @@ class MyPageCustomizationTest {
             assertNotNull(moreActivity)
             awaitMore { fragment ->
                 selected.all { fragment.findPreference<Preference>(it)?.isVisible == true } &&
-                    fragment.findPreference<Preference>("check_update")?.isVisible == false &&
+                    retiredUpdateItems.none { fragment.findPreference<Preference>(it) != null } &&
                     fragment.findPreference<Preference>("bookSourceManage")?.isVisible == false
             }
             screenshot("my-customization-more")
@@ -333,7 +350,7 @@ class MyPageCustomizationTest {
             // before ActivityScenario snapshots the main activity's lifecycle for recreate().
             awaitMain {
                 moreActivity!!.isDestroyed && it.isResumed && it.requireActivity().hasWindowFocus() &&
-                    it.findPreference<Preference>("check_update")!!.isVisible
+                    it.findPreference<Preference>("exit")!!.isVisible
             }
             moreActivity = null
         } finally { instrumentation.removeMonitor(monitor) }
@@ -506,14 +523,14 @@ class MyPageCustomizationTest {
 
     @Test fun realConfigRestoreAndLegacyBackupRestoreTheVisiblePage() {
         val directory = File(context.cacheDir, "my-page-backup-${UUID.randomUUID()}").apply { mkdirs() }
-        val selected = setOf("autoTaskManage", PreferKey.mcpService)
+        val selected = setOf("autoTaskManage", PreferKey.mcpService, "about", "exit")
         val startup = ServiceAutoStart.preferences(context)
         val savedStartup = startup.all
         val webRunning = WebService.isRun
         val mcpRunning = McpService.isRun
         try {
             writePreferenceSnapshot(context, directory.absolutePath, "config") {
-                putStringSet(PreferKey.myMoreItems, selected)
+                putStringSet(PreferKey.myMoreItems, selected + retiredUpdateItems)
                 putBoolean(PreferKey.webServiceAutoStart, true)
                 putBoolean(PreferKey.mcpServiceAutoStart, true)
                 putBoolean(PreferKey.webService, !webRunning)
@@ -521,7 +538,10 @@ class MyPageCustomizationTest {
             }
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.absolutePath) }
             awaitMain { !it.findPreference<Preference>("autoTaskManage")!!.isVisible &&
-                it.findPreference<Preference>("check_beta_update")!!.isVisible }
+                it.findPreference<Preference>("myMore")!!.isVisible &&
+                !it.findPreference<Preference>("about")!!.isVisible &&
+                !it.findPreference<Preference>("exit")!!.isVisible &&
+                prefs.getStringSet(PreferKey.myMoreItems, null) == selected }
             assertEquals(selected, prefs.getStringSet(PreferKey.myMoreItems, emptySet()))
             assertEquals(savedStartup, startup.all)
             assertEquals(webRunning, prefs.getBoolean(PreferKey.webService, false))
@@ -531,10 +551,23 @@ class MyPageCustomizationTest {
             writePreferenceSnapshot(context, directory.absolutePath, "config") { putBoolean("enableReadRecord", true) }
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.absolutePath) }
             awaitMain { it.findPreference<Preference>("autoTaskManage")!!.isVisible &&
-                !it.findPreference<Preference>("check_beta_update")!!.isVisible }
+                !it.findPreference<Preference>("myMore")!!.isVisible &&
+                it.findPreference<Preference>("about")!!.isVisible }
             scenario!!.recreate()
             awaitMain { it.findPreference<Preference>("autoTaskManage")!!.isVisible }
         } finally { directory.deleteRecursively() }
+    }
+
+    private fun assertNoUpdateRows() {
+        updateTitles.forEach { onView(withText(it)).check(doesNotExist()) }
+    }
+
+    private fun assertAboutUpdateRows(screenshotName: String) {
+        val aboutList = isDescendantOfA(withId(R.id.fl_fragment))
+        updateTitles.forEach {
+            onView(allOf(withText(it), aboutList)).check(matches(isCompletelyDisplayed()))
+        }
+        screenshot(screenshotName)
     }
 
     private fun main(activity: MainActivity): MyPreferenceFragment = activity.supportFragmentManager.fragments
