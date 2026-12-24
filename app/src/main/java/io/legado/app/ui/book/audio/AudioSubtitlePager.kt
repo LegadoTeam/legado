@@ -74,6 +74,12 @@ class AudioSubtitlePager(
                     scheduleAutoReturn()
                 } else {
                     subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+                    // 取消封面页 LyricViewX 可能残留的拖拽时间线与百分比
+                    val now = SystemClock.uptimeMillis()
+                    MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).apply {
+                        coverBinding.lyricViewX.dispatchTouchEvent(this)
+                        recycle()
+                    }
                 }
                 onPageChanged?.invoke(showingList)
             }

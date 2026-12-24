@@ -101,6 +101,11 @@ class AudioPlayActivity :
             val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
             AudioPlay.adjustProgress(time.toInt())
             playButton(false)
+        }.also { pager ->
+            pager.onPageChanged = { showingList ->
+                // 切回封面页时强制对齐当前播放字幕，避免因 LyricViewX 同位置跳过而停在拖动处
+                if (!showingList) lyricViewX.post { forceLyricToCurrent() }
+            }
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -520,6 +525,16 @@ class AudioPlayActivity :
     override fun upLyricP(position: Int) {
         lyricViewX.updateTime(position.toLong(), false)
         subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
+    }
+
+    /** 先错位再归位，绕过 LyricViewX「行号未变则跳过」的刷新判断。 */
+    private fun forceLyricToCurrent() {
+        if (lyricTimes.isEmpty()) return
+        val index = activeLyricIndex(AudioPlay.durChapterPos.toLong())
+            .coerceIn(0, lyricTimes.lastIndex)
+        val nudge = if (index > 0) index - 1 else (index + 1).coerceAtMost(lyricTimes.lastIndex)
+        lyricViewX.updateTime(lyricTimes[nudge], true)
+        lyricViewX.updateTime(lyricTimes[index], true)
     }
 
     private fun activeLyricIndex(positionMs: Long): Int {
