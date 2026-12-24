@@ -331,7 +331,7 @@ abstract class AppDatabase : RoomDatabase() {
                         "INSERT OR IGNORE INTO book_groups" +
                             "(groupId, groupName, `order`, enableRefresh, show) " +
                             "VALUES (?, ?, ?, ?, ?)",
-                        arrayOf(
+                        arrayOf<Any>(
                             groupId,
                             name,
                             order,
