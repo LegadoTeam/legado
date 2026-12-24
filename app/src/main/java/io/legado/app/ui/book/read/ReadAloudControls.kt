@@ -149,7 +149,10 @@ class ReadAloudControls(
         this.menuVisible = menuVisible
         val following = ReadAloud.followReadAloudPosition
         val isRun = BaseReadAloudService.isRun
-        if (isRun != running || following && !wasFollowing) {
+        // 新开一次朗读（读完自动暂停后再点朗读）时，控件要从完全展开状态出现，
+        // 不能沿用上次收起成圆的状态
+        val startNewRun = isRun != running
+        if (startNewRun || following && !wasFollowing) {
             hidden = false
             movement = 0f
         }
@@ -213,8 +216,17 @@ class ReadAloudControls(
                 if (immersive) resetAutoCollapse()
             }
         } else {
+            // 控件重新出现（或新开一次朗读）时一律以完全展开状态起手，之后照常计时收起；
+            // 否则会沿用上次收起成圆的状态，第一次出现就是个小圆
+            if (immersive && (!wasVisible || startNewRun)) {
+                collapseAnimator?.cancel()
+                collapseAnimator = null
+                collapsed = false
+                capsuleExpanded = 1f
+            }
             updateSize(immersive)
             position()
+            if (immersive && (!wasVisible || startNewRun)) resetAutoCollapse()
         }
         capsuleRotation.sync()
         if (!immersive) {
