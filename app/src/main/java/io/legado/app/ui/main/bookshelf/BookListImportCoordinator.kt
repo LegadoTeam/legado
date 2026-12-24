@@ -24,7 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
@@ -83,12 +82,8 @@ object BookListImportCoordinator {
     fun enqueueImport(
         items: Collection<BookListItem>,
         targetGroupId: Long,
-        onEnqueued: (() -> Unit)? = null,
     ) {
-        if (items.isEmpty()) {
-            onEnqueued?.invoke()
-            return
-        }
+        if (items.isEmpty()) return
         scope.launch {
             importStartMutex.withLock {
                 runCatchingCancellable {
@@ -121,9 +116,6 @@ object BookListImportCoordinator {
                     AppLog.put("创建书单导入占位书籍失败", it)
                     appCtx.toastOnUi(it.localizedMessage ?: appCtx.getString(R.string.error_get_book_info))
                 }
-            }
-            withContext(Main) {
-                onEnqueued?.invoke()
             }
         }
     }

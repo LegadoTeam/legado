@@ -1799,6 +1799,7 @@
     <string name="local_password_required">恢复此备份需要本地密码，请输入一次以校验并同步保存到本地设置。</string>
     <string name="local_password_wrong">本地密码错误，请重新输入或取消。</string>
     <string name="restore_backup_confirm">本地密码正确，是否恢复此备份文件？</string>
+    <string name="book_list_preview_expired">书单预览已失效，请重新导入书单</string>
     <string name="book_list_import_preview">选择要导入书架的书籍</string>
     <string name="book_list_import_select_all">全选</string>
     <string name="book_list_import_deselect_all">取消全选</string>

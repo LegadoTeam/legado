@@ -1,10 +1,11 @@
 package io.legado.app.ui.main.bookshelf
 
 import android.content.Context
-import android.content.DialogInterface
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import androidx.fragment.app.viewModels
+import androidx.lifecycle.ViewModel
 import androidx.recyclerview.widget.LinearLayoutManager
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
@@ -23,20 +24,25 @@ import io.legado.app.utils.visible
  */
 class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view) {
 
-    constructor(items: List<BookListItem>, groupId: Long) : this() {
+    constructor(items: List<BookListItem>, groupId: Long, finishOnDismiss: Boolean = false) : this() {
+        initialItems = items
         arguments = Bundle().apply {
-            putParcelableArrayList("items", ArrayList(items))
+            putBoolean("finishOnDismiss", finishOnDismiss)
             putLong("groupId", groupId)
         }
     }
 
     private val binding by viewBinding(DialogRecyclerViewBinding::bind)
-    /** 系统分享/长按打开等临时入口在选完书后关闭宿主 Activity */
-    var onDismissAction: (() -> Unit)? = null
+    // A book list with descriptions can exceed the system's saved-state transaction limit.
+    // Keep both the rows and the selection together across configuration changes.
+    private var initialItems: List<BookListItem>? = null
+    private val preview by viewModels<Preview>()
 
-    @Suppress("DEPRECATION")
-    private val items: List<BookListItem>
-        get() = arguments?.getParcelableArrayList<BookListItem>("items").orEmpty()
+    class Preview : ViewModel() {
+        var items: List<BookListItem> = emptyList()
+        val selected = mutableSetOf<Int>()
+    }
+
     private val groupId: Long
         get() = arguments?.getLong("groupId", 0) ?: 0
 
@@ -49,7 +55,19 @@ class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view)
         binding.toolBar.setBackgroundColor(primaryColor)
         binding.toolBar.setTitle(R.string.book_list_import_preview)
         binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
-        val selected = items.indices.toMutableSet()
+        initialItems?.let {
+            preview.items = it
+            preview.selected.addAll(it.indices)
+            initialItems = null
+        }
+        val items = preview.items
+        if (items.isEmpty()) {
+            // Process death lost the draft. Never reconstruct a partial selection as "all".
+            toastOnUi(R.string.book_list_preview_expired)
+            dismissAllowingStateLoss()
+            return
+        }
+        val selected = preview.selected
         val adapter = BookListAdapter(requireContext(), selected)
         adapter.setOnItemClickListener { holder, _ ->
             val position = holder.layoutPosition - adapter.getHeaderCount()
@@ -74,14 +92,15 @@ class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view)
                 toastOnUi(R.string.no_book_selected)
                 return@setOnClickListener
             }
-            BookListImportCoordinator.enqueueImport(chosen, groupId) {
-                if (isAdded) dismiss()
-            }
+            binding.tvOk.isEnabled = false
+            BookListImportCoordinator.enqueueImport(chosen, groupId)
+            dismiss()
         }
         upFooter(selected)
     }
 
     private fun upFooter(selected: Set<Int>) {
+        val items = preview.items
         binding.tvFooterLeft.visible()
         binding.tvCancel.visible()
         binding.tvOk.visible()
@@ -90,11 +109,6 @@ class ImportBookListDialog() : BaseDialogFragment(R.layout.dialog_recycler_view)
         } else {
             getString(R.string.select_all_count, selected.size, items.size)
         }
-    }
-
-    override fun onDismiss(dialog: DialogInterface) {
-        super.onDismiss(dialog)
-        if (activity?.isChangingConfigurations != true) onDismissAction?.invoke()
     }
 
     private class BookListAdapter(

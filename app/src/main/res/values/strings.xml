@@ -1911,6 +1911,7 @@
     <string name="local_password_required">Restoring this backup requires your local password. Enter it once to verify and save it in local settings.</string>
     <string name="local_password_wrong">Incorrect local password. Try again or cancel.</string>
     <string name="restore_backup_confirm">Local password verified. Restore this backup?</string>
+    <string name="book_list_preview_expired">The book list preview has expired. Please import the list again.</string>
     <string name="book_list_import_preview">Select books to import</string>
     <string name="book_list_import_select_all">Select all</string>
     <string name="book_list_import_deselect_all">Deselect all</string>

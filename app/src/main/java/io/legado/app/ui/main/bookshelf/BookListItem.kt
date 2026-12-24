@@ -1,7 +1,6 @@
 package io.legado.app.ui.main.bookshelf
 
 import android.content.Context
-import android.os.Parcelable
 import com.google.gson.JsonObject
 import com.google.gson.stream.JsonWriter
 import io.legado.app.data.entities.Book
@@ -10,7 +9,6 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
-import kotlinx.parcelize.Parcelize
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
@@ -18,12 +16,11 @@ import java.io.OutputStreamWriter
 /**
  * 书单 JSON 中的一条书籍记录，导入前仅展示书名、作者和简介。
  */
-@Parcelize
 data class BookListItem(
     val name: String,
     val author: String = "",
     val intro: String? = null,
-) : Parcelable {
+) {
     val displayName: String
         get() = if (author.isBlank()) name else "$name · $author"
 }

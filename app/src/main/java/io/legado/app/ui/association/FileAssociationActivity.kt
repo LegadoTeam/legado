@@ -100,9 +100,8 @@ class FileAssociationActivity :
             viewModel.bookListPreviewLive.value = emptyList()
             binding.rotateLoading.gone()
             if (supportFragmentManager.findFragmentByTag("importBookList") != null) return@observe
-            ImportBookListDialog(items, 0).apply {
-                onDismissAction = { finish() }
-            }.show(supportFragmentManager, "importBookList")
+            ImportBookListDialog(items, 0, finishOnDismiss = true)
+                .show(supportFragmentManager, "importBookList")
         }
         viewModel.errorLive.observe(this) {
             binding.rotateLoading.gone()
