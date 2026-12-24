@@ -128,7 +128,7 @@ class AboutFragment : PreferenceFragmentCompat() {
                     AppConfig.backupPath = null
                     saveLogTo(Backup.backupPath)
                 }
-                1 -> selectBackupPath.launch()
+                1 -> selectBackupPath.launch {}
                 2 -> shareLogZip()
             }
         }
