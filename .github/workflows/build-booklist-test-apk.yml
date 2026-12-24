@@ -42,7 +42,7 @@ jobs:
 
       - name: Build standard APK
         run: |
-          ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
+          ./gradlew :app:assembleAppRelease -ParmOnly=true --build-cache --parallel --daemon --warning-mode all
           mkdir -p apk
           cp app/build/outputs/apk/app/release/*.apk apk/
 
@@ -52,7 +52,7 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/app/google-services.json" ]; then
             sed -i 's/.release/.releaseA/' "$GITHUB_WORKSPACE/app/google-services.json"
           fi
-          ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
+          ./gradlew :app:assembleAppRelease -ParmOnly=true --build-cache --parallel --daemon --warning-mode all
           mkdir -p apkA
           cp app/build/outputs/apk/app/release/*.apk apkA/
 
