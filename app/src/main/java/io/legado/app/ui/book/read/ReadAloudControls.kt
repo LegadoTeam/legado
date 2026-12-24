@@ -635,7 +635,8 @@ class ReadAloudControls(
         // 此时就取落点会拿到展开前的旧位置，圆形到点后控件再挪一下（看起来像乱跳）。
         // 因此等布局落到目标宽度再开始，过渡本身的曲线、时长、角度都不变。
         if (bar.width == barWidth) {
-            startReturnCover()
+            // 一律放到帧与帧之间启动：圆形要加到窗口根视图上，不能在遍历视图树的过程中增删子 View
+            bar.post { startReturnCover() }
             return
         }
         if (returnCoverWaiting) return
@@ -646,7 +647,7 @@ class ReadAloudControls(
             return
         }
         val listener = ViewTreeObserver.OnGlobalLayoutListener {
-            if (bar.width == barWidth) startReturnCover()
+            if (bar.width == barWidth) bar.post { startReturnCover() }
         }
         returnLayoutListener = listener
         observer.addOnGlobalLayoutListener(listener)
