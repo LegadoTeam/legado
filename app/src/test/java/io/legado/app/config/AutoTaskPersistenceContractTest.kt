@@ -259,7 +259,9 @@ class AutoTaskPersistenceContractTest {
         assertTrue(restore.contains("appDb.autoTaskRuleDao.upsert"))
         val preferenceRestore =
             restore.indexOf("readPreferenceSnapshot(appCtx, path, \"config\")")
+        val rotateCookies = restore.indexOf("AutoTask.replaceRules(restoredAutoTasks)")
         val taskUpsert = restore.indexOf("appDb.autoTaskRuleDao.upsert")
+        assertTrue(rotateCookies > preferenceRestore && rotateCookies < taskUpsert)
         val scheduleRefresh = restore.indexOf("AutoTaskScheduler.refresh(appCtx)")
         assertTrue(preferenceRestore >= 0)
         assertTrue(taskUpsert > preferenceRestore)

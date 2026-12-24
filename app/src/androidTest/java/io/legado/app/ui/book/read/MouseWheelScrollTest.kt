@@ -440,8 +440,12 @@ class MouseWheelScrollTest {
             val screen = fragment.preferenceScreen
             val rows = (0 until screen.preferenceCount).map { screen.getPreference(it) }
             val keys = rows.mapNotNull { it.key }
-            assertEquals(if (CanvasRecorderFactory.isSupport) 43 else 42, keys.size)
+            assertEquals(if (CanvasRecorderFactory.isSupport) 44 else 43, keys.size)
             assertEquals(keys.distinct(), keys)
+            assertEquals(
+                keys.indexOf(PreferKey.adaptSpecialStyle) + 1,
+                keys.indexOf(PreferKey.mirrorPlainTextByLine)
+            )
             val sections = mapOf(
                 PreferKey.screenOrientation to R.string.reader_settings_display,
                 PreferKey.doublePageHorizontal to R.string.reader_settings_layout,
@@ -449,6 +453,7 @@ class MouseWheelScrollTest {
                 PreferKey.pullToToggleBookmark to R.string.reader_settings_gestures,
                 PreferKey.simulationCancelOnReverse to R.string.reader_settings_gestures,
                 "customReaderMenu" to R.string.reader_settings_menus,
+                PreferKey.mirrorPlainTextByLine to R.string.reader_settings_layout,
                 PreferKey.autoChangeSource to R.string.other,
                 "paragraphReadConfig" to R.string.other
             )

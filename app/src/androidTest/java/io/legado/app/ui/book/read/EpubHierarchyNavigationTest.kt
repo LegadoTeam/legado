@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.View
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
+import androidx.core.net.toUri
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,6 +21,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.isMobi
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.EpubFile
 import io.legado.app.model.localBook.LocalBook
@@ -360,6 +362,109 @@ class EpubHierarchyNavigationTest {
     }
 
     @Test
+    fun azw3LastTocChapterKeepsItsTableAfterReopeningCachedText() {
+        val leadIn = "<p>跨片段的前文末尾</p>"
+        azw3Fixture(
+            listOf("序章" to "<p>前文</p>", "表格章" to kf8TableMarkup),
+            includeNcx = true,
+            lastChapterLeadIn = leadIn,
+        ).use { fixture ->
+            val (first, last) = fixture.chapters
+            val book = fixture.book
+            assertEquals(listOf("序章", "表格章"), fixture.chapters.map { it.title })
+            assertEquals("0:kindle:pos:fid:0000:off:0000000000", first.url)
+            val lastOffset = leadIn.toByteArray().size.toString(32).uppercase().padStart(10, '0')
+            assertEquals("1:kindle:pos:fid:0001:off:$lastOffset", last.url)
+            assertEquals(last.url, first.getVariable("nextUrl"))
+            assertTrue(last.getVariable("nextUrl").isEmpty())
+
+            val preface = checkNotNull(BookHelp.getContent(book, first))
+            assertTrue(preface.contains("前文") && preface.contains("跨片段的前文末尾"))
+            assertFalse(preface.contains("1000") || preface.contains("下文"))
+            val text = checkNotNull(BookHelp.getContent(book, last))
+            assertKf8TableText(text)
+            assertFalse(text.contains("前文"))
+            BookHelp.saveText(book, last, text)
+            MobiFile.clear(book.bookUrl)
+            assertTrue(BookHelp.hasContent(book, last))
+
+            book.durChapterIndex = last.index
+            book.durChapterTitle = last.title
+            appDb.bookDao.update(book)
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(book)).use { reader ->
+                await { ReadBook.book?.bookUrl == book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                awaitReaderChapter(last.index, last.url)
+                val layout = checkNotNull(ReadBook.curTextChapter)
+                val lines = layout.pages.flatMap { it.lines }.filter { it.tableCell != null }
+                assertEquals(2, lines.count { it.tableCell!!.header })
+                val number = lines.single { it.text.contains("│1000") }
+                val unit = lines.single { it.text.contains("│kg│") }
+                assertSame(number.textPage, unit.textPage)
+                assertEquals(number.lineTop, unit.lineTop, 0.01f)
+                assertEquals(number.tableCell!!.right, unit.tableCell!!.left, 0.01f)
+                assertTrue(layout.pages.flatMap { it.lines }.any { it.text.contains("下文") })
+                screenshot("azw3-last-chapter-table-grid")
+            }
+        }
+    }
+
+    @Test
+    fun azw3WithoutNcxReadsTheOnlyChapter() {
+        azw3Fixture(listOf("表格章" to kf8TableMarkup), includeNcx = false).use { fixture ->
+            val chapter = fixture.chapters.single()
+            assertEquals("0:kindle:pos:fid:0000:off:0000000000", chapter.url)
+            assertTrue(chapter.getVariable("nextUrl").isEmpty())
+            assertKf8TableText(checkNotNull(BookHelp.getContent(fixture.book, chapter)))
+            val outside = chapter.copy(url = chapter.url.substringBeforeLast(':') + ":000000VVVV")
+            assertTrue(MobiFile.getContent(fixture.book, outside).isNullOrBlank())
+        }
+    }
+
+    private val kf8TableMarkup = """
+        <table>
+          <tr><th>列1</th><th>列2</th></tr>
+          <tr><td>1&#x2009;000</td><td>kg</td></tr>
+        </table>
+        <p>下文</p>
+    """.trimIndent()
+
+    private fun assertKf8TableText(text: String) {
+        assertTrue(text.contains("┃列1┃列2┃"))
+        assertTrue(text.contains("│1000│kg│"))
+        assertEquals(1, Regex("下文").findAll(text).count())
+    }
+
+    private fun azw3Fixture(
+        chapters: List<Pair<String, String>>,
+        includeNcx: Boolean,
+        lastChapterLeadIn: String = "",
+    ): Fixture {
+        val file = File.createTempFile("kf8-table-", ".azw3", context.cacheDir)
+        val title = "KF8 grid ${UUID.randomUUID()}"
+        try {
+            Kf8TestBook.write(file, title, chapters, includeNcx, lastChapterLeadIn)
+            val book = LocalBook.importFile(file.toUri())
+            try {
+                assertTrue(book.isMobi)
+                assertEquals(title, book.name)
+                assertNotNull(appDb.bookDao.getBook(book.bookUrl))
+                book.setPageAnim(PageAnim.noAnim)
+                val toc = LocalBook.getChapterList(book)
+                appDb.bookDao.update(book)
+                appDb.bookChapterDao.insert(*toc.toTypedArray())
+                return Fixture(file, book, toc)
+            } catch (error: Throwable) {
+                Fixture(file, book, emptyList()).close()
+                throw error
+            }
+        } catch (error: Throwable) {
+            file.delete()
+            throw error
+        }
+    }
+
+    @Test
     fun mobiWithPageBreakStillIncludesTextOnBothSidesOnce() {
         for (tail in listOf("", "<mbp:pagebreak/>")) {
             mobiFixture("<p>甲段</p><mbp:pagebreak/><p>乙段</p>", tail).use { fixture ->
@@ -437,7 +542,7 @@ class EpubHierarchyNavigationTest {
     private class Fixture(val file: File, val book: Book, val chapters: List<BookChapter>) : AutoCloseable {
         override fun close() {
             BookHelp.clearCache(book)
-            if (file.extension == "mobi") MobiFile.clear(book.bookUrl) else EpubFile.clear(book.bookUrl)
+            if (book.isMobi) MobiFile.clear(book.bookUrl) else EpubFile.clear(book.bookUrl)
             appDb.bookDao.delete(book)
             book.coverUrl?.let { File(it).delete() }
             file.delete()

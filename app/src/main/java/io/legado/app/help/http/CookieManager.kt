@@ -29,7 +29,13 @@ object CookieManager {
     fun saveResponse(response: Response) {
         val url = response.request.url
         val headers = response.headers
-        saveCookiesFromHeaders(url, headers)
+        val task = response.request.tag(TaskCookieRequest::class.java)
+        if (task != null) task.store.save(url, headers) else saveCookiesFromHeaders(url, headers)
+    }
+
+    internal fun saveResponse(response: Connection.Response, task: TaskCookieStore) {
+        val url = response.url().toHttpUrlOrNull() ?: return
+        task.save(url, response.multiHeaders().toHeaders())
     }
 
     fun saveResponse(response: Connection.Response) {
@@ -53,6 +59,7 @@ object CookieManager {
      * 加载Cookies到请求中
      */
     fun loadRequest(request: Request): Request {
+        request.tag(TaskCookieRequest::class.java)?.let { return it.load(request) }
         val url = request.url.toString()
         val domain = NetworkUtils.getSubDomain(url)
 

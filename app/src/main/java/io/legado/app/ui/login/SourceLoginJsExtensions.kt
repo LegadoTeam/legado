@@ -5,6 +5,7 @@ import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.help.http.taskCookies
 import io.legado.app.model.ReadAloud
 import io.legado.app.ui.rss.read.RssJsExtensions
 import io.legado.app.ui.widget.dialog.BottomWebViewDialog
@@ -69,6 +70,7 @@ class SourceLoginJsExtensions(
     ) {
         val activity = activityRef.get() ?: return
         val source = getSource() ?: return
+        check(source.taskCookies == null) { "隔离 Cookie 的任务不能打开共享浏览器" }
         activity.showDialogFragment(
             BottomWebViewDialog(
                 source.getKey(),

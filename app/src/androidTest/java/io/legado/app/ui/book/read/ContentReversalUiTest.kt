@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -47,6 +48,7 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ImageProvider
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -88,7 +90,8 @@ class ContentReversalUiTest {
     private val context = instrumentation.targetContext
     private val prefs = context.defaultSharedPreferences
     private val savedPreferences = listOf(PreferKey.readerMenuConfig, PreferKey.preDownloadNum,
-        PreferKey.clickActionMC, PreferKey.adaptSpecialStyle).associateWith { prefs.all[it] }
+        PreferKey.clickActionMC, PreferKey.adaptSpecialStyle, PreferKey.mirrorPlainTextByLine)
+        .associateWith { prefs.all[it] }
     private val savedHelp = listOf("readHelpVersion", "readMenuHelpVersion")
         .associateWith { LocalConfig.all[it] }
     private val id = UUID.randomUUID().toString()
@@ -508,7 +511,7 @@ class ContentReversalUiTest {
 
     @Before fun setUp() {
         prefs.edit().putInt(PreferKey.preDownloadNum, 0).putInt(PreferKey.clickActionMC, 0)
-            .putBoolean(PreferKey.adaptSpecialStyle, true).commit()
+            .putBoolean(PreferKey.adaptSpecialStyle, true).remove(PreferKey.mirrorPlainTextByLine).commit()
         AppConfig.clickActionMC = 0
         AppConfig.adaptSpecialStyle = true
         LocalConfig.edit().putInt("readHelpVersion", 1).putInt("readMenuHelpVersion", 1).commit()
@@ -625,6 +628,30 @@ class ContentReversalUiTest {
         pressBack()
     }
 
+    @Test fun plainTextMirrorSwitchChangesTheMenuActionAndKeepsExactUndo() {
+        val content = "  First line!\n\t（甲乙😀）  \nThird."
+        val previous = ReadBook.curTextChapter
+        BookHelp.saveText(book, chapters[0], content)
+        scenario!!.onActivity { ReadBook.loadContent(0, resetPageOffset = false) }
+        awaitReader(0, previous)
+
+        assertFalse(AppConfig.mirrorPlainTextByLine)
+        reverseFromMenu(false, ".drihT\n  （😀乙甲）\t\n!enil tsriF  ")
+        assertPlainTextOrder(".drihT", "!enil tsriF")
+        screenshot("content-reversal-plain-whole-chapter")
+
+        setLineMirroring(true)
+        reverseFromMenu(true, content)
+        reverseFromMenu(false, "  !enil tsriF\n\t（😀乙甲）  \n.drihT")
+        assertPlainTextOrder("!enil tsriF", ".drihT")
+        screenshot("content-reversal-plain-line-mirror")
+
+        setLineMirroring(false)
+        reverseFromMenu(true, content)
+        assertPlainTextOrder("First line!", "Third.")
+        screenshot("content-reversal-plain-restored")
+    }
+
     @Test fun chapterCheckedStateRemainsIndependentWhenReturningAndRecreatingReader() {
         reverseFromMenu(false, reversed)
         navigateTo(1)
@@ -686,6 +713,38 @@ class ContentReversalUiTest {
         assertReverseCheck(false)
         screenshot("content-reversal-refresh-cleared")
         pressBack()
+    }
+
+    private fun setLineMirroring(enabled: Boolean) {
+        fun settings(activity: ReadBookActivity) =
+            (activity.supportFragmentManager.findFragmentByTag("MoreConfigDialog") as? MoreConfigDialog)
+                ?.childFragmentManager?.fragments?.singleOrNull() as? MoreConfigDialog.ReadPreferenceFragment
+
+        showReaderMenu()
+        onView(allOf(withId(R.id.ll_setting), isDisplayed())).perform(click())
+        await("reader settings opened") { settings(it)?.isResumed == true }
+        scenario!!.onActivity {
+            val fragment = checkNotNull(settings(it))
+            val preference = checkNotNull(
+                fragment.findPreference<SwitchPreferenceCompat>(PreferKey.mirrorPlainTextByLine)
+            )
+            assertEquals(!enabled, preference.isChecked)
+            fragment.scrollToPreference(PreferKey.mirrorPlainTextByLine)
+        }
+        onView(withText(R.string.mirror_plain_text_by_line)).inRoot(isDialog()).perform(click())
+        await("mirror preference became $enabled") { AppConfig.mirrorPlainTextByLine == enabled }
+        screenshot(if (enabled) "content-reversal-line-mirror-enabled" else "content-reversal-line-mirror-disabled")
+        pressBack()
+        await("reader settings closed") {
+            settings(it) == null && it.window.decorView.hasWindowFocus()
+        }
+    }
+
+    private fun assertPlainTextOrder(first: String, second: String) {
+        scenario!!.onActivity {
+            val rendered = checkNotNull(ReadBook.curTextChapter).getContent()
+            assertTrue(rendered, rendered.indexOf(first) in 0 until rendered.indexOf(second))
+        }
     }
 
     private fun reverseFromMenu(wasChecked: Boolean, expectedRaw: String? = null) {
