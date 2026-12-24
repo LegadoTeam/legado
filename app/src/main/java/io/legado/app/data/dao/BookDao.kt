@@ -19,7 +19,6 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookshelfBook
 import io.legado.app.help.book.isNotShelf
-import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.flow.Flow
@@ -291,8 +290,8 @@ interface BookDao {
     fun getReplacedMemoBookUrl(name: String, author: String, newBookUrl: String): String?
 
     /**
-     * 用户手动添加的书与某本书单导入占位书同名同作者时，(name, author) 唯一索引会让
-     * REPLACE 直接顶掉占位书。这里先取出将被顶掉的占位书，插入后停掉它的后台导入任务。
+     * 「加入书架」时若与某本书单导入占位书同名同作者，(name, author) 唯一索引会让
+     * REPLACE 直接顶掉占位书。加入书架前先取出将被顶掉的占位书，插入后停掉它的后台搜索。
      */
     @Query(
         "select bookUrl from books where name = :name and author = :author " +
@@ -302,20 +301,14 @@ interface BookDao {
 
     @Transaction
     fun insert(vararg book: Book) {
-        val replacedImporting = arrayListOf<String>()
         book.forEach { item ->
             // The existing name/author unique index can replace a different URL on import.
             val previousMemoOwner = getReplacedMemoBookUrl(item.name, item.author, item.bookUrl)
-            getReplacedImportingBookUrl(item.name, item.author, item.bookUrl)
-                ?.let(replacedImporting::add)
             insertRows(item)
             if (previousMemoOwner != null) {
                 copyNewerMemo(previousMemoOwner, item.bookUrl)
                 deleteMemo(previousMemoOwner)
             }
-        }
-        if (replacedImporting.isNotEmpty()) {
-            BookListImportCoordinator.cancelImport(replacedImporting)
         }
     }
 

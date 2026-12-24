@@ -13,19 +13,35 @@ import java.io.File
 class ImportPlaceholderContractTest {
 
     @Test
-    fun `inserting a real book cancels the placeholder job it replaced`() {
-        val source = projectFile("src/main/java/io/legado/app/data/dao/BookDao.kt").readText()
-        val insert = source.substringAfter("fun insert(vararg book: Book)")
-            .substringBefore("fun insertIgnore")
-        val queryIndex = insert.indexOf("getReplacedImportingBookUrl(")
-        val rowsIndex = insert.indexOf("insertRows(item)")
-        val cancelIndex = insert.indexOf("BookListImportCoordinator.cancelImport(replacedImporting)")
+    fun `adding to shelf cancels the placeholder job it replaced`() {
+        // 「加入书架」的两个入口：Book.save() 与 Book.savePreservingCustomCoverUrl()
+        val book = projectFile("src/main/java/io/legado/app/data/entities/Book.kt").readText()
+        val save = book.substringAfter("fun save()").substringBefore("fun delete()")
+        val queryIndex = save.indexOf("getReplacedImportingBookUrl(name, author, bookUrl)")
+        val insertIndex = save.indexOf("appDb.bookDao.insert(this)")
+        val cancelIndex = save.indexOf("BookListImportCoordinator.cancelImport(listOf(replacedImporting))")
         assertTrue(queryIndex >= 0)
-        assertTrue(rowsIndex > queryIndex)
-        assertTrue(cancelIndex > rowsIndex)
+        assertTrue(insertIndex > queryIndex)
+        assertTrue(cancelIndex > insertIndex)
+
+        val extensions = projectFile(
+            "src/main/java/io/legado/app/help/book/BookExtensions.kt"
+        ).readText()
+        val savePreserving = extensions.substringAfter("fun Book.savePreservingCustomCoverUrl()")
+            .substringBefore("fun Book.primaryStr()")
+        assertTrue(savePreserving.contains("getReplacedImportingBookUrl(name, author, bookUrl)"))
         assertTrue(
-            source.contains("and bookUrl != :newBookUrl and type & \${BookType.importing} > 0")
+            savePreserving.contains(
+                "BookListImportCoordinator.cancelImport(listOf(replacedImporting))"
+            )
         )
+
+        // 批量写入（恢复备份、导入旧数据）不参与替换取消
+        val dao = projectFile("src/main/java/io/legado/app/data/dao/BookDao.kt").readText()
+        val daoInsert = dao.substringAfter("fun insert(vararg book: Book)")
+            .substringBefore("fun insertIgnore")
+        assertFalse(daoInsert.contains("BookListImportCoordinator"))
+
         // 只取消被顶掉那本书自己的任务，不动其它任务
         val coordinator = projectFile(
             "src/main/java/io/legado/app/ui/main/bookshelf/BookListImportCoordinator.kt"

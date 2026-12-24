@@ -23,6 +23,7 @@ import io.legado.app.model.analyzeRule.CustomUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.localBook.RestoredLocalBooks
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
@@ -302,7 +303,12 @@ fun Book.savePreservingCustomCoverUrl() {
     if (appDb.bookDao.has(bookUrl)) {
         appDb.bookDao.updatePreservingCustomCoverUrl(this)
     } else {
+        // 加入书架时若顶掉了同名同作者的导入占位书，停掉占位书自己的后台搜索
+        val replacedImporting = appDb.bookDao.getReplacedImportingBookUrl(name, author, bookUrl)
         appDb.bookDao.insert(this)
+        if (replacedImporting != null) {
+            BookListImportCoordinator.cancelImport(listOf(replacedImporting))
+        }
     }
 }
 
