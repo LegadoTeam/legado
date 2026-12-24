@@ -9,11 +9,8 @@ class BookListPreviewLiveContractTest {
 
     @Test
     fun `book list preview live data never emits null`() {
-        val roots = listOfNotNull(
-            projectFile("src/main/java/io/legado/app").takeIf(File::isDirectory),
-            projectFile("app/src/main/java/io/legado/app").takeIf(File::isDirectory)
-        )
-        val sources = roots.single().walkTopDown()
+        val root = projectFile("src/main/java/io/legado/app")
+        val sources = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .map { it.readText() }
             .filter { "bookListPreviewLive" in it }
@@ -30,5 +27,5 @@ class BookListPreviewLiveContractTest {
     }
 
     private fun projectFile(pathInApp: String): File =
-        sequenceOf(File(pathInApp), File("app/$pathInApp")).first(File::isFile)
+        sequenceOf(File(pathInApp), File("app/$pathInApp")).first(File::exists)
 }
