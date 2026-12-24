@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="backup_content_local_books">本地书籍（仅应用目录，需勾选书架与分组）</string>
+    <string name="backup_content_local_books">本地书籍（仅应用目录）</string>
     <string name="restored_local_book_unavailable">恢复的书籍文件缺失或已更改，请重新恢复备份。</string>
     <string name="backup_local_only">仅本地备份</string>
     <string name="backup_local_webdav">本地和 WebDav 备份</string>
