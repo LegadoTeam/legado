@@ -565,11 +565,10 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      */
     fun reverseContent(book: Book) {
         val chapterIndex = ReadBook.durChapterIndex
-        val mirrorPlainTextByLine = AppConfig.mirrorPlainTextByLine
         execute {
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
                 ?: return@execute
-            if (BookHelp.reverseContent(book, chapter, mirrorPlainTextByLine) &&
+            if (BookHelp.reverseContent(book, chapter) &&
                 ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapterIndex) {
                 ReadBook.loadContent(chapterIndex, resetPageOffset = false)
             }
