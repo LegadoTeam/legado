@@ -183,6 +183,8 @@
     <string name="ps_hide_status_bar">阅读界面隐藏状态栏</string>
     <string name="read_aloud">朗读</string>
     <string name="immersive_listen">沉浸听书</string>
+    <string name="cover_rotation">封面旋转</string>
+    <string name="subtitle_list">全部字幕</string>
     <string name="immersive_chapter_progress">第 %1$d 章 · 共 %2$d 章</string>
     <string name="immersive_stop_chapters">定时 %d 章</string>
     <string name="immersive_speed_follow_sys">朗读语速跟随系统，请先在朗读菜单中关闭跟随系统</string>
@@ -981,7 +983,7 @@
     <string name="auto_page_speed">自动翻页速度</string>
     <string name="sort_by_url">地址排序</string>
     <string name="backup_summary">本地和 WebDav 一起备份</string>
-    <string name="restore_summary">优先从 WebDav 恢复，长按从本地恢复</string>
+    <string name="restore_summary">选择从 WebDAV 恢复或从本地恢复</string>
     <string name="import_old_summary">选择旧版备份文件夹</string>
     <string name="enabled">已启用</string>
     <string name="disabled">已禁用</string>

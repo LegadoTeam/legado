@@ -72,8 +72,10 @@ import splitties.views.onLongClick
 import java.util.Locale
 import io.legado.app.ui.book.audio.config.AudioSkipCredits
 import io.legado.app.ui.widget.dialog.SleepTimerDialog
+import com.dirror.lyricviewx.LyricEntry
 import com.dirror.lyricviewx.OnPlayClickListener
 import com.dirror.lyricviewx.LyricUtil
+import io.legado.app.help.CoverRotationController
 import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
 import io.legado.app.ui.book.audio.SliderPopup.Companion.SPEED
 import io.legado.app.model.SourceCallBack
@@ -94,9 +96,18 @@ class AudioPlayActivity :
     private val speedControlPopup by lazy { SliderPopup(this, SPEED) }
     private var adjustProgress = false
     private var playMode = AudioPlay.PlayMode.LIST_END_STOP
-    private val lyricViewX by lazy { binding.lyricViewX }
+    private val subtitlePager: AudioSubtitlePager by lazy {
+        AudioSubtitlePager(binding.playerPager) { index ->
+            val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
+            AudioPlay.adjustProgress(time.toInt())
+            playButton(false)
+        }
+    }
+    private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
+    private var lyricTimes: List<Long> = emptyList()
     private var lyricOn = false
     private var oldLyric: String? = null
+    private var coverRotationController: CoverRotationController? = null
     private var menuCustomBtn: MenuItem? = null
     private var pendingAudioCacheAction: (() -> Unit)? = null
 
@@ -143,6 +154,14 @@ class AudioPlayActivity :
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         onBackPressedDispatcher.addCallback(this) { finish() }
         binding.titleBar.setBackgroundResource(R.color.transparent)
+        subtitlePager.onPageChanged = { showingList ->
+            if (!showingList) {
+                // 立即清掉 LyricViewX 残留时间线，再对齐当前播放字幕
+                val entries = lyricViewX.getLyricEntryList()
+                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
+                lyricViewX.post { forceLyricToCurrent() }
+            }
+        }
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name
@@ -185,9 +204,15 @@ class AudioPlayActivity :
         return super.onCompatCreateOptionsMenu(menu)
     }
 
+    override fun onResume() {
+        super.onResume()
+        coverRotationController?.sync()
+    }
+
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
         menu.findItem(R.id.menu_login)?.isVisible = AudioPlay.bookSource?.hasLogin() == true
         menu.findItem(R.id.menu_wake_lock)?.isChecked = AppConfig.audioPlayUseWakeLock
+        menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -218,6 +243,10 @@ class AudioPlayActivity :
             }
 
             R.id.menu_wake_lock -> AppConfig.audioPlayUseWakeLock = !AppConfig.audioPlayUseWakeLock
+            R.id.menu_cover_rotation -> {
+                AppConfig.coverRotation = !item.isChecked
+                coverRotationController?.sync()
+            }
             R.id.menu_copy_audio_url -> {
                 AudioPlay.book?.let {
                     val url = AudioPlay.durPlayUrl.ifBlank {
@@ -391,6 +420,10 @@ class AudioPlayActivity :
         }
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.fitPlaybackControls()
+        coverRotationController = CoverRotationController(
+            subtitlePager.coverBinding.ivCover,
+            isPlaying = { AudioPlay.status == Status.PLAY },
+        ).also { it.sync() }
     }
 
     private fun updateSpeed(speed: Float) {
@@ -430,29 +463,48 @@ class AudioPlayActivity :
             // A reused player must also cancel the previous book's pending background request.
             val requests = Glide.with(this)
             requests.clear(binding.ivBg)
-            requests.clear(binding.ivCover)
+            requests.clear(subtitlePager.coverBinding.ivCover)
             binding.ivBg.setImageDrawable(null)
-            binding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            subtitlePager.coverBinding.ivCover.setImageDrawable(BookCover.defaultDrawable)
             return
         }
         val sourceOrigin = AudioPlay.book?.getCoverSourceOrigin()
         BookCover.load(this, path, sourceOrigin = sourceOrigin) {
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
                 .into(binding.ivBg)
-        }.into(binding.ivCover)
+        }.into(subtitlePager.coverBinding.ivCover)
     }
 
     override fun upLyric(lyric: String?) {
         if (oldLyric == lyric) return
         oldLyric = lyric
-        binding.lyricViewX.gone()
-        if (lyric.isNullOrBlank()) return
+        lyricViewX.gone()
+        // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
+        // 新歌词只有元信息时解析结果为空，不能让旧字幕继续用旧时间跳转；
+        // 也不能立刻清空列表，否则相邻两章都有字幕时会先闪一下封面页
+        lyricTimes = emptyList()
+        subtitlePager.beginChapterSwitch()
+        if (lyric.isNullOrBlank()) {
+            subtitlePager.setSubtitles(emptyList())
+            subtitlePager.endChapterSwitch()
+            return
+        }
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
             val lyricEntries = withContext(Default) {
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
-            if (oldLyric != lyric || lyricEntries.isNullOrEmpty()) return@launch
+            // 结果已过期：新的换章流程会自己收尾
+            if (oldLyric != lyric) return@launch
+            // 本章没有时间轴：这时才退回封面页
+            if (lyricEntries.isNullOrEmpty()) {
+                subtitlePager.setSubtitles(emptyList())
+                subtitlePager.endChapterSwitch()
+                return@launch
+            }
+            lyricTimes = lyricEntries.map(LyricEntry::time)
+            subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))
+            subtitlePager.endChapterSwitch()
             if (!lyricOn) {
                 lyricOn = true
                 lyricViewX.apply {
@@ -486,7 +538,34 @@ class AudioPlayActivity :
         }
     }
     override fun upLyricP(position: Int) {
-        lyricViewX.updateTime(position.toLong(),false)
+        lyricViewX.updateTime(position.toLong(), false)
+        subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
+    }
+
+    /** 先错位再归位，绕过 LyricViewX「行号未变则跳过」的刷新判断。 */
+    private fun forceLyricToCurrent() {
+        if (lyricTimes.isEmpty()) return
+        val index = activeLyricIndex(AudioPlay.durChapterPos.toLong())
+            .coerceIn(0, lyricTimes.lastIndex)
+        val nudge = if (index > 0) index - 1 else (index + 1).coerceAtMost(lyricTimes.lastIndex)
+        lyricViewX.updateTime(lyricTimes[nudge], true)
+        lyricViewX.updateTime(lyricTimes[index], true)
+    }
+
+    private fun activeLyricIndex(positionMs: Long): Int {
+        var low = 0
+        var high = lyricTimes.lastIndex
+        var result = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lyricTimes[mid] <= positionMs) {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
     }
 
     private fun playButton(noLyr: Boolean = true) {
@@ -563,6 +642,7 @@ class AudioPlayActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        coverRotationController?.dispose()
         if (AudioPlay.status != Status.PLAY) {
             AudioPlay.stop()
         }
@@ -583,6 +663,7 @@ class AudioPlayActivity :
             } else {
                 binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
             }
+            coverRotationController?.sync()
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
             binding.tvSubTitle.text = it
