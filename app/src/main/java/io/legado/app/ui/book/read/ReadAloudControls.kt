@@ -771,7 +771,10 @@ class ReadAloudControls(
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
         // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
         pauseRotationForTransition()
-        val endAngle = capsuleRotation.currentAngle
+        // 小封面此刻已不可见：先把它的角度搬成大封面退出时的角度，
+        // 之后 ghost 全程保持这个角度、落点也不再改角度，
+        // 落点那一帧就不会再出现"角度回去一点又转回来"
+        setCoverRotationAngle(angle)
         // 只改 ghost 自己的尺寸与位置（它是 overlay 里的独立 View，不参与正文排版）：
         // 若用 scale 缩放，2dp 描边会一起缩到 0.15dp，等于途中就没了
         val startCenterX = startX + startSize / 2f
@@ -789,7 +792,8 @@ class ReadAloudControls(
                 ghost.x = startCenterX + (endCenterX - startCenterX) * t - size / 2f
                 ghost.y = startCenterY + (endCenterY - startCenterY) * t - size / 2f
                 // 只转圆内图像：View 旋转会改包围盒，缩回末段看着就是"跳一下"
-                ghost.contentRotation = angle + (endAngle - angle) * t
+                // 角度全程固定在开头设好的 angle，中途与落点都不再改，
+                // 两个圆的角度天然相等，就不会有方向倒转的回摆
                 // 描边前半程不动，后半程平滑淡到 0，落点那一帧正好没有描边
                 ghost.borderAlpha = coverBorderFadeAlpha(t)
             }
