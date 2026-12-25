@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.audio
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
@@ -11,6 +12,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.addCallback
@@ -40,6 +42,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.replaceBookAfterSourceChange
 import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.CoverRotationController
+import io.legado.app.help.coverBorderFadeAlpha
 import io.legado.app.help.coverBoundsOnScreenWithoutRotation
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
@@ -109,6 +112,7 @@ class ImmersiveListenActivity :
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
     private var coverRotationController: CoverRotationController? = null
+    private var coverBorderFadeAnimator: ValueAnimator? = null
     private var adjustProgress = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
@@ -213,6 +217,20 @@ class ImmersiveListenActivity :
 
     private var finishingWithTransition = false
 
+    /** 退出过渡期间让大封面的描边跟着缩小一起淡掉，时长、插值都与过渡一致（320ms）。 */
+    private fun startCoverBorderFade() {
+        val cover = subtitlePager.coverBinding.ivCover
+        coverBorderFadeAnimator?.cancel()
+        coverBorderFadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                cover.borderAlpha = coverBorderFadeAlpha(it.animatedFraction)
+            }
+            start()
+        }
+    }
+
     override fun finish() {
         if (finishingWithTransition) {
             super.finish()
@@ -238,6 +256,9 @@ class ImmersiveListenActivity :
             setResult(RESULT_OK, data)
             if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
         }
+        // 共享元素过渡用的就是这颗大封面本身：让它的描边在过渡后半程平滑淡到 0，
+        // 落点时正好没有描边，而小封面本来就没有描边，接上就不突兀
+        if (usedCoverTransition) startCoverBorderFade()
         // 原角度回传，缩到小封面后由阅读页从该角度无缝续转
         doFinish(returnAngle)
     }
@@ -322,6 +343,12 @@ class ImmersiveListenActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
+        coverBorderFadeAnimator?.let {
+            it.cancel()
+            subtitlePager.coverBinding.ivCover.borderAlpha = 1f
+        }
+        coverBorderFadeAnimator = null
         coverRotationController?.dispose()
         BaseReadAloudService.immersiveListenActive = false
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {

@@ -156,3 +156,14 @@ internal fun View.coverBoundsOnScreenWithoutRotation(): IntArray {
     bounds[1] += y.roundToInt() - container.scrollY
     return bounds
 }
+
+/**
+ * 返回过渡中封面的描边透明度：前 40% 保持不透明，之后用 smoothstep 平滑淡到 0。
+ * 两端斜率为 0，所以开始变淡和真正落点都不会突然掉一下，落点正好没有描边。
+ */
+fun coverBorderFadeAlpha(progress: Float): Float {
+    val from = .4f
+    if (progress <= from) return 1f
+    val u = ((progress - from) / (1f - from)).coerceIn(0f, 1f)
+    return 1f - u * u * (3f - 2f * u)
+}

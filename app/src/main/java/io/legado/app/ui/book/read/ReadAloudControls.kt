@@ -26,6 +26,7 @@ import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
 import io.legado.app.help.CoverRotationController
+import io.legado.app.help.coverBorderFadeAlpha
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
@@ -749,15 +750,13 @@ class ReadAloudControls(
         val endSize = minOf(cover.width, cover.height).toFloat()
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
-        val endX = center[0] - endSize / 2f
-        val endY = center[1] - endSize / 2f
         val ghost = CircleImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             setImageDrawable(cover.drawable?.constantState?.newDrawable(resources) ?: cover.drawable)
             layout(0, 0, startSize.roundToInt(), startSize.roundToInt())
             x = startX
             y = startY
-            // 大封面的主题色描边：缩到小圆时淡出，避免落定瞬间边框突然消失
+            // 大封面的主题色描边：全程 2dp 可见，缩到后半程再平滑淡掉
             borderColor = ThemeStore.accentColor(context)
             borderWidth = 2.dpToPx()
             contentRotation = angle
@@ -769,23 +768,26 @@ class ReadAloudControls(
         // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
         pauseRotationForTransition()
         val endAngle = capsuleRotation.currentAngle
-        // Scale around the centre without laying out the reader on every frame.
-        val offset = (endSize - startSize) / 2f
+        // 只改 ghost 自己的尺寸与位置（它是 overlay 里的独立 View，不参与正文排版）：
+        // 若用 scale 缩放，2dp 描边会一起缩到 0.15dp，等于途中就没了
+        val startCenterX = startX + startSize / 2f
+        val startCenterY = startY + startSize / 2f
+        val endCenterX = center[0]
+        val endCenterY = center[1]
         returnCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320L
             interpolator = DecelerateInterpolator()
             addUpdateListener { animator ->
                 val t = animator.animatedValue as Float
                 val size = startSize + (endSize - startSize) * t
-                // 围绕中心缩放，不逐帧改布局
-                ghost.scaleX = size / startSize
-                ghost.scaleY = size / startSize
-                ghost.x = startX + (endX + offset - startX) * t
-                ghost.y = startY + (endY + offset - startY) * t
+                val side = size.roundToInt().coerceAtLeast(1)
+                if (ghost.width != side) ghost.layout(0, 0, side, side)
+                ghost.x = startCenterX + (endCenterX - startCenterX) * t - size / 2f
+                ghost.y = startCenterY + (endCenterY - startCenterY) * t - size / 2f
                 // 只转圆内图像：View 旋转会改包围盒，缩回末段看着就是"跳一下"
                 ghost.contentRotation = angle + (endAngle - angle) * t
-                // 快到小圆时把主题色描边淡出，避免落定瞬间边框突然消失
-                ghost.borderAlpha = if (t < .7f) 1f else ((1f - t) / .3f).coerceIn(0f, 1f)
+                // 描边前半程不动，后半程平滑淡到 0，落点那一帧正好没有描边
+                ghost.borderAlpha = coverBorderFadeAlpha(t)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
