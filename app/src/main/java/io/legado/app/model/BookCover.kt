@@ -3,8 +3,13 @@ package io.legado.app.model
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.view.ViewGroup
+import android.view.View
+import android.os.Looper
+import android.os.Handler
 import androidx.annotation.Keep
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.load.DataSource
@@ -28,6 +33,7 @@ import io.legado.app.help.glide.BlurTransformation
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.model.analyzeRule.AnalyzeRule
+import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.utils.BitmapUtils
@@ -114,6 +120,55 @@ object BookCover {
         defaultDrawable = runCatching {
             BitmapUtils.decodeBitmap(path!!, 600, 900)!!.toDrawable(appCtx.resources)
         }.getOrDefault(appCtx.resources.getDrawable(R.drawable.image_cover_default, null))
+    }
+
+    /**
+     * 没有封面时用「详情页那张封面」的快照：离屏渲染 [CoverImageView]（默认封面 + 书名 + 作者，
+     * 与详情页同一套字体、断行和主题色），输出的就是一张普通图片，
+     * 长宽和铺满圆的逻辑完全交给封面控件，与有封面的书一样。
+     * 名字层由 CoverImageView 内部协程异步绘制，所以先返回首帧，稍后再回调带字的完整版。
+     */
+    fun buildDetailSnapshot(
+        context: Context,
+        book: Book,
+        size: Int,
+        onReady: ((Bitmap) -> Unit)? = null,
+    ): Bitmap? {
+        if (size <= 0) return null
+        val first = renderDetailSnapshot(context, book, size) ?: return null
+        val callback = onReady ?: return first
+        val handler = Handler(Looper.getMainLooper())
+        // 名字层要等内部协程生成（有 160ms 节流），重渲染两次把带字的版本换上去
+        for (delay in longArrayOf(240L, 560L)) {
+            handler.postDelayed({
+                renderDetailSnapshot(context, book, size)?.let(callback)
+            }, delay)
+        }
+        return first
+    }
+
+    /** 离屏渲染详情页那张 3:4 封面，当成一张普通封面图返回。 */
+    private fun renderDetailSnapshot(context: Context, book: Book, size: Int): Bitmap? {
+        if (size <= 0) return null
+        // 用 applicationContext 加载，离屏 View 不依赖 Activity 生命周期
+        val safeContext = context.applicationContext ?: context
+        return runCatching {
+            val height = size * 4 / 3
+            val view = CoverImageView(safeContext).apply {
+                layoutParams = ViewGroup.LayoutParams(size, height)
+                load(book)
+                setImageDrawable(defaultDrawable)
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, size, height)
+            val full = Bitmap.createBitmap(size, height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(full))
+            // 输出 3:4 的图片，和普通封面一样交给 CircleImageView 自己 CENTER_CROP 铺满圆
+            full
+        }.getOrNull()
     }
 
     /**
