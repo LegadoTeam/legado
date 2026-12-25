@@ -339,7 +339,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ImmersiveListenActivity.EXTRA_COVER_ROTATION,
                 Float.NaN,
             )
-            if (angle != null && angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
+            // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
+            // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
             if (data?.getBooleanExtra(
                     ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
@@ -861,10 +862,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
         if (returningFromImmersive) {
-            // 两端角度先对齐再开始过渡，避免过渡按旧角度采样
-            ImmersiveListenActivity.lastReturnAngle.let { angle ->
-                if (angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
-            }
+            // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
             ImmersiveListenActivity.lastReturnAngle = Float.NaN
             aloudControls.onReturnFromImmersive()
             handler.removeCallbacks(coverReturnFallback)
