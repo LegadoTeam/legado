@@ -8,6 +8,67 @@ import org.junit.Test
 
 class LocalBookTableTest {
     @Test
+    fun inlineDisplayTablesKeepCellBoundariesAndSourceVerificationAlongsideHtmlTables() {
+        for (keepEntities in listOf(false, true)) {
+            val body = Jsoup.parse(
+                """
+                <p>上文</p>
+                <div style="border:1px solid; DISPLAY : TABLE ;">
+                  <div style=" display:table-row">
+                    <span style="display: table-cell"><strong>1&#x2009;000</strong></span>
+                    <span style="display:table-cell; text-align:right">kg</span>
+                  </div>
+                  <div style="display:table-row">
+                    <div style="display:table-cell"></div><div style="display:table-cell">C</div>
+                  </div>
+                </div>
+                <table><tr><td>D</td><td>E</td></tr></table>
+                <p>││C│</p><p>下文</p>
+                """.trimIndent()
+            ).body()
+            val source = LocalBookTable.preserve(body.select(LocalBookTable.CANDIDATES), keepEntities)
+            assertEquals(listOf("│1000│kg│", "││C│", "│D│E│"), source)
+            val lines = HtmlFormatter.formatKeepImg(body.outerHtml()).trim().lines().map { it.trim() }
+            assertEquals(listOf("上文") + source + listOf("││C│", "下文"), lines)
+            assertEquals(setOf("│1000│kg│", "│D│E│"), LocalBookTable.verifiedRows(lines, "") { source })
+        }
+    }
+
+    @Test
+    fun ambiguousOrUnsupportedInlineTablesLeaveTheWholeDomIntact() {
+        val cell = """<span style="display:table-cell">A</span>"""
+        val row = """<div style="display:table-row">$cell$cell</div>"""
+        val table = """<div style="display:table">$row</div>"""
+        val html = "<table><tr><td>A</td><td>B</td></tr></table>"
+        for (markup in listOf(
+            table.replaceFirst("display:table", "--display:table"),
+            table.replaceFirst("display:table", "display:inline-table"),
+            table.replaceFirst("display:table", "display:table;display:block"),
+            table.replaceFirst("display:table", "content:';display:table;'"),
+            table.replaceFirst("display:table", "/*;display:table;*/"),
+            table.replaceFirst("<div", "<div role=\"presentation\""),
+            table.replace(row, "正文$row"),
+            table.replace("table-row", "table-row-group"),
+            table.replace(row, row + row.replaceFirst(cell, "")),
+            table.replace(row, row + row.replaceFirst(cell, "正文$cell")),
+            table.replaceFirst("table-cell", "block"),
+            table.replaceFirst(">A<", ">A<br>B<"),
+            table.replaceFirst(">A<", "><img src=\"cover.png\"><"),
+            table.replaceFirst(">A<", ">A│B<"),
+            table.replaceFirst(">A<", ">$cell<"),
+            table.replaceFirst(">A<", ">$table<"),
+            table.replaceFirst(">A<", ">$html<"),
+            html.replaceFirst(">A<", ">$table<")
+        )) {
+            val body = Jsoup.parse(markup).body()
+            val original = body.outerHtml()
+            val source = LocalBookTable.preserve(body.select(LocalBookTable.CANDIDATES))
+            assertEquals(markup, emptyList<String>(), source)
+            assertEquals(markup, original, body.outerHtml())
+        }
+    }
+
+    @Test
     fun formattedNumbersKeepTheirGridWithoutMatchingIdenticalProse() {
         for (keepEntities in listOf(false, true)) {
             val body = Jsoup.parse(
