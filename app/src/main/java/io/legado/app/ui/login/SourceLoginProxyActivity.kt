@@ -33,6 +33,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.legado.app.help.http.WebViewProxyController
+import io.legado.app.help.http.hasAuthentication
 import io.legado.app.help.http.parseProxyConfig
 import io.legado.app.help.webView.WebViewRequestConfig
 import io.legado.app.help.webView.toWebViewRequestConfig
