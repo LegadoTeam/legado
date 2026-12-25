@@ -50,8 +50,12 @@ object BitmapUtils {
      * @return
      */
     @Throws(IOException::class)
-    fun decodeBitmap(path: String, width: Int, height: Int? = null): Bitmap? {
-        val isHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifPath(path)
+    fun decodeBitmap(path: String, width: Int, height: Int? = null): Bitmap? =
+        decodeBookBitmap(path, path, width, height)
+
+    @Throws(IOException::class)
+    internal fun decodeBookBitmap(path: String, src: String, width: Int, height: Int? = null): Bitmap? {
+        val isHeif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifImage(path, src)
         if (isHeif) {
             decodeBitmapWithImageDecoder(File(path), width, height)?.let { return it }
         }
@@ -75,8 +79,10 @@ object BitmapUtils {
     /**
      * 获取图片尺寸。BitmapFactory 不认识的格式（例如 HEIF/HEIC）交给系统解码器探测。
      */
+    fun getImageSize(path: String): Size? = getBookImageSize(path, path)
+
     @Synchronized
-    fun getImageSize(path: String): Size? {
+    internal fun getBookImageSize(path: String, src: String): Size? {
         val file = File(path)
         imageSizeCache.get(path)?.takeIf { it.matches(file) }?.let { return it.size }
         val size = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isHeifPath(path)) {
@@ -84,9 +90,12 @@ object BitmapUtils {
                 ?: decodeImageSizeWithImageDecoder(file)
                 ?: readImageSizeWithBitmapFactory(file)
         } else {
+            // Keep the inexpensive bounds probe for existing .jpg caches. A source
+            // hint only changes the fallback when that probe cannot read the file.
             readImageSizeWithBitmapFactory(file)
                 ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    decodeImageSizeWithImageDecoder(file)
+                    val hint = if (hasHeifSourceHint(path, src)) readHeifImageSize(file) else null
+                    hint ?: decodeImageSizeWithImageDecoder(file)
                 } else {
                     null
                 }
@@ -174,6 +183,14 @@ object BitmapUtils {
         }
     }
 
+    // A slash inside a signed query can leave an existing HEIF cache file named .jpg.
+    // Use the original path as a format hint without changing the cache key or the URL.
+    internal fun isHeifImage(path: String, src: String): Boolean =
+        isHeifPath(path) || hasHeifSourceHint(path, src)
+
+    private fun hasHeifSourceHint(path: String, src: String): Boolean =
+        src !== path && !src.startsWith("data:", true) && isHeifPath(src)
+
     internal fun isHeifPath(path: String): Boolean {
         val cleanPath = path.substringBefore('?').substringBefore('#')
         return cleanPath.endsWith(".heic", ignoreCase = true) ||
@@ -231,8 +248,10 @@ object BitmapUtils {
         val limit = length.coerceIn(0, bytes.size)
         if (limit < 20) return null
         var best: Pair<Int, Int>? = null
-        for (typeOffset in 4..(limit - 20)) {
-            if (!asciiEquals(bytes, typeOffset, "ispe")) continue
+        // The type starts four bytes into the box. Include a box ending exactly
+        // at the scan boundary and avoid a string comparison at every byte.
+        for (typeOffset in 4..(limit - 16)) {
+            if (bytes[typeOffset] != 'i'.code.toByte() || !asciiEquals(bytes, typeOffset, "ispe")) continue
             val boxStart = typeOffset - 4
             val boxSize = readUInt32(bytes, boxStart, limit)
             if (boxSize < 20L || boxSize == 1L || boxStart.toLong() + boxSize > limit) continue

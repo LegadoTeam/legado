@@ -176,7 +176,7 @@ object ImageProvider {
         bookSource: BookSource?
     ): Size {
         val file = cacheImage(book, src, bookSource)
-        BitmapUtils.getImageSize(file.absolutePath)?.let { return it }
+        BitmapUtils.getBookImageSize(file.absolutePath, src)?.let { return it }
         run {
             //svg size
             val size = SvgUtils.getSize(file.absolutePath)
@@ -210,7 +210,7 @@ object ImageProvider {
         val cacheBitmap = getNotRecycled(vFile.absolutePath)
         if (cacheBitmap != null) return cacheBitmap
         return kotlin.runCatching {
-            val bitmap = BitmapUtils.decodeBitmap(vFile.absolutePath, width, height)
+            val bitmap = BitmapUtils.decodeBookBitmap(vFile.absolutePath, src, width, height)
                 ?: SvgUtils.createBitmap(vFile.absolutePath, width, height)
                 ?: throw NoStackTraceException(appCtx.getString(R.string.error_decode_bitmap))
             put(vFile.absolutePath, bitmap)
