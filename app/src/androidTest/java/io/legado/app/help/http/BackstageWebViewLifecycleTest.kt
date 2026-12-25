@@ -33,6 +33,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -83,6 +84,71 @@ class BackstageWebViewLifecycleTest {
                 withContext(Dispatchers.Main) { disposeForTest(request) }
             }
         }
+    }
+
+    @Test
+    fun overlappingRulesKeepTheirOwnResultWhenTheSecondPageFinishesFirst() = runBlocking {
+        val firstLoading = CompletableDeferred<Unit>()
+        val releaseFirst = CountDownLatch(1)
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri == "/wait.js") {
+                    firstLoading.complete(Unit)
+                    releaseFirst.await(30, TimeUnit.SECONDS)
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/javascript", "void 0;")
+            }
+        }
+        val savedDiskResult = appDb.cacheDao.get("webview_result")
+        val savedMemoryResult = CacheManager.getFromMemory("webview_result")
+        server.start()
+        val url = "http://127.0.0.1:${server.listeningPort}/page"
+        fun page(label: String, size: Int, html: String) = BackstageWebView(
+            url = url,
+            html = html,
+            isRule = true,
+            result = JSONObject().put("label", label).put("body", "书".repeat(size)).toString(),
+            javaScript = """
+                var parsed = JSON.parse(window.result);
+                [typeof window.result, parsed.label, parsed.body.length, typeof cache.getFromMemory].join('|');
+            """.trimIndent(),
+            timeout = 30_000
+        )
+        val first = page("first", 131_072, """<html><script src="/wait.js"></script></html>""")
+        val second = page("second", 2, OLD_HTML)
+        val slow = async(Dispatchers.Default) { first.getStrResponse() }
+        try {
+            withTimeout(TIMEOUT) { firstLoading.await() }
+            assertEquals("string|second|2|function", withTimeout(TIMEOUT) { second.getStrResponse() }.body)
+            assertTrue("First page finished before its script was released", slow.isActive)
+            releaseFirst.countDown()
+            assertEquals("string|first|131072|function", withTimeout(TIMEOUT) { slow.await() }.body)
+            awaitMainCondition("Completed rules retained a WebView") {
+                leaseOf(first) == null && leaseOf(second) == null
+            }
+            assertEquals(savedDiskResult, appDb.cacheDao.get("webview_result"))
+            assertEquals(savedMemoryResult, CacheManager.getFromMemory("webview_result"))
+        } finally {
+            releaseFirst.countDown()
+            slow.cancelAndJoin()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun ordinaryHtmlDoesNotExposeRuleResultsOrTheCacheBridge() = runBlocking {
+        val response = BackstageWebView(
+            url = OLD_URL,
+            html = OLD_HTML,
+            isRule = false,
+            result = "not a rule",
+            javaScript = """
+                [typeof window.result, typeof window.${WebJsExtensions.nameRuleResult},
+                 typeof window.${WebJsExtensions.nameCache}].join('|');
+            """.trimIndent(),
+            timeout = TIMEOUT
+        ).getStrResponse()
+        assertEquals("undefined|undefined|undefined", response.body)
     }
 
     @Test
@@ -219,8 +285,6 @@ class BackstageWebViewLifecycleTest {
     }
 
     private suspend fun assertCancelledCallbacksAreIsolated(sniffer: Boolean) {
-        val savedDiskResult = appDb.cacheDao.get("webview_result")
-        val savedMemoryResult = CacheManager.getFromMemory("webview_result")
         val request = BackstageWebView(
             url = OLD_URL,
             html = OLD_HTML,
@@ -257,6 +321,9 @@ class BackstageWebViewLifecycleTest {
             withContext(Dispatchers.Main) { oldTask.run() }
             assertTrue("The retained native script must work while its request owns the view",
                 evaluate(original.realWebView, "window.staleRuns").toInt() >= 1)
+            if (!sniffer) {
+                assertEquals("\"obsolete-result\"", evaluate(original.realWebView, "window.result"))
+            }
             result.cancelAndJoin()
             withContext(Dispatchers.Main) { assertNull(leaseOf(request)) }
             awaitMainCondition("Cancelled WebView was not recycled") { !original.isInUse }
@@ -268,6 +335,10 @@ class BackstageWebViewLifecycleTest {
                 }
             }
             loadBorrowerPage(next.realWebView)
+            assertEquals(
+                "\"undefined\"",
+                evaluate(next.realWebView, "typeof window.${WebJsExtensions.nameRuleResult}")
+            )
             assertEquals("[0,\"borrower\"]", evaluate(next.realWebView, "[window.staleRuns, window.result]"))
             val cleared = withContext(Dispatchers.Main) {
                 val wasCleared = !handlerOf(request).hasCallbacks(oldTask)
@@ -291,10 +362,6 @@ class BackstageWebViewLifecycleTest {
                 disposeForTest(request)
                 borrowed?.let { WebViewPool.release(it) }
             }
-            if (savedDiskResult == null) appDb.cacheDao.delete("webview_result")
-            else appDb.cacheDao.insert(savedDiskResult)
-            if (savedMemoryResult == null) CacheManager.deleteMemory("webview_result")
-            else CacheManager.putMemory("webview_result", savedMemoryResult)
         }
     }
 
