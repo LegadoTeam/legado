@@ -237,6 +237,7 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
         groupsLiveData?.removeObservers(viewLifecycleOwner)
         groupsLiveData = appDb.bookGroupDao.show.apply {
             observe(viewLifecycleOwner) {
+                if (!isAdded) return@observe
                 upGroup(it)
             }
         }
@@ -248,6 +249,7 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
 
     override fun observeLiveBus() {
         viewModel.addBookProgressLiveData.observe(this) { count ->
+            if (!isAdded || count == null) return@observe
             if (count < 0) {
                 waitDialog.dismiss()
             } else {
@@ -276,6 +278,7 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
 
     @SuppressLint("InflateParams")
     fun configBookshelf() {
+        if (!isAdded || context == null || layoutInflater == null) return
         alert(titleResource = R.string.bookshelf_layout) {
             var bookshelfLayout = AppConfig.bookshelfLayout
             var bookshelfSort = AppConfig.bookshelfSort

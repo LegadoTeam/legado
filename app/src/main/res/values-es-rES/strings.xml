@@ -743,7 +743,7 @@
     <string name="auto_page_speed">Velocidad de desplazamiento automático</string>
     <string name="sort_by_url">Ordenar por URL</string>
     <string name="backup_summary">Respalde en simultáneo vía local y WebDav</string>
-    <string name="restore_summary">Restaure primero desde WebDAV, haga clic en restaurar desde la ubicación del respaldo</string>
+    <string name="restore_summary">Elegir restaurar desde WebDAV o desde la copia de seguridad local</string>
     <string name="import_old_summary">Seleccione una carpeta de respaldo heredada</string>
     <string name="enabled">Activado</string>
     <string name="disabled">Desactivado</string>
