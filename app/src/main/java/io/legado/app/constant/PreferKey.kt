@@ -330,4 +330,7 @@ object PreferKey {
     const val editAutoComplete = "editAutoComplete"
     const val showBoardLine = "showBoardLine"
     const val bottomBarSkin = "bottomBarSkin"
+    const val importingGroupName = "importingGroupName"
+    const val importFailedGroupName = "importFailedGroupName"
+    const val importGroupOrderPlaced = "importGroupOrderPlaced"
 }

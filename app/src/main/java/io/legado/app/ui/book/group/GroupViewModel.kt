@@ -43,6 +43,9 @@ class GroupViewModel(application: Application) : BaseViewModel(application) {
 
     fun delGroup(bookGroup: BookGroup, finally: () -> Unit) {
         execute {
+            require(bookGroup.groupId > 0 || bookGroup.groupId == Long.MIN_VALUE) {
+                "系统分组不可删除"
+            }
             appDb.bookGroupDao.delete(bookGroup)
             appDb.bookDao.removeGroup(bookGroup.groupId)
         }.onFinally {

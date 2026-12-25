@@ -44,7 +44,6 @@ import androidx.test.runner.lifecycle.Stage
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -55,6 +54,8 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.rule.SearchRule
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.isImportFailed
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.removeLocalUriCache
 import io.legado.app.help.config.AppConfig
@@ -183,22 +184,30 @@ class SharedFileImportTest {
         sources.add(source)
         appDb.bookSourceDao.insert(source)
         val file = File(directory, "renamed-list.json").apply {
-            writeText(GSON.toJson(listOf(mapOf("name" to name, "author" to author, "intro" to "intro"))))
+            writeText(GSON.toJson(listOf(
+                mapOf("name" to name, "author" to author, "intro" to "intro"),
+                mapOf("name" to missing, "author" to author),
+            )))
         }
         try {
             launchShare(file, "application/json").use { scenario ->
                 awaitDialog(scenario)
-                onView(withText(R.string.import_bookshelf)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.book_list_import_preview)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText("$missing · $author")).inRoot(isDialog()).perform(click())
+                onView(withText("$missing · $author")).inRoot(isDialog()).check(matches(not(isChecked())))
                 assertFalse(appDb.bookDao.has(name, author))
                 assertEquals(0, requests.get())
                 scenario.recreate()
                 awaitDialog(scenario)
-                onView(withText(R.string.import_bookshelf)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText("$missing · $author")).inRoot(isDialog()).check(matches(not(isChecked())))
+                onView(withText("$name · $author")).inRoot(isDialog()).check(matches(isChecked()))
+                assertEquals(0, requests.get())
+                assertFalse(appDb.bookDao.has(name, author))
                 screenshot("share-bookshelf-confirmation")
-                lateinit var model: FileAssociationViewModel
-                scenario.onActivity { model = ViewModelProvider(it)[FileAssociationViewModel::class.java] }
-                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
-                await { model.importedData.value == true }
+                onView(withId(R.id.tv_ok)).inRoot(isDialog()).perform(click())
+                await { appDb.bookDao.getBook(name, author)?.isImportPending == false }
+                assertFalse(appDb.bookDao.has(missing, author))
+                await { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
                 val book = checkNotNull(appDb.bookDao.getBook(name, author))
                 books.add(book)
                 assertEquals("${source.bookSourceUrl}/book/$id", book.bookUrl)
@@ -215,9 +224,15 @@ class SharedFileImportTest {
                     mapOf("name" to name, "author" to author))))
                 launchShare(file, "application/json").use { scenario ->
                     awaitDialog(scenario)
-                    onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
-                    await { appDb.bookDao.has(name, author) && AppLog.logs.any { it.second.contains(missing) } }
-                    assertFalse(appDb.bookDao.has(missing, author))
+                    onView(withId(R.id.tv_ok)).inRoot(isDialog()).perform(click())
+                    await {
+                        appDb.bookDao.getBook(name, author)?.isImportPending == false &&
+                            appDb.bookDao.getBook(missing, author)?.isImportFailed == true
+                    }
+                    val failed = checkNotNull(appDb.bookDao.getBook(missing, author))
+                    books.add(failed)
+                    assertFalse(failed.canUpdate)
+                    assertTrue(failed.bookUrl.startsWith("legado-importing://"))
                     assertTrue(requests.get() >= 2)
                     assertEquals(source.bookSourceUrl, appDb.bookDao.getBook(name, author)!!.origin)
                 }

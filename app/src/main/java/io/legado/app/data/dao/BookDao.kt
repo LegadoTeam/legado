@@ -37,6 +37,8 @@ interface BookDao {
             BookGroup.IdLocalNone -> flowLocalNoGroup()
             BookGroup.IdVideo -> flowVideo()
             BookGroup.IdError -> flowUpdateError()
+            BookGroup.IdImporting -> flowImporting()
+            BookGroup.IdImportFailed -> flowImportFailed()
             else -> flowByUserGroup(groupId)
         }.map { list ->
             list.filterNot { it.isNotShelf }
@@ -53,7 +55,10 @@ interface BookDao {
     )
     fun flowRoot(): Flow<List<Book>>
 
-    @Query("SELECT * FROM books order by durChapterTime desc")
+    @Query(
+        "SELECT * FROM books WHERE type & ${BookType.importing} = 0 " +
+            "AND type & ${BookType.importFailed} = 0 order by durChapterTime desc"
+    )
     fun flowAll(): Flow<List<Book>>
 
     @Query(
@@ -67,21 +72,35 @@ interface BookDao {
     )
     fun flowBookshelfBooks(): Flow<List<BookshelfBook>>
 
-    @Query("SELECT origin FROM books WHERE type & ${BookType.notShelf} = 0 AND type & ${BookType.local} = 0")
+    @Query(
+        "SELECT origin FROM books WHERE type & ${BookType.notShelf} = 0 " +
+            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0 " +
+            "AND type & ${BookType.local} = 0"
+    )
     fun flowBookshelfSourceOrigins(): Flow<List<String>>
 
-    @Query("SELECT * FROM books WHERE type & ${BookType.audio} > 0")
+    @Query(
+        "SELECT * FROM books WHERE type & ${BookType.audio} > 0 " +
+            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0"
+    )
     fun flowAudio(): Flow<List<Book>>
 
-    @Query("SELECT * FROM books WHERE type & ${BookType.video} > 0")
+    @Query(
+        "SELECT * FROM books WHERE type & ${BookType.video} > 0 " +
+            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0"
+    )
     fun flowVideo(): Flow<List<Book>>
 
-    @Query("SELECT * FROM books WHERE type & ${BookType.local} > 0")
+    @Query(
+        "SELECT * FROM books WHERE type & ${BookType.local} > 0 " +
+            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0"
+    )
     fun flowLocal(): Flow<List<Book>>
 
     @Query(
         """
         select * from books where type & ${BookType.audio} = 0 and type & ${BookType.local} = 0 and type & ${BookType.video} = 0
+        and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0
         and ((SELECT sum(groupId) FROM book_groups where groupId > 0) & `group`) = 0
         """
     )
@@ -90,19 +109,48 @@ interface BookDao {
     @Query(
         """
         select * from books where type & ${BookType.local} > 0
+        and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0
         and ((SELECT sum(groupId) FROM book_groups where groupId > 0) & `group`) = 0
         """
     )
     fun flowLocalNoGroup(): Flow<List<Book>>
 
-    @Query("SELECT * FROM books WHERE (`group` & :group) > 0")
+    @Query(
+        "SELECT * FROM books WHERE (`group` & :group) > 0 " +
+            "AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0"
+    )
     fun flowByUserGroup(group: Long): Flow<List<Book>>
 
-    @Query("SELECT * FROM books WHERE name like '%'||:key||'%' or author like '%'||:key||'%'")
+    @Query(
+        "SELECT * FROM books WHERE (name like '%'||:key||'%' or author like '%'||:key||'%') " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
+    )
     fun flowSearch(key: String): Flow<List<Book>>
 
-    @Query("SELECT * FROM books where type & ${BookType.updateError} > 0 order by durChapterTime desc")
+    @Query(
+        "SELECT * FROM books where type & ${BookType.updateError} > 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0 " +
+            "order by durChapterTime desc"
+    )
     fun flowUpdateError(): Flow<List<Book>>
+
+    @Query(
+        "SELECT * FROM books where type & ${BookType.importing} > 0 " +
+            "order by durChapterTime desc"
+    )
+    fun flowImporting(): Flow<List<Book>>
+
+    @Query(
+        "SELECT * FROM books where type & ${BookType.importFailed} > 0 " +
+            "order by durChapterTime desc"
+    )
+    fun flowImportFailed(): Flow<List<Book>>
+
+    @Query("SELECT * FROM books where type & ${BookType.importing} > 0")
+    fun getImportingBooks(): List<Book>
+
+    @Query("SELECT * FROM books where type & ${BookType.importFailed} > 0")
+    fun getImportFailedBooks(): List<Book>
 
     @Query("SELECT * FROM books WHERE (`group` & :group) > 0")
     fun getBooksByGroup(group: Long): List<Book>
@@ -136,21 +184,29 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE name = :name and origin = :origin")
     fun getBookByOrigin(name: String, origin: String): Book?
 
-    @get:Query("select count(bookUrl) from books where (SELECT sum(groupId) FROM book_groups)")
+    @get:Query(
+        "select count(bookUrl) from books " +
+            "where (SELECT sum(groupId) FROM book_groups) & `group` = 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
+    )
     val noGroupSize: Int
 
-    @get:Query("SELECT * FROM books where type & ${BookType.local} = 0")
+    @get:Query(
+        "SELECT * FROM books where type & ${BookType.local} = 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
+    )
     val webBooks: List<Book>
 
-    @get:Query("SELECT * FROM books where type & ${BookType.local} = 0 and canUpdate = 1")
+    @get:Query(
+        "SELECT * FROM books where type & ${BookType.local} = 0 and canUpdate = 1 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
+    )
     val hasUpdateBooks: List<Book>
 
     @get:Query("SELECT * FROM books")
     val all: List<Book>
 
-    @get:Query(
-        "SELECT * FROM books WHERE type & ${BookType.notShelf} = 0 ORDER BY `order`"
-    )
+    @get:Query("SELECT * FROM books WHERE type & ${BookType.notShelf} = 0 AND type & ${BookType.importing} = 0 AND type & ${BookType.importFailed} = 0 ORDER BY `order`")
     val allShelfByOrder: List<Book>
 
     @Query("SELECT bookUrl, name, origin, originName, type FROM books")
@@ -170,11 +226,16 @@ interface BookDao {
     @Query("SELECT * FROM books where type & :type > 0 and type & ${BookType.local} = 0")
     fun getByTypeOnLine(type: Int): List<Book>
 
-    @get:Query("SELECT * FROM books where type & ${BookType.text} > 0 ORDER BY durChapterTime DESC limit 1")
+    @get:Query(
+        "SELECT * FROM books where type & ${BookType.text} > 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0 " +
+            "ORDER BY durChapterTime DESC limit 1"
+    )
     val lastReadBook: Book?
 
     @get:Query(
         "SELECT * FROM books where type & ${BookType.notShelf} = 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0 " +
             "ORDER BY (durChapterIndex > 0 OR durChapterPos > 0) DESC, " +
             "durChapterTime DESC limit 1"
     )
@@ -189,13 +250,17 @@ interface BookDao {
     @get:Query("SELECT COUNT(*) FROM books")
     val allBookCount: Int
 
-    @Query("SELECT COUNT(*) FROM books where type & ${BookType.notShelf} = 0")
+    @Query(
+        "SELECT COUNT(*) FROM books where type & ${BookType.notShelf} = 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
+    )
     fun flowShelfBookCount(): Flow<Int>
 
     @get:Query(
         "SELECT count(*) FROM books where " +
             "(durChapterIndex > 0 OR durChapterPos > 0) " +
-            "and type & ${BookType.notShelf} = 0"
+            "and type & ${BookType.notShelf} = 0 " +
+            "and type & ${BookType.importing} = 0 and type & ${BookType.importFailed} = 0"
     )
     val readingCount: Int
 
@@ -223,6 +288,16 @@ interface BookDao {
     @Query("""select books.bookUrl from books inner join book_memos using (bookUrl)
         where books.name = :name and books.author = :author and books.bookUrl != :newBookUrl""")
     fun getReplacedMemoBookUrl(name: String, author: String, newBookUrl: String): String?
+
+    /**
+     * 「加入书架」时若与某本书单导入占位书同名同作者，(name, author) 唯一索引会让
+     * REPLACE 直接顶掉占位书。加入书架前先取出将被顶掉的占位书，插入后停掉它的后台搜索。
+     */
+    @Query(
+        "select bookUrl from books where name = :name and author = :author " +
+            "and bookUrl != :newBookUrl and type & ${BookType.importing} > 0"
+    )
+    fun getReplacedImportingBookUrl(name: String, author: String, newBookUrl: String): String?
 
     @Transaction
     fun insert(vararg book: Book) {
