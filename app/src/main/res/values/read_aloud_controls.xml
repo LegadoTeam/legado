@@ -3,7 +3,7 @@
     <string formatted="false" name="read_aloud_controls_realtime">显示朗读实时状态</string>
     <string formatted="false" name="read_aloud_controls_position">显示原进度/从本页控件</string>
     <string formatted="false" name="read_aloud_controls">朗读播放控件设置</string>
-<string formatted="false" name="read_aloud_controls_label_bg">显示控件文字底色</string>
+    <string formatted="false" name="read_aloud_controls_label_bg">显示控件文字底色</string>
     <string formatted="false" name="read_aloud_controls_pause">显示暂停/继续控件</string>
     <string formatted="false" name="read_aloud_controls_immersive">显示沉浸听书控件</string>
     <string formatted="false" name="read_aloud_controls_auto_hide">自动隐藏</string>
