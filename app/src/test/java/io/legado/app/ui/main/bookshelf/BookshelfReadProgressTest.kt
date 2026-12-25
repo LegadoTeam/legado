@@ -263,7 +263,14 @@ class BookshelfReadProgressTest {
         val query = source.substring(queryStart, propertyIndex)
 
         assertTrue(query.contains("type & \${BookType.notShelf} = 0"))
-        assertFalse(query.replace("BookType.notShelf", "").contains("BookType."))
+        assertTrue(query.contains("type & \${BookType.importing} = 0"))
+        assertTrue(query.contains("type & \${BookType.importFailed} = 0"))
+        assertFalse(
+            query.replace("BookType.notShelf", "")
+                .replace("BookType.importing", "")
+                .replace("BookType.importFailed", "")
+                .contains("BookType.")
+        )
         assertTrue(query.contains("durChapterIndex > 0 OR durChapterPos > 0"))
         assertTrue(query.contains("durChapterTime DESC limit 1"))
     }
@@ -277,7 +284,14 @@ class BookshelfReadProgressTest {
 
         assertTrue(query.contains("(durChapterIndex > 0 OR durChapterPos > 0)"))
         assertTrue(query.contains("and type & \${BookType.notShelf} = 0"))
-        assertFalse(query.replace("BookType.notShelf", "").contains("BookType."))
+        assertTrue(query.contains("and type & \${BookType.importing} = 0"))
+        assertTrue(query.contains("and type & \${BookType.importFailed} = 0"))
+        assertFalse(
+            query.replace("BookType.notShelf", "")
+                .replace("BookType.importing", "")
+                .replace("BookType.importFailed", "")
+                .contains("BookType.")
+        )
         assertFalse(query.contains("durChapterTime"))
     }
 

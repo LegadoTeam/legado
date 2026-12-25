@@ -96,8 +96,22 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
             when (rs.contentType()) {
                 "application/zip".toMediaType(),
                 "application/octet-stream".toMediaType() -> {
-                    rs.bytes()
+                    val bytes = rs.bytes()
+                    // 部分书源/书单服务器以 octet-stream 返回 JSON，按内容判断而非直接当作阅读配置
+                    if (looksLikeJsonBytes(bytes)) {
+                        val file = FileUtils.createFileIfNotExist(
+                            appCtx.externalCache,
+                            "download",
+                            "scheme_import_cache.json"
+                        )
+                        file.writeBytes(bytes)
+                        importJson(file.toUri())
+                        null
+                    } else {
+                        bytes
+                    }
                 }
+
                 else -> {
                     val inputStream = rs.byteStream()
                     val file = FileUtils.createFileIfNotExist(
@@ -123,6 +137,12 @@ class OnLineImportViewModel(app: Application) : BaseAssociationViewModel(app) {
                 it.localizedMessage ?: context.getString(R.string.unknown_error)
             )
         }
+    }
+
+    private fun looksLikeJsonBytes(bytes: ByteArray): Boolean {
+        val first = bytes.firstOrNull { it != ' '.code.toByte() && it != '\n'.code.toByte() &&
+            it != '\r'.code.toByte() && it != '\t'.code.toByte() } ?: return false
+        return first == '{'.code.toByte() || first == '['.code.toByte()
     }
 
 }

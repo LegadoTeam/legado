@@ -54,6 +54,7 @@ import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.BookCover
 import io.legado.app.model.AutoTask
 import io.legado.app.service.AutoTaskScheduler
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.ChineseUtils
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
@@ -109,6 +110,8 @@ class App : Application() {
             launch { installGmsTlsProvider(appCtx) }
             //初始化封面
             BookCover.toString()
+            //异常中断的书单导入转为导入失败，等待手动处理
+            launch { BookListImportCoordinator.recoverInterruptedImports() }
             //清除过期数据
             appDb.cacheDao.clearDeadline(System.currentTimeMillis())
             if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
