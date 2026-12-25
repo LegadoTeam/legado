@@ -109,7 +109,9 @@ class AutoTaskBatchInstrumentedTest {
         val b = AutoTaskRule()
         val legacy = AutoTaskRule()
         suspend fun script(task: AutoTaskRule, js: String): String? {
-            val run = AutoTaskRunner.runTask(context, task.copy(script = js))
+            val saved = task.copy(script = js, enable = false)
+            appDb.autoTaskRuleDao.upsert(saved)
+            val run = AutoTaskRunner.runTask(context, saved)
             assertTrue(run.error, run.success)
             return run.result
         }
@@ -141,6 +143,7 @@ class AutoTaskBatchInstrumentedTest {
         } finally {
             TaskCookieStore.configure(a.id, false)
             TaskCookieStore.configure(b.id, false)
+            appDb.autoTaskRuleDao.deleteByIds(listOf(a.id, b.id, legacy.id))
             CookieStore.removeCookie(url)
         }
     }
@@ -289,6 +292,40 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("", jar.getKey(url.toString(), "short"))
         } finally {
             TaskCookieStore.configure(id, false)
+        }
+    }
+
+    @Test
+    fun replacementBetweenQueueReadAndStartRejectsTheOldScript() = runBlocking(Dispatchers.IO) {
+        val url = "https://start-${UUID.randomUUID()}.invalid/"
+        val task = AutoTaskRule(
+            enable = false, name = "Queued script",
+            script = "cookie.setCookie('$url','sid=old'); 'executed'"
+        )
+        try {
+            val queued = AutoTask.upsert(task, context, isolateCookies = true)
+            val changed = queued.copy(script = "java.getCookie('$url','sid')")
+            val current = AutoTask.importRules(listOf(changed), context).single()
+            requireNotNull(AutoTask.loginSource(task.id)).cookieStore.setCookie(url, "sid=current")
+            assertFalse(AutoTaskRunner.runTask(context, queued, scheduled = true).success)
+            assertFalse(AutoTaskRunner.runTask(context, queued).success)
+            assertEquals("sid=current", requireNotNull(AutoTask.loginSource(task.id)).getCookie(url))
+            assertEquals("current", AutoTaskRunner.runTask(context, current).result)
+
+            val rescheduled = AutoTask.upsert(current.copy(cron = "5 * * * *"), context)
+            assertFalse(AutoTaskRunner.runTask(context, current, scheduled = true).success)
+            assertEquals("current", AutoTaskRunner.runTask(context, current).result)
+            assertEquals("current", AutoTaskRunner.runTask(
+                context, rescheduled.copy(comment = "Reordered", customOrder = 42), scheduled = true
+            ).result)
+
+            AutoTask.importRules(listOf(rescheduled.copy(loginUrl = url)), context)
+            assertFalse(AutoTaskRunner.runTask(context, rescheduled).success)
+            AutoTask.delete(listOf(task.id), context)
+            assertNull(AutoTask.loginSource(task.id))
+            assertFalse(AutoTaskRunner.runTask(context, rescheduled).success)
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
         }
     }
 
@@ -540,6 +577,7 @@ class AutoTaskBatchInstrumentedTest {
             )
         }
         try {
+            appDb.autoTaskRuleDao.upsert(slow.copy(enable = false), tail.copy(enable = false))
             isolated.putPrefBoolean(PreferKey.autoTaskService, true)
             assertTrue(AutoTaskRunner.runTask(context, tail).success)
             val startedAt = SystemClock.elapsedRealtime()
@@ -553,6 +591,7 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("tail", results[tail.id]?.result)
             assertFalse(AutoTaskCheckpoint.hasUnstarted(isolated))
         } finally {
+            appDb.autoTaskRuleDao.deleteByIds(listOf(slow.id, tail.id))
             prefs.edit().clear().commit()
         }
     }
