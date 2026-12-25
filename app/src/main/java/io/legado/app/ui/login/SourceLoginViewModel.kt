@@ -12,6 +12,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.getStoredLoginInfoMap
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.http.withoutProxyHeader
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.AutoTask
 import io.legado.app.model.ReadBook
@@ -22,6 +23,7 @@ class SourceLoginViewModel(application: Application) : BaseViewModel(application
 
     var source: BaseSource? = null
     var headerMap: Map<String, String> = emptyMap()
+    var proxy: String? = null
     var book: Book? = null
     var bookType: Int = 0
     var chapter: BookChapter? = null
@@ -67,9 +69,12 @@ class SourceLoginViewModel(application: Application) : BaseViewModel(application
                     }
                 }
             }
-            headerMap = runScriptWithContext {
+            val sourceHeaders = runScriptWithContext {
                 source?.getHeaderMap(true) ?: emptyMap()
             }
+            val (sourceProxy, webViewHeaders) = sourceHeaders.withoutProxyHeader()
+            proxy = sourceProxy
+            headerMap = webViewHeaders
             loginInfo = source?.getStoredLoginInfoMap() ?: mutableMapOf()
             source
         }.onSuccess {
