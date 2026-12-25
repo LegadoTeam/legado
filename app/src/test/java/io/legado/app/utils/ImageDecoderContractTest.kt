@@ -33,8 +33,9 @@ class ImageDecoderContractTest {
     fun `image consumers use decoder aware validation`() {
         val provider = projectFile("src/main/java/io/legado/app/model/ImageProvider.kt").readText()
         val bookHelp = projectFile("src/main/java/io/legado/app/help/book/BookHelp.kt").readText()
-        assertTrue(provider.contains("BitmapUtils.getImageSize(file.absolutePath)"))
-        assertTrue(bookHelp.contains("BitmapUtils.getImageSize(image.absolutePath)"))
+        assertTrue(provider.contains("BitmapUtils.getBookImageSize(file.absolutePath, src)"))
+        assertTrue(provider.contains("BitmapUtils.decodeBookBitmap(vFile.absolutePath, src, width, height)"))
+        assertTrue(bookHelp.contains("BitmapUtils.getBookImageSize(image.absolutePath, src)"))
         assertTrue(bookHelp.contains("BitmapUtils.isImage(bytes)"))
     }
 
@@ -69,6 +70,16 @@ class ImageDecoderContractTest {
     }
 
     @Test
+    fun `signed HEIF paths still select the decoder when the cache has a fallback suffix`() {
+        val cache = "/cache/1234.jpg"
+        assertTrue(BitmapUtils.isHeifImage(cache, "https://example.org/a.HEIC?token=a/b"))
+        assertTrue(BitmapUtils.isHeifImage(cache, "https://example.org/a.heif#page/1"))
+        assertTrue(BitmapUtils.isHeifImage("/cache/1234.heif", "https://example.org/image"))
+        assertFalse(BitmapUtils.isHeifImage(cache, "https://example.org/a.jpeg?preview=/x.heif"))
+        assertFalse(BitmapUtils.isHeifImage(cache, "https://example.org/a.webp#path/a.heic"))
+    }
+
+    @Test
     fun `heif dimensions can be read from the ispe metadata box`() {
         val bytes = ByteArray(64)
         writeUInt32(bytes, 16, 20)
@@ -78,6 +89,22 @@ class ImageDecoderContractTest {
         val dimensions = BitmapUtils.findHeifImageDimensions(bytes)
         assertEquals(1280, dimensions?.first)
         assertEquals(720, dimensions?.second)
+    }
+
+    @Test
+    fun `heif size probe accepts a complete last box but never a truncated one`() {
+        val bytes = ByteArray(48)
+        for ((offset, width) in listOf(0 to 320, 28 to 1024)) {
+            writeUInt32(bytes, offset, 20)
+            "ispe".toByteArray().copyInto(bytes, offset + 4)
+            writeUInt32(bytes, offset + 12, width)
+            writeUInt32(bytes, offset + 16, width / 2)
+        }
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes, 20))
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes, bytes.size - 1))
+        assertEquals(1024 to 512, BitmapUtils.findHeifImageDimensions(bytes))
+        writeUInt32(bytes, 28, 21)
+        assertEquals(320 to 160, BitmapUtils.findHeifImageDimensions(bytes))
     }
 
     private fun bytesWithBrand(brand: String): ByteArray {
