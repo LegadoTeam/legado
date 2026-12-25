@@ -2071,6 +2071,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         lifecycleScope.launch {
             binding.readView.upPageAnim(upRecorder)
             upBookmarkIndicator()
+            // 运行中切换动画后同步倒计时监听:切到墨水屏需挂上,切走需移除
+            upAutoPageCountdownBar()
         }
     }
 
