@@ -195,6 +195,7 @@ object AutoTask {
                 )
             }
             appDb.autoTaskRuleDao.upsert(value)
+            if (existing?.jsLib != value.jsLib) TaskCookieStore.retireLibrary(value.id)
             isolateCookies?.let { TaskCookieStore.configure(value.id, it) }
             value
         }

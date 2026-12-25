@@ -407,7 +407,7 @@ interface BaseSource : JsExtensions {
             error("refreshJSLib must be called on a background thread")
         }
         runBlocking {
-            remove(jsLib)
+            remove(jsLib, taskCookies)
         }
     }
 
