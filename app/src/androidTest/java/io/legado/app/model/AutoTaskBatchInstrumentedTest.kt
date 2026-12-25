@@ -26,6 +26,9 @@ import io.legado.app.help.http.TaskCookieRequest
 import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.help.http.cookieStore
 import io.legado.app.help.http.taskCookies
+import io.legado.app.help.source.clearSharedGlobalState
+import io.legado.app.help.source.getShareScope
+import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.autoTask.AutoTaskEditActivity
 import io.legado.app.ui.widget.TitleBar
@@ -50,6 +53,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -58,7 +62,9 @@ import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Formatter
 import java.util.logging.LogRecord
 
@@ -733,6 +739,205 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("refreshToc book source changed", failure?.message)
             assertEquals(switched.tocUrl, dao.getBook(snapshot.bookUrl)?.tocUrl)
             assertTrue(appDb.bookChapterDao.getChapterList(snapshot.bookUrl).isEmpty())
+        }
+    }
+
+    private val taskLibrary = """
+        // Unique library for this test: ${UUID.randomUUID()}
+        var taskBox = {count: 0};
+        var taskNext = (function() { var n = 0; return function() { return ++n; }; })();
+    """.trimIndent()
+    private val countScript = """
+        globalThis.taskTicks = (globalThis.taskTicks || 0) + 1;
+        [++taskBox.count, taskNext(), globalThis.taskTicks, globalThis === global].join('|');
+    """.trimIndent()
+
+    @Test
+    fun isolatedTaskLibrariesKeepObjectsClosuresAndGlobalsAcrossRuleEntries() {
+        val a = AutoTaskRule(enable = false, jsLib = taskLibrary)
+        val b = AutoTaskRule(enable = false, jsLib = taskLibrary, enabledCookieJar = false)
+        try {
+            TaskCookieStore.configure(a.id, true)
+            TaskCookieStore.configure(b.id, true)
+            val first = AutoTask.buildSource(a)
+            val manual = AutoTask.buildSource(b)
+            assertTrue(checkNotNull(first.taskCookies).automatic)
+            assertFalse(checkNotNull(manual.taskCookies).automatic)
+            // A normal source with the same key and library has no task scope.
+            val ordinary = BookSource(bookSourceUrl = first.getKey(), jsLib = taskLibrary)
+            assertEquals("1|1|1|true", first.evalJS(countScript))
+            assertEquals("1|1|1|true", manual.evalJS(countScript))
+            assertEquals("1|1|1|true", ordinary.evalJS(countScript))
+            assertEquals("2|2|2|true", AnalyzeRule(source = AutoTask.buildSource(a)).evalJS(countScript))
+            val url = AnalyzeUrl("https://task.invalid/", source = AutoTask.buildSource(b))
+            assertEquals("2|2|2|true", url.evalJS(countScript))
+            assertEquals("2|2|2|true", ordinary.copy().evalJS(countScript))
+
+            first.refreshJSLib()
+            assertEquals("1|1|1|true", first.evalJS(countScript))
+            assertEquals("3|3|3|true", manual.evalJS(countScript))
+            assertEquals("3|3|3|true", ordinary.evalJS(countScript))
+            ordinary.refreshJSLib()
+            assertEquals("1|1|1|true", ordinary.evalJS(countScript))
+            assertEquals("4|4|4|true", manual.evalJS(countScript))
+            manual.removeLoginHeader()
+            assertEquals("1|1|1|true", manual.evalJS(countScript))
+            assertEquals("2|2|2|true", first.evalJS(countScript))
+        } finally {
+            TaskCookieStore.configure(a.id, false)
+            TaskCookieStore.configure(b.id, false)
+            SharedJsScope.remove(taskLibrary)
+        }
+    }
+
+    @Test
+    fun isolatedLibraryFirstLoadIsSharedOnlyWithinTheTask() = runBlocking(Dispatchers.IO) {
+        val task = AutoTaskRule(enable = false, jsLib = taskLibrary)
+        try {
+            TaskCookieStore.configure(task.id, true)
+            val start = CompletableDeferred<Unit>()
+            val workers = List(4) {
+                async {
+                    val source = AutoTask.buildSource(task)
+                    start.await()
+                    checkNotNull(source.getShareScope())
+                }
+            }
+            start.complete(Unit)
+            val scopes = withTimeout(15_000) { workers.awaitAll() }
+            assertTrue(scopes.all { it === scopes.first() })
+            AutoTask.buildSource(task).clearSharedGlobalState()
+            assertTrue(AutoTask.buildSource(task).getShareScope() !== scopes.first())
+        } finally {
+            TaskCookieStore.configure(task.id, false)
+            SharedJsScope.remove(taskLibrary)
+        }
+    }
+
+    @Test
+    fun activeTaskLibrarySurvivesMoreThanSixteenOtherTasks() {
+        val tasks = List(18) { AutoTaskRule(enable = false, jsLib = taskLibrary) }
+        try {
+            tasks.forEach { TaskCookieStore.configure(it.id, true) }
+            val source = AutoTask.buildSource(tasks.first())
+            assertEquals("1|1|1|true", source.evalJS(countScript))
+            // Exercise the registry without keeping 17 extra JS engines resident.
+            tasks.drop(1).forEach { task ->
+                checkNotNull(AutoTask.buildSource(task).taskCookies).librarySlot("other")
+            }
+            assertEquals("2|2|2|true", AutoTask.buildSource(tasks.first()).evalJS(countScript))
+        } finally {
+            tasks.forEach { TaskCookieStore.configure(it.id, false) }
+        }
+    }
+
+    @Test
+    fun warmTaskLibraryDoesNotWaitForAnotherTasksDownload() = runBlocking(Dispatchers.IO) {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (requests.incrementAndGet() == 2) {
+                    started.countDown()
+                    release.await(15, TimeUnit.SECONDS)
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/javascript", taskLibrary)
+            }
+        }
+        server.start()
+        val url = "http://127.0.0.1:${server.listeningPort}/${UUID.randomUUID()}.js"
+        val library = """{"example":"$url"}"""
+        val a = AutoTaskRule(enable = false, jsLib = library)
+        val b = AutoTaskRule(enable = false, jsLib = library)
+        try {
+            TaskCookieStore.configure(a.id, true)
+            TaskCookieStore.configure(b.id, true)
+            val first = AutoTask.buildSource(a)
+            assertEquals("1|1|1|true", first.evalJS(countScript))
+            // Evict the downloaded file only. A already owns an evaluated copy.
+            SharedJsScope.remove(library)
+            val cold = async { AutoTask.buildSource(b).evalJS(countScript) }
+            try {
+                assertTrue(started.await(10, TimeUnit.SECONDS))
+                val warm = async { AutoTask.buildSource(a).evalJS(countScript) }
+                assertEquals("2|2|2|true", withTimeout(5_000) { warm.await() })
+            } finally {
+                release.countDown()
+            }
+            assertEquals("1|1|1|true", cold.await())
+            assertEquals(2, requests.get())
+        } finally {
+            release.countDown()
+            server.stop()
+            TaskCookieStore.configure(a.id, false)
+            TaskCookieStore.configure(b.id, false)
+            SharedJsScope.remove(library)
+        }
+    }
+
+    @Test
+    fun editingLibraryRetiresLateReadersWithoutDroppingTaskLogin() {
+        val task = AutoTaskRule(enable = false, script = "1", jsLib = taskLibrary)
+        val url = "https://edit-${UUID.randomUUID()}.invalid/"
+        try {
+            val saved = AutoTask.upsert(task, context, isolateCookies = true)
+            // Bind A, but let B finish its first evaluation before A touches the library.
+            val delayed = AutoTask.buildSource(saved)
+            delayed.cookieStore.setCookie(url, "sid=kept")
+            val edited = AutoTask.upsert(saved.copy(jsLib = "$taskLibrary\n// version B"), context)
+            val current = AutoTask.buildSource(edited)
+            assertEquals("1|1|1|true", current.evalJS(countScript))
+            assertThrows(IllegalStateException::class.java) { delayed.getShareScope() }
+            delayed.refreshJSLib()
+            delayed.cookieStore.setCookie(url, "sid=late")
+            delayed.removeLoginHeader()
+            val renamed = AutoTask.upsert(edited.copy(name = "New name"), context)
+            val next = AutoTask.buildSource(renamed)
+            assertEquals("sid=kept", next.cookieStore.getCookie(url))
+            assertEquals("2|2|2|true", next.evalJS(countScript))
+
+            // Returning to the same text must not revive a source from the first edit.
+            val restored = AutoTask.buildSource(AutoTask.upsert(saved, context))
+            assertEquals("1|1|1|true", restored.evalJS(countScript))
+            assertThrows(IllegalStateException::class.java) { delayed.getShareScope() }
+            delayed.clearSharedGlobalState()
+            assertEquals("2|2|2|true", restored.evalJS(countScript))
+            assertEquals("sid=kept", restored.cookieStore.getCookie(url))
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
+        }
+    }
+
+    @Test
+    fun retiredTaskSourcesCannotReadOrClearAReopenedOrReplacedLibrary() {
+        val task = AutoTaskRule(enable = false, script = "'old'", jsLib = taskLibrary)
+        val dao = appDb.autoTaskRuleDao
+        fun assertFresh(old: BookSource, current: BookSource) {
+            assertEquals("1|1|1|true", current.evalJS(countScript))
+            assertThrows(IllegalStateException::class.java) { old.evalJS(countScript) }
+            old.clearSharedGlobalState()
+            old.refreshJSLib()
+            assertEquals("2|2|2|true", current.evalJS(countScript))
+        }
+        try {
+            dao.upsert(task)
+            TaskCookieStore.configure(task.id, true)
+            val first = AutoTask.buildSource(task)
+            assertEquals("1|1|1|true", first.evalJS(countScript))
+            TaskCookieStore.configure(task.id, false)
+            assertThrows(IllegalStateException::class.java) { first.evalJS(countScript) }
+            TaskCookieStore.configure(task.id, true)
+            val reopened = AutoTask.buildSource(task)
+            assertFresh(first, reopened)
+
+            val replacement = task.copy(script = "'new'")
+            AutoTask.replaceRules(listOf(replacement)) { dao.upsert(replacement) }
+            assertFresh(reopened, AutoTask.buildSource(checkNotNull(dao.getById(task.id))))
+        } finally {
+            dao.deleteByIds(listOf(task.id))
+            TaskCookieStore.configure(task.id, false)
+            SharedJsScope.remove(taskLibrary)
         }
     }
 
