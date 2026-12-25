@@ -225,7 +225,8 @@ class EpubFile(var book: Book) : AutoCloseable {
             elements.select("rp, rt").remove()
         }
         if (!legacyBoundary) {
-            tableSources.remember(chapter.url, LocalBookTable.preserve(elements.select("table")))
+            val candidates = elements.select(LocalBookTable.CANDIDATES)
+            tableSources.remember(chapter.url, LocalBookTable.preserve(candidates))
         }
         val html = elements.outerHtml()
         return HtmlFormatter.formatKeepImg(html)
