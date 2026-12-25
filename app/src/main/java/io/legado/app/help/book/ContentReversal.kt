@@ -10,7 +10,8 @@ private val readerMarkup = Regex(
         "&(?:#\\d+|#x[\\da-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);",
     RegexOption.DOT_MATCHES_ALL,
 )
-private val richContentBoundary = Regex("${readerMarkup.pattern}|\\r\\n|\\r|\\n", RegexOption.DOT_MATCHES_ALL)
+private val lineBoundary = Regex("\\r\\n|\\r|\\n")
+private val richContentBoundary = Regex("${readerMarkup.pattern}|${lineBoundary.pattern}", RegexOption.DOT_MATCHES_ALL)
 private val mirroredSymbols = buildMap {
     "“”‘’【】()<>{}[]（）《》〈〉〖〗〔〕『』「」｛｝≤≥≦≧⊆⊇⊂⊃◢◣◤◥←→↖↗↙↘☜☞꧁꧂╭╮╰╯«»〝〞＜＞［］｢｣"
         .chunked(2).forEach { pair ->
@@ -19,13 +20,17 @@ private val mirroredSymbols = buildMap {
         }
 }
 
-internal fun reverseContentText(content: String): String = buildString(content.length) {
+internal fun reverseContentText(
+    content: String,
+    mirrorPlainTextByLine: Boolean = false,
+): String = buildString(content.length) {
     val richContent = readerMarkup.containsMatchIn(content)
+    val preserveLineOrder = richContent || mirrorPlainTextByLine
     fun appendReversed(start: Int, end: Int) {
         var textStart = start
         var textEnd = end
-        if (richContent && (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r')) {
-            // Keep paragraph indentation at the edge, not between text and its review bubble.
+        if (preserveLineOrder && (start == 0 || content[start - 1] == '\n' || content[start - 1] == '\r')) {
+            // Keep indentation and trailing whitespace at their respective edges.
             while (textStart < textEnd && content[textStart].isWhitespace()) textStart++
             while (textEnd > textStart && content[textEnd - 1].isWhitespace()) textEnd--
         }
@@ -39,14 +44,16 @@ internal fun reverseContentText(content: String): String = buildString(content.l
         append(content, textEnd, end)
     }
     var start = 0
-    // Rich content keeps paragraph boundaries too, so its review/image remains
-    // attached to the same paragraph. Unmarked text retains full reversal.
-    val boundaries = if (richContent) richContentBoundary.findAll(content)
-        else emptySequence()
-    for (markup in boundaries) {
-        appendReversed(start, markup.range.first)
-        append(markup.value)
-        start = markup.range.last + 1
+    // Rich content keeps its markup and paragraph boundaries in place.
+    val boundaries = when {
+        richContent -> richContentBoundary.findAll(content)
+        preserveLineOrder -> lineBoundary.findAll(content)
+        else -> emptySequence()
+    }
+    for (boundary in boundaries) {
+        appendReversed(start, boundary.range.first)
+        append(boundary.value)
+        start = boundary.range.last + 1
     }
     appendReversed(start, content.length)
 }

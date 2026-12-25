@@ -21,4 +21,9 @@
     <string formatted="false" name="read_aloud_controls_reset_summary">清除拖動位置；貼邊開啟時仍貼靠邊緣</string>
     <string name="read_aloud_back_short">原進度</string>
     <string name="read_aloud_here_short">從本頁</string>
+    <string name="system_speech_punctuation">系統朗讀斷句</string>
+    <string name="system_speech_punctuation_summary">適用於一般系統朗讀，下次播放時生效</string>
+    <string name="system_speech_punctuation_auto">自動</string>
+    <string name="system_speech_punctuation_sentence">按句末標點</string>
+    <string name="system_speech_punctuation_comma">按逗號和句末標點</string>
 </resources>

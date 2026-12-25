@@ -7,6 +7,7 @@ import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
+import io.legado.app.constant.PreferKey
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
@@ -18,6 +19,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.buildMainHandler
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.getPrefString
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
@@ -146,6 +148,9 @@ class TTSReadAloudService : BaseReadAloudService() {
         val queuedUnits = readAloudUnits
         val speechChapter = textChapter ?: return
         val splitByPage = readAloudByPage
+        val punctuation = if (splitByPage) SystemSpeechPunctuation.AUTO else {
+            SystemSpeechPunctuation.fromPreference(getPrefString(PreferKey.systemSpeechPunctuation))
+        }
         speakJob = execute {
             val pageStarts = if (splitByPage) emptyList() else speechChapter.pages.map { it.chapterPosition }
             LogUtils.d(TAG, "朗读列表大小 ${contentList.size}")
@@ -164,8 +169,12 @@ class TTSReadAloudService : BaseReadAloudService() {
                 val textEnd = chunkStart + text.length
                 // Range-less engines can follow the next punctuation without advancing the paragraph.
                 while (chunkStart < textEnd) {
+                    ensureActive()
                     val chunkEnd = unit.chapterPosition + unit.systemSpeechChunkEnd(
-                        chunkStart - unit.chapterPosition, TextToSpeech.getMaxSpeechInputLength(), pageStarts
+                        chunkStart - unit.chapterPosition,
+                        TextToSpeech.getMaxSpeechInputLength(),
+                        pageStarts,
+                        punctuation,
                     )
                     val chunk = paragraphText.substring(
                         chunkStart - unit.chapterPosition, chunkEnd - unit.chapterPosition
