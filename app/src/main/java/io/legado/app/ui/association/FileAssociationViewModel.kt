@@ -18,8 +18,8 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.help.storage.Restore
-import io.legado.app.help.storage.selectedBackupFileNames
-import io.legado.app.ui.main.bookshelf.importBookshelfJson
+import io.legado.app.help.storage.isBackupRootEntry
+import io.legado.app.ui.main.bookshelf.loadBookList
 import io.legado.app.ui.book.import.local.ImportBook
 import io.legado.app.utils.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -50,6 +50,7 @@ class FileAssociationViewModel(application: Application, private val savedState:
     val notSupportedLiveData = MutableLiveData<FileDoc?>()
     val importingData = MutableLiveData(false)
     val importedData = MutableLiveData(false)
+    val bookListPreviewLive = MutableLiveData<List<io.legado.app.ui.main.bookshelf.BookListItem>>(emptyList())
     private var sharedImportFile: File? = null
     private var initialIntentDispatched = false
 
@@ -141,12 +142,14 @@ class FileAssociationViewModel(application: Application, private val savedState:
 
     private suspend fun dispatchFile(fileDoc: FileDoc, shared: Boolean = false) {
         if (fileDoc.name.matches(AppPattern.archiveFileRegex)) {
-            val backupNames = selectedBackupFileNames { true }.toSet()
-            val entries = if (fileDoc.name.endsWith(".zip", true)) {
-                ArchiveUtils.getArchiveFilesName(fileDoc) { it in backupNames || it.matches(bookFileRegex) }
-            } else emptyList()
-            // Backup archives contain records and media, never the local book files themselves.
-            if (entries.any { it in backupNames } && entries.none { it.matches(bookFileRegex) }) {
+            val entries = if (fileDoc.name.endsWith(".zip", ignoreCase = true)) {
+                ArchiveUtils.getArchiveFilesName(fileDoc) {
+                    isBackupRootEntry(it) || it.matches(bookFileRegex)
+                }
+            } else {
+                emptyList()
+            }
+            if (entries.any(::isBackupRootEntry) && entries.none { it.matches(bookFileRegex) }) {
                 successLive.postValue("backup" to fileDoc.uri.toString())
             } else {
                 prepareLocalBooks(listOf(fileDoc.uri), false)
@@ -156,16 +159,26 @@ class FileAssociationViewModel(application: Application, private val savedState:
         }
     }
 
-    fun importData(type: String, source: String) {
+    fun importData(type: String, source: String, backupPassword: String? = null) {
         if (importingData.value == true || importedData.value == true) return
         importingData.value = true
         execute {
             when (type) {
-                "bookshelf" -> importBookshelfJson(Uri.parse(source).readText(context), 0)
-                "backup" -> Restore.restoreOrThrow(context, Uri.parse(source))
+                "bookshelf" -> loadBookList(Uri.parse(source).readText(context))
+                "backup" -> {
+                    Restore.restoreOrThrow(context, Uri.parse(source), backupPassword = backupPassword)
+                    null
+                }
                 else -> error("Unsupported import")
             }
-        }.onSuccess {
+        }.onSuccess { preview ->
+            if (preview != null) {
+                if (preview.isEmpty()) {
+                    errorLive.value = context.getString(R.string.import_book_list_empty)
+                } else {
+                    bookListPreviewLive.postValue(preview)
+                }
+            }
             importedData.value = true
         }.onError {
             errorLive.value = it.localizedMessage ?: context.getString(R.string.wrong_format)
@@ -221,9 +234,8 @@ class FileAssociationViewModel(application: Application, private val savedState:
             val type = if (file.name.matches(jsFileRegex)) "bookSource"
             else kotlin.runCatching {
                 if (!file.inputStream().looksLikeJson()) return@runCatching null
-                val map = file.inputStream().use { jsonPath.parse(it).read<Map<String, *>>("$[0]") }
-                    ?: file.inputStream().use { jsonPath.parse(it).read("$") }
-                jsonImportType(map)
+                val map = readFirstJsonObject(file)
+                map?.let(::jsonImportType)
             }.getOrNull()
             type?.let { it to file }
         }

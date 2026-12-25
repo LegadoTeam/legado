@@ -9,6 +9,7 @@ import io.legado.app.databinding.ItemBookshelfGrid2Binding
 import io.legado.app.databinding.ItemBookshelfGridBinding
 import io.legado.app.databinding.ItemBookshelfGridGroup2Binding
 import io.legado.app.databinding.ItemBookshelfGridGroupBinding
+import io.legado.app.help.book.isImporting
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
@@ -117,7 +118,7 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
 
         private fun upRefresh(binding: ItemBookshelfGridBinding, item: Book) {
             binding.pbReadProgress.updateBookshelfReadProgress(item)
-            if (!item.isLocal && callBack.isUpdate(item.bookUrl)) {
+            if (item.isImporting || (!item.isLocal && callBack.isUpdate(item.bookUrl))) {
                 binding.bvUnread.invisible()
                 binding.rlLoading.visible()
             } else {
@@ -173,7 +174,7 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
 
         private fun upRefresh(binding: ItemBookshelfGrid2Binding, item: Book) {
             binding.pbReadProgress.updateBookshelfReadProgress(item)
-            if (!item.isLocal && callBack.isUpdate(item.bookUrl)) {
+            if (item.isImporting || (!item.isLocal && callBack.isUpdate(item.bookUrl))) {
                 binding.bvUnread.invisible()
                 binding.rlLoading.visible()
             } else {

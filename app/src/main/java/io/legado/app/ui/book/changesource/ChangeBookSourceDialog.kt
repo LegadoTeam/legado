@@ -28,6 +28,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.databinding.DialogBookChangeSourceBinding
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.elevation
@@ -436,8 +437,10 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     }
 
     override fun changeTo(searchBook: SearchBook) {
-        val oldBookType = callBack?.oldBook?.type ?: 0
-        if (searchBook.sameBookTypeLocal(oldBookType)) {
+        val oldBook = callBack?.oldBook
+        val oldBookType = oldBook?.type ?: 0
+        // 书单导入的占位书（导入中/导入失败）没有真实书源，手动点换源就是要换源，不再提示类型不一致
+        if (searchBook.sameBookTypeLocal(oldBookType) || oldBook?.isImportPending == true) {
             changeSource(searchBook)
         } else {
             if (typeMismatchDialog != null) return
