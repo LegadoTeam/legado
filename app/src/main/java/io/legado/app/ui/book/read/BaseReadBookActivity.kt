@@ -385,6 +385,7 @@ abstract class BaseReadBookActivity :
             PageAnim.simulationPageAnim to R.string.page_anim_simulation,
             PageAnim.scrollPageAnim to R.string.page_anim_scroll,
             PageAnim.noAnim to R.string.page_anim_none,
+            PageAnim.eInkPageAnim to R.string.page_anim_e_ink,
         )
         if (IReaderPageTurnEffect.isAvailable() || ReadBook.pageAnim() == PageAnim.ireaderPageAnim) {
             options.add(PageAnim.ireaderPageAnim to R.string.ireader_page_turn_option)
