@@ -2354,11 +2354,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         window.sharedElementExitTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
+            // 走 finishCoverReturn 而不是直接 onReturnSettled：
+            // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
             override fun onTransitionEnd(transition: Transition) {
-                aloudControls.onReturnSettled()
+                finishCoverReturn()
             }
             override fun onTransitionCancel(transition: Transition) {
-                aloudControls.onReturnSettled()
+                finishCoverReturn()
             }
             override fun onTransitionPause(transition: Transition) = Unit
             override fun onTransitionResume(transition: Transition) = Unit
