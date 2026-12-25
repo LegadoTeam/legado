@@ -1732,8 +1732,6 @@
     <string name="move_to_floating_bar">Move to floating bar</string>
     <string name="reader_menu_config">Customize reader menu</string>
     <string name="reader_menu_config_summary">Choose and reorder actions in the reader overflow menu</string>
-    <string name="mirror_plain_text_by_line">Mirror when reversing content</string>
-    <string name="mirror_plain_text_by_line_summary">When you tap Reverse content, mirror plain text line by line without changing line order or indentation.</string>
     <string name="reader_menu_more">More</string>
     <string name="reader_menu_all_features">All features</string>
     <string name="reader_menu_select_all">Show all actions</string>

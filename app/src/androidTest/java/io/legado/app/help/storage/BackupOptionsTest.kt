@@ -1305,7 +1305,6 @@ class BackupOptionsTest {
     @Test fun actualArchivePreservesReaderControlsIncludingExplicitFalse() = runBlocking(Dispatchers.IO) {
         val values = linkedMapOf<String, Any>(
             PreferKey.readPaddingLargeControls to true,
-            PreferKey.mirrorPlainTextByLine to true,
             PreferKey.readAloudControlsRealtime to false,
             PreferKey.readAloudControlsPause to false,
             PreferKey.readAloudControlsPosition to false,

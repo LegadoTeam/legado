@@ -197,7 +197,6 @@ object PreferKey {
     const val expandTextMenu = "expandTextMenu"
     const val textSelectMenuConfig = "textSelectMenuConfig"
     const val readerMenuConfig = "readerMenuConfig"
-    const val mirrorPlainTextByLine = "mirrorPlainTextByLine"
     const val doublePageHorizontal = "doubleHorizontalPage"
     const val readUrlOpenInBrowser = "readUrlInBrowser"
     const val defaultBookTreeUri = "defaultBookTreeUri"
