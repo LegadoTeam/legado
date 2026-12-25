@@ -20,5 +20,5 @@
     <string formatted="false" name="read_aloud_controls_reset">恢復預設位置</string>
     <string formatted="false" name="read_aloud_controls_reset_summary">清除拖動位置；貼邊開啟時仍貼靠邊緣</string>
     <string name="read_aloud_back_short">原進度</string>
-    <string name="read_aloud_here_short">從本頁聽</string>
+    <string name="read_aloud_here_short">從本頁</string>
 </resources>

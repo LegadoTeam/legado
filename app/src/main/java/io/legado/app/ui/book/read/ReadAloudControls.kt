@@ -747,7 +747,11 @@ class ReadAloudControls(
         val startSize = minOf(bounds[2], bounds[3]).toFloat()
         val startX = bounds[0] - parentPos[0] + (bounds[2] - startSize) / 2f
         val startY = bounds[1] - parentPos[1] + (bounds[3] - startSize) / 2f
-        val endSize = minOf(cover.width, cover.height).toFloat()
+        // 终点按「落点小控件的圆直径」算，再补回描边把图片挤掉的量：
+        // 描边不叠加、照旧画在内侧（每边 inset 掉 borderWidth-1），
+        // 补上之后 ghost 里的真实图片在落点正好等于小封面的图片直径，之后不再变
+        val borderPx = 2.dpToPx()
+        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f)
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
         val ghost = CircleImageView(context).apply {
@@ -758,7 +762,7 @@ class ReadAloudControls(
             y = startY
             // 大封面的主题色描边：全程 2dp 可见，缩到后半程再平滑淡掉
             borderColor = ThemeStore.accentColor(context)
-            borderWidth = 2.dpToPx()
+            borderWidth = borderPx
             contentRotation = angle
         }
         val overlay = parent.overlay

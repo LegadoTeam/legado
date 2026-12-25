@@ -113,6 +113,7 @@ class ImmersiveListenActivity :
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
     private var coverRotationController: CoverRotationController? = null
     private var coverBorderFadeAnimator: ValueAnimator? = null
+    private var coverBorderStartWidth = 0
     private var adjustProgress = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
@@ -217,15 +218,23 @@ class ImmersiveListenActivity :
 
     private var finishingWithTransition = false
 
-    /** 退出过渡期间让大封面的描边跟着缩小一起淡掉，时长、插值都与过渡一致（320ms）。 */
+    /**
+     * 退出过渡期间让大封面的描边跟着缩小一起淡掉，时长、插值都与过渡一致（320ms）。
+     * 同时把描边宽度收到 0：描边是画在内侧、会把图片挤小 1dp/边，
+     * 收到 0 之后图片铺满整个圆，落点正好等于小封面的图片直径，不会再鼓一下。
+     */
     private fun startCoverBorderFade() {
         val cover = subtitlePager.coverBinding.ivCover
+        val startWidth = cover.borderWidth
+        coverBorderStartWidth = startWidth
         coverBorderFadeAnimator?.cancel()
         coverBorderFadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
-                cover.borderAlpha = coverBorderFadeAlpha(it.animatedFraction)
+                val t = it.animatedFraction
+                cover.borderAlpha = coverBorderFadeAlpha(t)
+                cover.borderWidth = (startWidth * (1f - t)).roundToInt()
             }
             start()
         }
@@ -346,7 +355,10 @@ class ImmersiveListenActivity :
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
         coverBorderFadeAnimator?.let {
             it.cancel()
-            subtitlePager.coverBinding.ivCover.borderAlpha = 1f
+            subtitlePager.coverBinding.ivCover.apply {
+                borderAlpha = 1f
+                if (coverBorderStartWidth > 0) borderWidth = coverBorderStartWidth
+            }
         }
         coverBorderFadeAnimator = null
         coverRotationController?.dispose()

@@ -43,6 +43,8 @@ class AudioSubtitlePager(
     private var activeIndex = -1
     private var chapterSwitching = false
     private var userInteracting = false
+    /** 正在平滑滚向的行号：同一目标滚动期间不重复发起，避免冲过头再弹回。 */
+    private var scrollingTo = -1
     private var lastUserTouchAt = 0L
     private val autoReturnToActive = Runnable {
         if (!isShowingSubtitleList || userInteracting) return@Runnable
@@ -115,7 +117,10 @@ class AudioSubtitlePager(
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
                         RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity()
-                        RecyclerView.SCROLL_STATE_IDLE -> scheduleAutoReturn()
+                        RecyclerView.SCROLL_STATE_IDLE -> {
+                            scrollingTo = -1
+                            scheduleAutoReturn()
+                        }
                     }
                 }
             })
@@ -228,31 +233,40 @@ class AudioSubtitlePager(
     private fun scrollToActive(smooth: Boolean) {
         val index = activeIndex
         if (index !in lines.indices) return
-        // 取消排队中的自动回位与正在进行的滚动，保证同一时刻只有一次滚动驱动
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
-        recyclerView.stopScroll()
         val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
         val offset = (recyclerView.height * .32f).roundToInt()
-        if (smooth) {
-            // 目标不在可见区时先放到视口下沿，再统一走同一条平滑滚动曲线，避免突然跳变
-            if (layoutManager.findViewByPosition(index) == null) {
-                layoutManager.scrollToPositionWithOffset(index, recyclerView.height)
-            }
-            val view = layoutManager.findViewByPosition(index) ?: return
-            val dy = view.top - offset
-            if (dy != 0) {
-                recyclerView.smoothScrollBy(
-                    0,
-                    dy,
-                    // 强调减速曲线：起步顺滑、收尾柔和不突兀
-                    PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
-                    SCROLL_DURATION_MS,
-                )
-            }
-        } else {
+        if (!smooth) {
+            // 直接定位：走同一条路径，不留下"先推到下沿"的中间态
+            recyclerView.stopScroll()
+            scrollingTo = -1
             layoutManager.scrollToPositionWithOffset(index, offset)
+            return
         }
+        // 同一目标正在平滑滚动时不要重复发起：
+        // 每次 stopScroll 再按半途位置重算，会先冲过头再被下一次修正回来
+        if (recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE && scrollingTo == index) return
+        val view = layoutManager.findViewByPosition(index)
+        if (view == null) {
+            recyclerView.stopScroll()
+            scrollingTo = -1
+            layoutManager.scrollToPositionWithOffset(index, offset)
+            return
+        }
+        val dy = view.top - offset
+        // 偏差不到半行就不动，避免几像素的来回微调
+        val minDelta = (view.height * .5f).roundToInt().coerceAtLeast(1)
+        if (kotlin.math.abs(dy) < minDelta) return
+        recyclerView.stopScroll()
+        scrollingTo = index
+        recyclerView.smoothScrollBy(
+            0,
+            dy,
+            // 强调减速曲线：起步顺滑、收尾柔和不突兀
+            PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
+            SCROLL_DURATION_MS,
+        )
     }
 
     private inner class CoverAndSubtitleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
