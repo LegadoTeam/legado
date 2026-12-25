@@ -29,6 +29,7 @@ class ContentReversalTest {
         val original = "　　《甲乙》$review\r\n\t （丙丁）$review\n【戊己】$svg"
         val reversed = "　　《乙甲》$review\r\n\t （丁丙）$review\n【己戊】$svg"
         assertEquals(reversed, reverseContentText(original))
+        assertEquals(reversed, reverseContentText(original, mirrorPlainTextByLine = true))
         assertEquals(original, reverseContentText(reversed))
     }
 
@@ -36,6 +37,13 @@ class ContentReversalTest {
         val content = " \r\n甲😀e\u0301𠀀乙\n "
         assertEquals(" \n乙𠀀\u0301e😀甲\n\r ", reverseContentText(content))
         assertEquals(content, reverseContentText(reverseContentText(content)))
+    }
+
+    @Test fun `line mirroring keeps indentation and each original line ending`() {
+        val content = "　　《甲😀e\u0301𠀀》  \r\n\t丙（丁）\t\n \t\r【戊己】\n"
+        val mirrored = "　　《𠀀\u0301e😀甲》  \r\n\t（丁）丙\t\n \t\r【己戊】\n"
+        assertEquals(mirrored, reverseContentText(content, mirrorPlainTextByLine = true))
+        assertEquals(content, reverseContentText(mirrored, mirrorPlainTextByLine = true))
     }
 
     @Test fun `reader images and their nonstandard JSON stay byte for byte unchanged`() {
