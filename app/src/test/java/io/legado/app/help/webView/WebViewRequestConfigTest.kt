@@ -52,10 +52,16 @@ class WebViewRequestConfigTest {
             "User-Agent" to "source-agent",
             "cookiejar" to "enabled",
             "PrOxY" to "socks5://127.0.0.1:1080",
+            " proxy " to "local-setting",
+            " coOkieJar " to "1",
+            "PROXY-Authorization" to "fixture",
+            " pRoXy-Connection" to "close",
+            "Proxy-Option" to "local-option",
             "Cookie" to "session=one",
             "Authorization" to "Bearer token",
             "X-Requested-With" to "source-client",
-            "Sec-Fetch-Site" to "same-origin"
+            "Sec-Fetch-Site" to "same-origin",
+            "X-Proxy-Status" to "page"
         )
         val original = LinkedHashMap(headers)
 
@@ -66,7 +72,8 @@ class WebViewRequestConfigTest {
                 "Cookie" to "session=one",
                 "Authorization" to "Bearer token",
                 "X-Requested-With" to "source-client",
-                "Sec-Fetch-Site" to "same-origin"
+                "Sec-Fetch-Site" to "same-origin",
+                "X-Proxy-Status" to "page"
             ),
             config.additionalHeaders
         )
