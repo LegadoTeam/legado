@@ -87,16 +87,18 @@ class ReadAloudControls(
         isPlaying = { BaseReadAloudService.isPlay() },
     )
     private var followingImmersive = false
+    /** 跟随是否被放行：进入过渡时打开，落定恢复旋转时关掉，避免落定后被拉回旧角度。 */
+    private var followEnabled = false
     /**
      * 沉浸听书在前台时小封面被完全遮住：每帧跟随大封面的当前角度。
      * 这样退出转场开始前两端就已经是同一个角度，不需要在小封面可见时再写一次。
      */
     private val followImmersiveAngle = object : Runnable {
         override fun run() {
-            if (BaseReadAloudService.immersiveListenActive) {
+            if (followEnabled && BaseReadAloudService.immersiveListenActive) {
                 if (!followingImmersive) {
                     followingImmersive = true
-                    pauseRotationForTransition()
+                    capsuleRotation.setSuspended(true)
                 }
                 val shared = CoverRotationController.immersiveAngle
                 if (shared.isFinite()) setCoverRotationAngle(shared)
@@ -626,9 +628,17 @@ class ReadAloudControls(
     }
 
     /** 共享元素转场期间冻结封面旋转，转场结束后再恢复，避免与转场动画同时驱动角度。 */
-    fun pauseRotationForTransition() = capsuleRotation.setSuspended(true)
+    fun pauseRotationForTransition() {
+        followEnabled = true
+        capsuleRotation.setSuspended(true)
+    }
 
-    fun resumeRotation() = capsuleRotation.setSuspended(false)
+    fun resumeRotation() {
+        // 恢复旋转时必须先关掉跟随，否则下一帧又把角度写回退出角，看起来就是停住不动
+        followEnabled = false
+        followingImmersive = false
+        capsuleRotation.setSuspended(false)
+    }
 
     fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
 
@@ -724,8 +734,12 @@ class ReadAloudControls(
                 if (token == returnSettleToken) scheduleAutoCollapseAfterReturn()
             }, delayCountdownMs)
         }
-        // 复旋交给 onReturnSettled()（过渡真正结束的那一帧），不再用固定时长去猜
+        // 复旋按过渡时长先挂上：角度两端已经一致，过渡走完就该接着转，
+        // 不必等落定回调（它可能晚到或丢失，那就会停一下）
         bar.removeCallbacks(resumeRotationAfterReturn)
+        if (delayCountdownMs > 0L) {
+            bar.postDelayed(resumeRotationAfterReturn, delayCountdownMs)
+        }
     }
 
     /** 过渡结束立即开始自动收起计时。 */
