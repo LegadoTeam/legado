@@ -1215,6 +1215,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.audioPlayWakeLock, value)
         }
 
+    /** 所有书籍、音频听书和沉浸听书共用的封面旋转总开关。 */
+    var coverRotation: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.coverRotation, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.coverRotation, value)
+        }
+
+    var readAloudControlsImmersive: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudControlsImmersive, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.readAloudControlsImmersive, value)
+        }
+
     var brightnessVwPos: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.brightnessVwPos)
         set(value) {

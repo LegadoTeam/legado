@@ -185,6 +185,8 @@
     <string name="ps_hide_status_bar">Hide system navigation bar when reading</string>
     <string name="read_aloud">Speech</string>
     <string name="immersive_listen">Immersive Listening</string>
+    <string name="cover_rotation">Cover rotation</string>
+    <string name="subtitle_list">All subtitles</string>
     <string name="immersive_chapter_progress">Chapter %1$d / %2$d</string>
     <string name="immersive_stop_chapters">Stop after %d chapters</string>
     <string name="immersive_speed_follow_sys">Speech rate follows the system; turn off system rate in the read-aloud menu first</string>
