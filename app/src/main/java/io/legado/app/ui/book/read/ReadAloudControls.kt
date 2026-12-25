@@ -66,8 +66,6 @@ class ReadAloudControls(
     private var initialY = 0f
     private var immersiveMode = false
     private var transitionPending = false
-    /** 返回落定的计时令牌，避免上一轮延迟任务把已收起的控件重新展开 */
-    private var returnSettleToken = 0
     /** 过渡期间冻结 position()：共享元素在过渡开始时采样目标，中途重排会让落点漂移。 */
     private var positionFrozen = false
     private var collapsed = false
@@ -86,6 +84,29 @@ class ReadAloudControls(
         binding.ivCapsuleCover,
         isPlaying = { BaseReadAloudService.isPlay() },
     )
+    private var followingImmersive = false
+    /** 跟随是否被放行：进入过渡时打开，落定恢复旋转时关掉，避免落定后被拉回旧角度。 */
+    private var followEnabled = false
+    /**
+     * 沉浸听书在前台时小封面被完全遮住：每帧跟随大封面的当前角度。
+     * 这样退出转场开始前两端就已经是同一个角度，不需要在小封面可见时再写一次。
+     */
+    private val followImmersiveAngle = object : Runnable {
+        override fun run() {
+            if (followEnabled && BaseReadAloudService.immersiveListenActive) {
+                if (!followingImmersive) {
+                    followingImmersive = true
+                    capsuleRotation.setSuspended(true)
+                }
+                val shared = CoverRotationController.immersiveAngle
+                if (shared.isFinite()) setCoverRotationAngle(shared)
+                bar.postOnAnimation(this)
+            } else {
+                followingImmersive = false
+                bar.postDelayed(this, 500L)
+            }
+        }
+    }
     private val autoCollapse = Runnable {
         // 沉浸听书在前台时保持展开状态，返回后再重新开始计时收起
         if (BaseReadAloudService.immersiveListenActive) return@Runnable
@@ -102,6 +123,7 @@ class ReadAloudControls(
         prefs.registerOnSharedPreferenceChangeListener(this)
         bar.addOnLayoutChangeListener(layoutListener)
         parent.addOnLayoutChangeListener(layoutListener)
+        bar.post(followImmersiveAngle)
         listOf(
             bar, binding.ivPauseAloud, binding.llBackToSpeech, binding.llReadFromHere,
             binding.ivCapsuleCover, binding.ivCapsulePause, binding.ivCapsuleStop,
@@ -604,15 +626,44 @@ class ReadAloudControls(
     }
 
     /** 共享元素转场期间冻结封面旋转，转场结束后再恢复，避免与转场动画同时驱动角度。 */
-    fun pauseRotationForTransition() = capsuleRotation.setSuspended(true)
+    fun pauseRotationForTransition() {
+        followEnabled = true
+        capsuleRotation.setSuspended(true)
+    }
 
-    fun resumeRotation() = capsuleRotation.setSuspended(false)
+    fun resumeRotation() {
+        // 恢复旋转时必须先关掉跟随，否则下一帧又把角度写回退出角，看起来就是停住不动
+        followEnabled = false
+        followingImmersive = false
+        capsuleRotation.setSuspended(false)
+    }
+
+    /**
+     * 共享元素返回：转场一开始就让小封面从当前角度继续转。
+     * 进入时是源端（小封面）冻结、目标端（大封面）已经在跑；返回要对称——
+     * 源端（大封面）冻结保证飞行画面稳，接收端（小封面）必须已经在跑，
+     * 否则落点撤掉 GhostView 后它是静止的，要等落定回调才起转，看起来就是停一下。
+     */
+    fun resumeRotationForSharedReturn() {
+        // 必须先关跟随：跟随每帧 setAngle，会把刚起转的动画 cancel 再重启，等于把它拽在退出角上不动
+        followEnabled = false
+        followingImmersive = false
+        // 解除转场冻结；sync() 内部按「播放中 + 旋转开关」决定起不起转
+        capsuleRotation.setSuspended(false)
+    }
 
     fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
 
-    private val resumeRotationAfterReturn = Runnable {
-        if (returnCoverAnimator == null) resumeRotation()
+    /**
+     * 进入沉浸听书（菜单入口，无共享元素）时挂起浮窗封面旋转：
+     * 浮窗在后台完全不可见，转出来的角度也用不到——退出时由 ghost 或共享元素统一接管角度。
+     */
+    fun suspendRotation() {
+        followEnabled = false
+        followingImmersive = false
+        capsuleRotation.setSuspended(true)
     }
+
     private var coverReturnToken = 0
 
     /** 返回前把胶囊一次展开到位：返回过渡一开始所有控件就在位，不补播展开动画。 */
@@ -672,20 +723,20 @@ class ReadAloudControls(
      */
     fun onReturnSettled() {
         positionFrozen = false
-        position()
-        if (!immersiveMode) {
-            resumeRotation()
-            return
-        }
-        scheduleAutoCollapseAfterReturn()
+        followingImmersive = false
+        // 顺序很关键：先从当前角度把旋转续上，再重排位置；
+        // 反过来的话重排那一两帧角度是静止的，看起来就是停一下才开始转
         resumeRotation()
+        position()
+        if (immersiveMode) scheduleAutoCollapseAfterReturn()
     }
 
     /**
-     * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），
-     * 共享元素过渡走完（[delayCountdownMs]）后才开始自动收起计时。
+     * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），这里只冻结位置。
+     * 复旋与收起计时统一由落定（[onReturnSettled]）负责——它由过渡结束回调或兜底触发，
+     * 不用固定时长去猜过渡什么时候走完。
      */
-    fun onReturnFromImmersive(delayCountdownMs: Long = 0L) {
+    fun onReturnFromImmersive() {
         transitionPending = false
         if (!immersiveMode) {
             resumeRotation()
@@ -695,16 +746,6 @@ class ReadAloudControls(
         // 过渡期间不再重排：位置由过渡开始时的采样决定，中途变化会"多走一点再弹回"
         positionFrozen = true
         bar.removeCallbacks(autoCollapse)
-        val token = ++returnSettleToken
-        if (delayCountdownMs <= 0L) {
-            scheduleAutoCollapseAfterReturn()
-        } else {
-            bar.postDelayed({
-                if (token == returnSettleToken) scheduleAutoCollapseAfterReturn()
-            }, delayCountdownMs)
-        }
-        // 复旋交给 onReturnSettled()（过渡真正结束的那一帧），不再用固定时长去猜
-        bar.removeCallbacks(resumeRotationAfterReturn)
     }
 
     /** 过渡结束立即开始自动收起计时。 */
@@ -728,19 +769,29 @@ class ReadAloudControls(
      * 用临时圆形封面把大封面缩放移动回小封面，补足退出过渡。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
-        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0 || !bar.isAttachedToWindow) return
+        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0 || !bar.isAttachedToWindow) {
+            // 缩回动画起不来就没有 onAnimationEnd：直接按落定处理，
+            // 否则位置一直冻结、旋转也一直挂着不转
+            onReturnSettled()
+            return
+        }
         val token = ++coverReturnToken
         // Expanding the capsule requests layout. Use the final position after layout.
         bar.doOnPreDraw {
             if (token == coverReturnToken && immersiveMode && bar.isShown) {
                 startCoverReturn(bounds, angle)
+            } else if (token == coverReturnToken) {
+                onReturnSettled()
             }
         }
     }
 
     private fun startCoverReturn(bounds: IntArray, angle: Float) {
         val cover = binding.ivCapsuleCover
-        if (!cover.isShown || cover.width <= 0 || cover.height <= 0) return
+        if (!cover.isShown || cover.width <= 0 || cover.height <= 0) {
+            onReturnSettled()
+            return
+        }
         returnCoverAnimator?.cancel()
         val parentPos = intArrayOf(0, 0)
         parent.getLocationOnScreen(parentPos)
@@ -769,9 +820,13 @@ class ReadAloudControls(
         overlay.add(ghost)
         cover.alpha = 0f
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
-        // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
-        pauseRotationForTransition()
-        val endAngle = capsuleRotation.currentAngle
+        // 缩回动画期间只锁定小封面角度，不打开跟随：ghost 的角度由退出时一次性带入，
+        // 全程固定不再变，不需要每帧去追沉浸页的角度
+        capsuleRotation.setSuspended(true)
+        // 小封面此刻已不可见：先把它的角度搬成大封面退出时的角度，
+        // 之后 ghost 全程保持这个角度、落点也不再改角度，
+        // 落点那一帧就不会再出现"角度回去一点又转回来"
+        setCoverRotationAngle(angle)
         // 只改 ghost 自己的尺寸与位置（它是 overlay 里的独立 View，不参与正文排版）：
         // 若用 scale 缩放，2dp 描边会一起缩到 0.15dp，等于途中就没了
         val startCenterX = startX + startSize / 2f
@@ -789,7 +844,8 @@ class ReadAloudControls(
                 ghost.x = startCenterX + (endCenterX - startCenterX) * t - size / 2f
                 ghost.y = startCenterY + (endCenterY - startCenterY) * t - size / 2f
                 // 只转圆内图像：View 旋转会改包围盒，缩回末段看着就是"跳一下"
-                ghost.contentRotation = angle + (endAngle - angle) * t
+                // 角度全程固定在开头设好的 angle，中途与落点都不再改，
+                // 两个圆的角度天然相等，就不会有方向倒转的回摆
                 // 描边前半程不动，后半程平滑淡到 0，落点那一帧正好没有描边
                 ghost.borderAlpha = coverBorderFadeAlpha(t)
             }
@@ -812,7 +868,7 @@ class ReadAloudControls(
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
         bar.removeCallbacks(autoCollapse)
-        bar.removeCallbacks(resumeRotationAfterReturn)
+        bar.removeCallbacks(followImmersiveAngle)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
         returnCoverAnimator?.cancel()

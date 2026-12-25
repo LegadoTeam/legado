@@ -413,6 +413,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
+            publishAngle = true,
         ).also { it.sync() }
     }
 

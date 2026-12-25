@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
+import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
@@ -180,6 +181,8 @@ class AudioSubtitlePager(
         updateHighlight(index, active = true)
         // 以 adapterPosition 为准整体对齐一次，避免旧 holder 被回收后残留第二个选中
         alignHighlights(index)
+        // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
+        subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
         val idle = !userInteracting &&
             SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
         if (scrollToActive || (isShowingSubtitleList && idle)) {
@@ -193,7 +196,11 @@ class AudioSubtitlePager(
         for (i in 0 until recyclerView.childCount) {
             val holder = recyclerView.getChildViewHolder(recyclerView.getChildAt(i)) as? SubtitleViewHolder
                 ?: continue
-            holder.setActive(holder.bindingAdapterPosition == index)
+            // 布局过程中位置尚未确定（NO_POSITION）时不要动，
+            // 否则会把 onBindViewHolder 刚按 position 点亮的行误清掉
+            val position = holder.bindingAdapterPosition
+            if (position == RecyclerView.NO_POSITION) continue
+            holder.setActive(position == index)
         }
     }
 

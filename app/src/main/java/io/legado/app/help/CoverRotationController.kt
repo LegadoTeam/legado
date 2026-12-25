@@ -19,6 +19,8 @@ class CoverRotationController(
     private val cover: View,
     private val isPlaying: () -> Boolean,
     initialAngle: Float = 0f,
+    /** 把当前角度发布到 [immersiveAngle]，供被遮挡的另一页封面跟随。 */
+    private val publishAngle: Boolean = false,
 ) {
     private var angle = if (initialAngle.isFinite()) initialAngle else 0f
     private var rotationAnimator: ValueAnimator? = null
@@ -36,6 +38,7 @@ class CoverRotationController(
     private fun applyAngle() {
         val circle = cover as? CircleImageView
         if (circle != null) circle.contentRotation = angle else cover.rotation = angle
+        if (publishAngle) immersiveAngle = angle
     }
 
     /** 当前角度，用于打开沉浸听书时做封面过渡的连续衔接。 */
@@ -143,6 +146,12 @@ class CoverRotationController(
     companion object {
         private const val ROTATION_DURATION_MS = 20_000L
         const val EXTRA_COVER_ROTATION = "coverRotationAngle"
+
+        /**
+         * 沉浸听书大封面的当前角度：阅读页小封面在被遮挡期间跟随它，
+         * 退出转场开始前两端就已经是同一个角度，不需要在可见时二次写入。
+         */
+        var immersiveAngle = Float.NaN
     }
 }
 

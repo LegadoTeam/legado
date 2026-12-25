@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -339,7 +340,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ImmersiveListenActivity.EXTRA_COVER_ROTATION,
                 Float.NaN,
             )
-            if (angle != null && angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
+            // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
+            // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
             if (data?.getBooleanExtra(
                     ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
@@ -355,8 +357,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                     aloudControls.onReturnSettled()
                 }
             } else {
-                // 共享元素返回：控件起手就是完全展开状态，转场走完才开始收起计时
-                aloudControls.onReturnFromImmersive(320L)
+                // 共享元素返回：控件起手就是完全展开状态；
+                // 收起计时等落定（过渡结束回调 / 下面的兜底），旋转不等——
+                // 退出一开始就让小封面接着转，落点时它已经在动，不再静止等回调
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotationForSharedReturn()
                 // 过渡回调丢失时兜底落定，避免位置一直冻结
                 handler.removeCallbacks(coverReturnFallback)
                 handler.postDelayed(coverReturnFallback, coverReturnTimeoutMs)
@@ -375,8 +380,20 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var lastReadAloudChapterStart = -1
     private var lastReadAloudChapterIndex = -1
     private val handler by lazy { buildMainHandler() }
-    /** 过渡回调丢失时的兜底：超过这个时长就按落定处理，不让位置一直冻结。 */
-    private val coverReturnTimeoutMs = 700L
+    /**
+     * 过渡回调丢失时的兜底：超过这个时长就按落定处理，不让位置一直冻结。
+     * 取过渡基准时长（320ms）的两倍再乘系统动画缩放系数，跟着系统快慢一起变，
+     * 保证在任何缩放档位下都晚于真实过渡结束、不会抢在落点之前落定。
+     */
+    private val coverReturnTimeoutMs: Long
+        get() {
+            val scale = Settings.Global.getFloat(
+                contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ).coerceIn(0f, 10f)
+            return (320L * scale * 2).toLong()
+        }
     private val screenOffRunnable by lazy { Runnable { keepScreenOn(false) } }
     private val executor = ReadBook.executor
     private val upSeekBarThrottle = throttle(200) {
@@ -861,10 +878,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
         if (returningFromImmersive) {
-            // 两端角度先对齐再开始过渡，避免过渡按旧角度采样
-            ImmersiveListenActivity.lastReturnAngle.let { angle ->
-                if (angle.isFinite()) aloudControls.setCoverRotationAngle(angle)
-            }
+            // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
             ImmersiveListenActivity.lastReturnAngle = Float.NaN
             aloudControls.onReturnFromImmersive()
             handler.removeCallbacks(coverReturnFallback)
@@ -2312,6 +2326,9 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
+        // 菜单入口没有共享元素：阅读页浮窗已被完全盖住，先停掉小封面旋转，
+        // 退出时由 ghost（或共享元素）统一把沉浸页的角度带回来，后台转的角度用不到
+        aloudControls.suspendRotation()
         // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
         immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }
@@ -2339,11 +2356,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         window.sharedElementExitTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
+            // 走 finishCoverReturn 而不是直接 onReturnSettled：
+            // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
             override fun onTransitionEnd(transition: Transition) {
-                aloudControls.onReturnSettled()
+                finishCoverReturn()
             }
             override fun onTransitionCancel(transition: Transition) {
-                aloudControls.onReturnSettled()
+                finishCoverReturn()
             }
             override fun onTransitionPause(transition: Transition) = Unit
             override fun onTransitionResume(transition: Transition) = Unit
