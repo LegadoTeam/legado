@@ -1,17 +1,24 @@
 package io.legado.app.help.http
 
+import android.content.Intent
 import android.os.Handler
+import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
+import io.legado.app.R
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.BookSource
 import io.legado.app.help.CacheManager
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.utils.GSON
 import io.legado.app.utils.runOnUI
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +40,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -169,6 +177,73 @@ class BackstageWebViewLifecycleTest {
             awaitMainCondition("Completed HTML request retained its lease") { leaseOf(request) == null }
         } finally {
             withContext(Dispatchers.Main) { disposeForTest(request) }
+        }
+    }
+
+    @Test
+    fun loginAndBackgroundPagesKeepSiteHeadersSeparateFromProxyOptions() = runBlocking {
+        val login = CompletableDeferred<Map<String, String>>()
+        val background = CompletableDeferred<Map<String, String>>()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                when (session.uri) {
+                    "/login" -> login.complete(session.headers.toMap())
+                    "/background" -> background.complete(session.headers.toMap())
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/html",
+                    "<html><title>Local page loaded</title><body>Ready</body></html>")
+            }
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.listeningPort}"
+        val headers = hashMapOf(
+            "User-Agent" to "LegadoFixture/1.0",
+            "X-Legado-Test" to "site",
+            "Proxy-Option" to "local",
+            " pRoXy " to " ",
+            " CookieJar " to "1"
+        )
+        val source = BookSource(
+            bookSourceUrl = "https://login-${UUID.randomUUID()}.invalid/",
+            bookSourceName = "Local header fixture",
+            loginUrl = "$base/login",
+            header = GSON.toJson(headers)
+        )
+        suspend fun checkRequest(request: CompletableDeferred<Map<String, String>>) {
+            val received = withTimeout(TIMEOUT) { request.await() }
+            assertEquals("site", received["x-legado-test"])
+            assertEquals("LegadoFixture/1.0", received["user-agent"])
+            assertNull(received["proxy-option"])
+            assertNull(received["proxy"])
+            assertNull(received["cookiejar"])
+        }
+        try {
+            appDb.bookSourceDao.insert(source)
+            val intent = Intent(context, SourceLoginActivity::class.java)
+                .putExtra("type", "bookSource").putExtra("key", source.bookSourceUrl)
+            ActivityScenario.launch<SourceLoginActivity>(intent).use { scenario ->
+                checkRequest(login)
+                withTimeout(TIMEOUT) {
+                    var loaded = false
+                    while (!loaded) {
+                        scenario.onActivity { activity ->
+                            val group = activity.findViewById<ViewGroup>(R.id.web_view_container)
+                            loaded = (group?.getChildAt(0) as? WebView)?.title == "Local page loaded"
+                        }
+                        if (!loaded) delay(50)
+                    }
+                }
+            }
+            val result = BackstageWebView(
+                url = "$base/background", headerMap = headers,
+                javaScript = "document.title", timeout = TIMEOUT
+            ).getStrResponse()
+            assertEquals("Local page loaded", result.body)
+            checkRequest(background)
+        } finally {
+            server.stop()
+            appDb.bookSourceDao.delete(source)
+            CookieStore.removeCookie(source.bookSourceUrl)
         }
     }
 
