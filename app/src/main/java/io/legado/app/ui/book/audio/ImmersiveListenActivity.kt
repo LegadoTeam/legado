@@ -246,9 +246,11 @@ class ImmersiveListenActivity :
             return
         }
         finishingWithTransition = true
-        // 退出统一走阅读页的自绘缩回（ghost）：角度在封面不可见时对齐、落定即刻续转，
-        // 不再区分入口与停留页面，也不再经过系统共享元素与过渡回调。
-        val usedCoverTransition = false
+        val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
+        val onSubtitleList = subtitlePager.isShowingSubtitleList
+        // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
+        // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
+        val usedCoverTransition = hasSharedElement && !onSubtitleList
         val coverBounds = coverBoundsOnScreen()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
         coverRotationController?.setSuspended(true)
@@ -411,6 +413,7 @@ class ImmersiveListenActivity :
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
             initialAngle = intent.getFloatExtra(EXTRA_COVER_ROTATION, 0f),
+            publishAngle = true,
         ).also { it.sync() }
     }
 

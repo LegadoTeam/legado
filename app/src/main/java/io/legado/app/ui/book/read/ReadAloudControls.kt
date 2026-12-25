@@ -86,6 +86,27 @@ class ReadAloudControls(
         binding.ivCapsuleCover,
         isPlaying = { BaseReadAloudService.isPlay() },
     )
+    private var followingImmersive = false
+    /**
+     * 沉浸听书在前台时小封面被完全遮住：每帧跟随大封面的当前角度。
+     * 这样退出转场开始前两端就已经是同一个角度，不需要在小封面可见时再写一次。
+     */
+    private val followImmersiveAngle = object : Runnable {
+        override fun run() {
+            if (BaseReadAloudService.immersiveListenActive) {
+                if (!followingImmersive) {
+                    followingImmersive = true
+                    pauseRotationForTransition()
+                }
+                val shared = CoverRotationController.immersiveAngle
+                if (shared.isFinite()) setCoverRotationAngle(shared)
+                bar.postOnAnimation(this)
+            } else {
+                followingImmersive = false
+                bar.postDelayed(this, 500L)
+            }
+        }
+    }
     private val autoCollapse = Runnable {
         // 沉浸听书在前台时保持展开状态，返回后再重新开始计时收起
         if (BaseReadAloudService.immersiveListenActive) return@Runnable
@@ -102,6 +123,7 @@ class ReadAloudControls(
         prefs.registerOnSharedPreferenceChangeListener(this)
         bar.addOnLayoutChangeListener(layoutListener)
         parent.addOnLayoutChangeListener(layoutListener)
+        bar.post(followImmersiveAngle)
         listOf(
             bar, binding.ivPauseAloud, binding.llBackToSpeech, binding.llReadFromHere,
             binding.ivCapsuleCover, binding.ivCapsulePause, binding.ivCapsuleStop,
@@ -672,13 +694,12 @@ class ReadAloudControls(
      */
     fun onReturnSettled() {
         positionFrozen = false
-        position()
-        if (!immersiveMode) {
-            resumeRotation()
-            return
-        }
-        scheduleAutoCollapseAfterReturn()
+        followingImmersive = false
+        // 顺序很关键：先从当前角度把旋转续上，再重排位置；
+        // 反过来的话重排那一两帧角度是静止的，看起来就是停一下才开始转
         resumeRotation()
+        position()
+        if (immersiveMode) scheduleAutoCollapseAfterReturn()
     }
 
     /**
@@ -817,6 +838,7 @@ class ReadAloudControls(
         parent.removeOnLayoutChangeListener(layoutListener)
         bar.removeCallbacks(autoCollapse)
         bar.removeCallbacks(resumeRotationAfterReturn)
+        bar.removeCallbacks(followImmersiveAngle)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
         returnCoverAnimator?.cancel()
