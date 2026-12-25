@@ -10,6 +10,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
@@ -34,7 +35,11 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -264,6 +269,33 @@ internal data class BrowserDialogRequest(
 )
 
 class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view), WebJsExtensions.Callback {
+
+    internal class HeifLoadTiming : RequestListener<Bitmap> {
+        val interceptedAtNanos = SystemClock.elapsedRealtimeNanos()
+        var bitmapRequestedAtNanos: Long? = null
+        var bitmapReadyAtNanos: Long? = null
+        var pngStartedAtNanos: Long? = null
+        var pngEncodedAtNanos: Long? = null
+        var responseReadyAtNanos = 0L
+        var pngBytes: Int? = null
+        @Volatile var glideDataSource: DataSource? = null
+            private set
+
+        override fun onLoadFailed(
+            e: GlideException?, model: Any?, target: Target<Bitmap?>, isFirstResource: Boolean,
+        ) = false
+
+        override fun onResourceReady(
+            resource: Bitmap, model: Any, target: Target<Bitmap?>?,
+            dataSource: DataSource, isFirstResource: Boolean,
+        ): Boolean {
+            glideDataSource = dataSource
+            return false
+        }
+    }
+
+    // Capture this observer when the client is created. Ordinary dialogs install no observer.
+    internal var heifLoadObserver: ((HeifLoadTiming) -> Unit)? = null
 
     private data class SheetSizeSnapshot(
         val layoutHeight: Int,
@@ -1223,6 +1255,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
 
     inner class CustomWebViewClient : WebViewClient() {
         private val heifResponseCache = HeifResponseCache()
+        private val observeHeifLoad = heifLoadObserver
 
         override fun shouldOverrideUrlLoading(
             view: WebView?, request: WebResourceRequest?
@@ -1288,10 +1321,16 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 } == true
             ) {
                 val sourceOrigin = source?.getKey()
+                val timing = observeHeifLoad?.let { HeifLoadTiming() }
                 val bytes = runBlocking {
                     heifResponseCache.getOrConvert(sourceOrigin, url) {
-                        withContext(IO) { convertHeif(url, sourceOrigin) }
+                        withContext(IO) { convertHeif(url, sourceOrigin, timing) }
                     }
+                }
+                if (timing != null) {
+                    timing.responseReadyAtNanos = SystemClock.elapsedRealtimeNanos()
+                    timing.pngBytes = bytes?.size
+                    observeHeifLoad?.invoke(timing)
                 }
                 if (bytes != null) {
                     return WebResourceResponse("image/png", null, ByteArrayInputStream(bytes))
@@ -1319,16 +1358,21 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             return super.shouldInterceptRequest(view, request)
         }
 
-        private fun convertHeif(url: String, sourceOrigin: String?): ByteArray? {
-            val target = ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
+        private fun convertHeif(url: String, sourceOrigin: String?, timing: HeifLoadTiming?): ByteArray? {
+            timing?.bitmapRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            val request = ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
                 .disallowHardwareConfig()
                 // Bound both axes without enlarging small illustrations before PNG encoding.
                 .downsample(DownsampleStrategy.CENTER_INSIDE)
-                .submit(2048, 2048)
+            val observedRequest = if (timing != null) request.addListener(timing) else request
+            val target = observedRequest.submit(2048, 2048)
             try {
                 val bitmap = target.get(10, TimeUnit.SECONDS)
+                timing?.bitmapReadyAtNanos = SystemClock.elapsedRealtimeNanos()
                 val output = ByteArrayOutputStream()
+                timing?.pngStartedAtNanos = SystemClock.elapsedRealtimeNanos()
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) return null
+                timing?.pngEncodedAtNanos = SystemClock.elapsedRealtimeNanos()
                 return output.toByteArray()
             } finally {
                 Glide.with(appCtx).clear(target)

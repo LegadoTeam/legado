@@ -741,7 +741,7 @@
     <string name="auto_page_speed">Tốc độ tự động cuộn</string>
     <string name="sort_by_url">Sắp xếp theo URL</string>
     <string name="backup_summary">Sao lưu cục bộ và WebDav đồng thời</string>
-    <string name="restore_summary">Khôi phục từ WebDAV trước, nhấn giữ để khôi phục từ bản sao lưu cục bộ</string>
+    <string name="restore_summary">Chọn khôi phục từ WebDAV hoặc từ bản sao lưu cục bộ</string>
     <string name="import_old_summary">Chọn một thư mục sao lưu cũ</string>
     <string name="enabled">Đã bật</string>
     <string name="disabled">Đã tắt</string>

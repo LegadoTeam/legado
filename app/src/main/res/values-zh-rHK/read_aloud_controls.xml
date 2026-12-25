@@ -3,12 +3,14 @@
     <string formatted="false" name="read_aloud_controls_realtime">顯示朗讀即時狀態</string>
     <string formatted="false" name="read_aloud_controls_position">顯示原進度/從本頁聽控制項</string>
     <string formatted="false" name="read_aloud_controls">朗讀播放控制項設定</string>
+    <string formatted="false" name="read_aloud_controls_label_bg">顯示控制項文字底色</string>
     <string formatted="false" name="read_aloud_controls_pause">顯示暫停/繼續控制項</string>
+    <string formatted="false" name="read_aloud_controls_immersive">顯示沉浸聽書控制項</string>
     <string formatted="false" name="read_aloud_controls_auto_hide">自動隱藏</string>
     <string formatted="false" name="read_aloud_controls_drag">允許拖動</string>
     <string formatted="false" name="read_aloud_controls_dock">貼靠左右邊緣</string>
     <string formatted="false" name="read_aloud_controls_size">長條控制項寬度（dp）</string>
-    <string formatted="false" name="read_aloud_controls_size_summary">85–432dp，最大不超過螢幕；高度、文字和暫停圓鈕隨寬度縮放</string>
+    <string formatted="false" name="read_aloud_controls_size_summary">120–432dp，最大不超過螢幕；高度、文字和暫停圓鈕隨寬度縮放</string>
     <string formatted="false" name="read_aloud_controls_opacity">背景不透明度（%）</string>
     <string formatted="false" name="read_aloud_controls_opacity_summary">0 為透明，100 為不透明；圖示和文字保持清晰</string>
     <string formatted="false" name="read_aloud_controls_threshold">自動隱藏閾值（% 頁）</string>
@@ -18,7 +20,7 @@
     <string formatted="false" name="read_aloud_controls_reset">恢復預設位置</string>
     <string formatted="false" name="read_aloud_controls_reset_summary">清除拖動位置；貼邊開啟時仍貼靠邊緣</string>
     <string name="read_aloud_back_short">原進度</string>
-    <string name="read_aloud_here_short">從本頁聽</string>
+    <string name="read_aloud_here_short">從本頁</string>
     <string name="system_speech_punctuation">系統朗讀斷句</string>
     <string name="system_speech_punctuation_summary">適用於一般系統朗讀，下次播放時生效</string>
     <string name="system_speech_punctuation_auto">自動</string>

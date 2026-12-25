@@ -100,6 +100,26 @@ object AutoTask {
         return name to ((action["bookAuthor"] as? String).orEmpty())
     }
 
+    private fun AutoTaskRule.identity() = executionSnapshot().copy(
+        cron = null, enable = false, lastRunAt = 0L
+    )
+
+    @Synchronized
+    internal fun loginSource(id: String): BookSource? = get(id)?.let(::buildSource)
+
+    // Import and restore rotate the local login under this same lock. Never bind
+    // an old script to the replacement's scope between reading and running it.
+    @Synchronized
+    internal fun sourceForRun(task: AutoTaskRule, scheduled: Boolean): BookSource? {
+        val current = appDb.autoTaskRuleDao.getById(task.id) ?: return null
+        if (scheduled) {
+            if (current.executionSnapshot() != task.executionSnapshot()) return null
+        } else if (current.identity() != task.identity()) {
+            return null
+        }
+        return buildSource(current)
+    }
+
     @Synchronized
     fun buildSource(task: AutoTaskRule): BookSource {
         return BookSource(
@@ -202,9 +222,6 @@ object AutoTask {
     // the previous namespace before replacing any executable or login configuration.
     @Synchronized
     internal fun replaceRules(rules: List<AutoTaskRule>, write: () -> Unit) {
-        fun AutoTaskRule.identity() = executionSnapshot().copy(
-            cron = null, enable = false, lastRunAt = 0L
-        )
         val replaced = rules.associateBy { it.id }.values.mapNotNull { incoming ->
             val id = incoming.id
             if (TaskCookieStore.forTask(id, false) == null) return@mapNotNull null

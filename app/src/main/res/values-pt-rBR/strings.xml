@@ -744,7 +744,7 @@
     <string name="auto_page_speed">Velocidade de rolagem automática</string>
     <string name="sort_by_url">Ordenar por URL</string>
     <string name="backup_summary">Faça backup local e de WebDav simultaneamente</string>
-    <string name="restore_summary">Primeiro restaurar de WebDAV, ao clicar longo restaurar do local backup</string>
+    <string name="restore_summary">Escolher restaurar do WebDAV ou do backup local</string>
     <string name="import_old_summary">Selecione uma pasta Legado de Backup</string>
     <string name="enabled">Ativado</string>
     <string name="disabled">Desativado</string>
