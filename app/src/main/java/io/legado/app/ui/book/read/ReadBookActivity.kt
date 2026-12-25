@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -356,8 +357,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                     aloudControls.onReturnSettled()
                 }
             } else {
-                // 共享元素返回：控件起手就是完全展开状态，转场走完才开始收起计时
-                aloudControls.onReturnFromImmersive(320L)
+                // 共享元素返回：控件起手就是完全展开状态；
+                // 复旋与收起计时都等落定（过渡结束回调 / 下面的兜底）再开始
+                aloudControls.onReturnFromImmersive()
                 // 过渡回调丢失时兜底落定，避免位置一直冻结
                 handler.removeCallbacks(coverReturnFallback)
                 handler.postDelayed(coverReturnFallback, coverReturnTimeoutMs)
@@ -376,8 +378,20 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var lastReadAloudChapterStart = -1
     private var lastReadAloudChapterIndex = -1
     private val handler by lazy { buildMainHandler() }
-    /** 过渡回调丢失时的兜底：超过这个时长就按落定处理，不让位置一直冻结。 */
-    private val coverReturnTimeoutMs = 700L
+    /**
+     * 过渡回调丢失时的兜底：超过这个时长就按落定处理，不让位置一直冻结。
+     * 取过渡基准时长（320ms）的两倍再乘系统动画缩放系数，跟着系统快慢一起变，
+     * 保证在任何缩放档位下都晚于真实过渡结束、不会抢在落点之前落定。
+     */
+    private val coverReturnTimeoutMs: Long
+        get() {
+            val scale = Settings.Global.getFloat(
+                contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ).coerceIn(0f, 10f)
+            return (320L * scale * 2).toLong()
+        }
     private val screenOffRunnable by lazy { Runnable { keepScreenOn(false) } }
     private val executor = ReadBook.executor
     private val upSeekBarThrottle = throttle(200) {
@@ -2310,6 +2324,9 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
+        // 菜单入口没有共享元素：阅读页浮窗已被完全盖住，先停掉小封面旋转，
+        // 退出时由 ghost（或共享元素）统一把沉浸页的角度带回来，后台转的角度用不到
+        aloudControls.suspendRotation()
         // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
         immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
     }

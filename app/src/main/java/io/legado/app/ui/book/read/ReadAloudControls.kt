@@ -66,8 +66,6 @@ class ReadAloudControls(
     private var initialY = 0f
     private var immersiveMode = false
     private var transitionPending = false
-    /** 返回落定的计时令牌，避免上一轮延迟任务把已收起的控件重新展开 */
-    private var returnSettleToken = 0
     /** 过渡期间冻结 position()：共享元素在过渡开始时采样目标，中途重排会让落点漂移。 */
     private var positionFrozen = false
     private var collapsed = false
@@ -642,9 +640,16 @@ class ReadAloudControls(
 
     fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
 
-    private val resumeRotationAfterReturn = Runnable {
-        if (returnCoverAnimator == null) resumeRotation()
+    /**
+     * 进入沉浸听书（菜单入口，无共享元素）时挂起浮窗封面旋转：
+     * 浮窗在后台完全不可见，转出来的角度也用不到——退出时由 ghost 或共享元素统一接管角度。
+     */
+    fun suspendRotation() {
+        followEnabled = false
+        followingImmersive = false
+        capsuleRotation.setSuspended(true)
     }
+
     private var coverReturnToken = 0
 
     /** 返回前把胶囊一次展开到位：返回过渡一开始所有控件就在位，不补播展开动画。 */
@@ -713,10 +718,11 @@ class ReadAloudControls(
     }
 
     /**
-     * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），
-     * 共享元素过渡走完（[delayCountdownMs]）后才开始自动收起计时。
+     * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），这里只冻结位置。
+     * 复旋与收起计时统一由落定（[onReturnSettled]）负责——它由过渡结束回调或兜底触发，
+     * 不用固定时长去猜过渡什么时候走完。
      */
-    fun onReturnFromImmersive(delayCountdownMs: Long = 0L) {
+    fun onReturnFromImmersive() {
         transitionPending = false
         if (!immersiveMode) {
             resumeRotation()
@@ -726,20 +732,6 @@ class ReadAloudControls(
         // 过渡期间不再重排：位置由过渡开始时的采样决定，中途变化会"多走一点再弹回"
         positionFrozen = true
         bar.removeCallbacks(autoCollapse)
-        val token = ++returnSettleToken
-        if (delayCountdownMs <= 0L) {
-            scheduleAutoCollapseAfterReturn()
-        } else {
-            bar.postDelayed({
-                if (token == returnSettleToken) scheduleAutoCollapseAfterReturn()
-            }, delayCountdownMs)
-        }
-        // 复旋按过渡时长先挂上：角度两端已经一致，过渡走完就该接着转，
-        // 不必等落定回调（它可能晚到或丢失，那就会停一下）
-        bar.removeCallbacks(resumeRotationAfterReturn)
-        if (delayCountdownMs > 0L) {
-            bar.postDelayed(resumeRotationAfterReturn, delayCountdownMs)
-        }
     }
 
     /** 过渡结束立即开始自动收起计时。 */
@@ -763,19 +755,29 @@ class ReadAloudControls(
      * 用临时圆形封面把大封面缩放移动回小封面，补足退出过渡。
      */
     fun animateCoverReturn(bounds: IntArray, angle: Float) {
-        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0 || !bar.isAttachedToWindow) return
+        if (bounds.size != 4 || bounds[2] <= 0 || bounds[3] <= 0 || !bar.isAttachedToWindow) {
+            // 缩回动画起不来就没有 onAnimationEnd：直接按落定处理，
+            // 否则位置一直冻结、旋转也一直挂着不转
+            onReturnSettled()
+            return
+        }
         val token = ++coverReturnToken
         // Expanding the capsule requests layout. Use the final position after layout.
         bar.doOnPreDraw {
             if (token == coverReturnToken && immersiveMode && bar.isShown) {
                 startCoverReturn(bounds, angle)
+            } else if (token == coverReturnToken) {
+                onReturnSettled()
             }
         }
     }
 
     private fun startCoverReturn(bounds: IntArray, angle: Float) {
         val cover = binding.ivCapsuleCover
-        if (!cover.isShown || cover.width <= 0 || cover.height <= 0) return
+        if (!cover.isShown || cover.width <= 0 || cover.height <= 0) {
+            onReturnSettled()
+            return
+        }
         returnCoverAnimator?.cancel()
         val parentPos = intArrayOf(0, 0)
         parent.getLocationOnScreen(parentPos)
@@ -804,8 +806,9 @@ class ReadAloudControls(
         overlay.add(ghost)
         cover.alpha = 0f
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
-        // 缩回动画期间锁定小封面角度，结束后从同一角度无缝续转
-        pauseRotationForTransition()
+        // 缩回动画期间只锁定小封面角度，不打开跟随：ghost 的角度由退出时一次性带入，
+        // 全程固定不再变，不需要每帧去追沉浸页的角度
+        capsuleRotation.setSuspended(true)
         // 小封面此刻已不可见：先把它的角度搬成大封面退出时的角度，
         // 之后 ghost 全程保持这个角度、落点也不再改角度，
         // 落点那一帧就不会再出现"角度回去一点又转回来"
@@ -851,7 +854,6 @@ class ReadAloudControls(
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
         bar.removeCallbacks(autoCollapse)
-        bar.removeCallbacks(resumeRotationAfterReturn)
         bar.removeCallbacks(followImmersiveAngle)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
