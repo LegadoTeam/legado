@@ -1,0 +1,353 @@
+package io.legado.app.ui.book.audio
+
+import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.PathInterpolator
+import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
+import androidx.core.view.doOnNextLayout
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import io.legado.app.R
+import io.legado.app.databinding.ItemAudioSubtitleBinding
+import io.legado.app.databinding.ViewAudioCoverPageBinding
+import io.legado.app.databinding.ViewAudioSubtitlePageBinding
+import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.dpToPx
+import kotlin.math.roundToInt
+
+/**
+ * 听书与沉浸听书共用的横向分页：
+ * 第 0 页是旋转封面与当前字幕，向左滑到第 1 页展示全部字幕并可直接点选播放。
+ * 没有字幕时禁止切页；用户停止滑动 [IDLE_RETURN_MS] 后自动回到当前播放字幕。
+ */
+class AudioSubtitlePager(
+    pagerView: SubtitleViewPager?,
+    private val onSelectSubtitle: (Int) -> Unit,
+) {
+    private val pager = requireNotNull(pagerView)
+    val coverBinding: ViewAudioCoverPageBinding =
+        ViewAudioCoverPageBinding.inflate(LayoutInflater.from(pager.context))
+    val subtitleBinding: ViewAudioSubtitlePageBinding =
+        ViewAudioSubtitlePageBinding.inflate(LayoutInflater.from(pager.context))
+
+    private val pagerAdapter = CoverAndSubtitleAdapter()
+    private val subtitleAdapter = SubtitleAdapter()
+    /** 分页切换回调：true 表示切到完整字幕页，false 表示切回封面页。 */
+    var onPageChanged: ((Boolean) -> Unit)? = null
+    private var lines: List<String> = emptyList()
+    private var activeIndex = -1
+    private var chapterSwitching = false
+    private var userInteracting = false
+    /** 正在平滑滚向的行号：同一目标滚动期间不重复发起，避免冲过头再弹回。 */
+    private var scrollingTo = -1
+    private var lastUserTouchAt = 0L
+    private val autoReturnToActive = Runnable {
+        if (!isShowingSubtitleList || userInteracting) return@Runnable
+        if (SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS) return@Runnable
+        scrollToActive(smooth = true)
+    }
+
+    init {
+        // 预加载的页面视图需要在 ViewPager2 内部 RecyclerView 中以全尺寸布局
+        fun pageParams() = RecyclerView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        coverBinding.root.layoutParams = pageParams()
+        subtitleBinding.root.layoutParams = pageParams()
+        pager.adapter = pagerAdapter
+        pager.offscreenPageLimit = 1
+        pager.setSwipeAllowed(false)
+        pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                val showingList = position == 1
+                if (showingList) {
+                    // 进入字幕页立即定位当前播放项，不依赖 3 秒空闲自动回位
+                    userInteracting = false
+                    lastUserTouchAt = 0L
+                    scrollToActive(smooth = false)
+                    subtitleBinding.rvSubtitleList.doOnLayout {
+                        if (isShowingSubtitleList) scrollToActive(smooth = false)
+                    }
+                    scheduleAutoReturn()
+                } else {
+                    subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+                    // 取消封面页 LyricViewX 可能残留的拖拽时间线与百分比
+                    val now = SystemClock.uptimeMillis()
+                    MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).apply {
+                        coverBinding.lyricViewX.dispatchTouchEvent(this)
+                        recycle()
+                    }
+                }
+                onPageChanged?.invoke(showingList)
+            }
+        })
+        subtitleBinding.rvSubtitleList.apply {
+            layoutManager = LinearLayoutManager(pager.context)
+            adapter = subtitleAdapter
+            // 关闭 item 变更动画，选中高亮即时生效，避免与列表平滑滚动叠加造成割裂
+            itemAnimator = null
+            doOnLayout { rv ->
+                // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
+                val bottomSpace = (rv.height * .62f).roundToInt()
+                if (rv.paddingBottom != bottomSpace) {
+                    rv.setPadding(rv.paddingStart, rv.paddingTop, rv.paddingEnd, bottomSpace)
+                }
+            }
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        userInteracting = true
+                        noteUserActivity()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        userInteracting = false
+                        noteUserActivity()
+                        scheduleAutoReturn()
+                    }
+                }
+                false
+            }
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    when (newState) {
+                        RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity()
+                        RecyclerView.SCROLL_STATE_IDLE -> {
+                            scrollingTo = -1
+                            scheduleAutoReturn()
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    /**
+     * 换章开始：旧章的字幕先留在原位但不可点、清掉选中索引，
+     * 等新歌词解析出结果再决定是替换还是退回封面，避免空列表把界面闪回封面。
+     */
+    fun beginChapterSwitch() {
+        chapterSwitching = true
+        val previous = activeIndex
+        activeIndex = -1
+        updateHighlight(previous, active = false)
+    }
+
+    fun endChapterSwitch() {
+        chapterSwitching = false
+    }
+
+    fun setSubtitles(newLines: List<String>) {
+        if (lines == newLines) return
+        lines = newLines
+        subtitleAdapter.notifyDataSetChanged()
+        // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
+        // 导致复用同一预加载封面视图时发生重复 attach。
+        pager.setSwipeAllowed(lines.isNotEmpty())
+        if (lines.isEmpty()) {
+            activeIndex = -1
+            if (pager.currentItem != 0) pager.setCurrentItem(0, false)
+            subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+        } else if (activeIndex !in lines.indices) {
+            activeIndex = -1
+            subtitleBinding.rvSubtitleList.scrollToPosition(0)
+        }
+    }
+
+    fun setActiveIndex(index: Int, scrollToActive: Boolean = false) {
+        // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
+        if (chapterSwitching) return
+        // 章节标题那类空白行不参与实时高亮：点它可以播，但不点亮任何一行
+        if (index in lines.indices && lines[index].isBlank()) {
+            if (activeIndex == -1) return
+            val previous = activeIndex
+            activeIndex = -1
+            updateHighlight(previous, active = false)
+            alignHighlights(-1)
+            return
+        }
+        if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
+        val previous = activeIndex
+        activeIndex = index
+        // 直接更新 ViewHolder 高亮，不调用 notifyItemChanged：
+        // 避免高亮切换触发 RecyclerView 重新布局，与平滑滚动叠加造成选中段落和其他段落不同步
+        updateHighlight(previous, active = false)
+        updateHighlight(index, active = true)
+        // 以 adapterPosition 为准整体对齐一次，避免旧 holder 被回收后残留第二个选中
+        alignHighlights(index)
+        // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
+        subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
+        val idle = !userInteracting &&
+            SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
+        if (scrollToActive || (isShowingSubtitleList && idle)) {
+            scrollToActive(smooth = scrollToActive)
+        }
+    }
+
+    /** 让当前可见行的高亮严格等于 [index]，防止两个实时状态同时亮。 */
+    private fun alignHighlights(index: Int) {
+        val recyclerView = subtitleBinding.rvSubtitleList
+        for (i in 0 until recyclerView.childCount) {
+            val holder = recyclerView.getChildViewHolder(recyclerView.getChildAt(i)) as? SubtitleViewHolder
+                ?: continue
+            // 布局过程中位置尚未确定（NO_POSITION）时不要动，
+            // 否则会把 onBindViewHolder 刚按 position 点亮的行误清掉
+            val position = holder.bindingAdapterPosition
+            if (position == RecyclerView.NO_POSITION) continue
+            holder.setActive(position == index)
+        }
+    }
+
+    private fun updateHighlight(index: Int, active: Boolean) {
+        if (index !in lines.indices) return
+        val holder = subtitleBinding.rvSubtitleList
+            .findViewHolderForAdapterPosition(index) as? SubtitleViewHolder ?: return
+        holder.setActive(active)
+    }
+
+    fun showSubtitleList() {
+        if (lines.isNotEmpty()) {
+            pager.setCurrentItem(1, true)
+            scrollToActive(smooth = false)
+        }
+    }
+
+    fun showCover() {
+        pager.setCurrentItem(0, true)
+    }
+
+    val isShowingSubtitleList: Boolean
+        get() = lines.isNotEmpty() && pager.currentItem == 1
+
+    private fun noteUserActivity() {
+        lastUserTouchAt = SystemClock.uptimeMillis()
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+    }
+
+    private fun scheduleAutoReturn() {
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+        if (isShowingSubtitleList && activeIndex in lines.indices) {
+            subtitleBinding.rvSubtitleList.postDelayed(autoReturnToActive, IDLE_RETURN_MS)
+        }
+    }
+
+    private fun scrollToActive(smooth: Boolean) {
+        val index = activeIndex
+        if (index !in lines.indices) return
+        subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
+        val recyclerView = subtitleBinding.rvSubtitleList
+        val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
+        val offset = (recyclerView.height * .32f).roundToInt()
+        if (!smooth) {
+            // 直接定位：走同一条路径，不留下"先推到下沿"的中间态
+            recyclerView.stopScroll()
+            scrollingTo = -1
+            layoutManager.scrollToPositionWithOffset(index, offset)
+            return
+        }
+        // 同一目标正在平滑滚动时不要重复发起：
+        // 每次 stopScroll 再按半途位置重算，会先冲过头再被下一次修正回来
+        if (recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE && scrollingTo == index) return
+        val view = layoutManager.findViewByPosition(index)
+        if (view == null) {
+            recyclerView.stopScroll()
+            scrollingTo = -1
+            layoutManager.scrollToPositionWithOffset(index, offset)
+            return
+        }
+        val dy = view.top - offset
+        // 偏差不到半行就不动，避免几像素的来回微调
+        val minDelta = (view.height * .5f).roundToInt().coerceAtLeast(1)
+        if (kotlin.math.abs(dy) < minDelta) return
+        recyclerView.stopScroll()
+        scrollingTo = index
+        recyclerView.smoothScrollBy(
+            0,
+            dy,
+            // 强调减速曲线：起步顺滑、收尾柔和不突兀
+            PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
+            SCROLL_DURATION_MS,
+        )
+    }
+
+    private inner class CoverAndSubtitleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount(): Int = 2
+
+        override fun getItemViewType(position: Int): Int = position
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val view: View = if (viewType == 0) coverBinding.root else subtitleBinding.root
+            return object : RecyclerView.ViewHolder(view) {}
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
+    }
+
+    private inner class SubtitleAdapter : RecyclerView.Adapter<SubtitleViewHolder>() {
+        override fun getItemCount(): Int = lines.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SubtitleViewHolder {
+            return SubtitleViewHolder(
+                ItemAudioSubtitleBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+            )
+        }
+
+        override fun onBindViewHolder(holder: SubtitleViewHolder, position: Int) {
+            holder.bind(lines[position], position == activeIndex)
+        }
+    }
+
+    private inner class SubtitleViewHolder(
+        private val binding: ItemAudioSubtitleBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+        private val accent = ThemeStore.accentColor(binding.root.context)
+        private val highlight = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(ColorUtils.withAlpha(accent, .20f))
+            cornerRadius = 12.dpToPx().toFloat()
+        }
+        private val normalTextColor = ContextCompat.getColor(
+            binding.root.context,
+            R.color.md_white_1000,
+        )
+
+        fun bind(text: String, active: Boolean) {
+            binding.tvSubtitleItem.apply {
+                this.text = text.ifEmpty { " " }
+                setOnClickListener {
+                    // 换章期间旧行仍可见但时间轴已失效，点击不能再用旧时间跳转
+                    if (chapterSwitching) return@setOnClickListener
+                    val position = bindingAdapterPosition
+                    if (position == RecyclerView.NO_POSITION) return@setOnClickListener
+                    // 点击后立即固定高亮并在空闲期内保持用户选择，不被中间进度打断
+                    lastUserTouchAt = SystemClock.uptimeMillis()
+                    userInteracting = false
+                    setActiveIndex(position)
+                    onSelectSubtitle(position)
+                }
+            }
+            setActive(active)
+        }
+
+        fun setActive(active: Boolean) {
+            binding.tvSubtitleItem.apply {
+                // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
+                setTextColor(if (active) accent else normalTextColor)
+                typeface = android.graphics.Typeface.DEFAULT
+                background = if (active) highlight else null
+            }
+        }
+    }
+
+    companion object {
+        /** 对齐 MD3 胶囊的无操作时长，连续滑动期间不打断用户操作。 */
+        private const val IDLE_RETURN_MS = 3000L
+        private const val SCROLL_DURATION_MS = 520
+    }
+}

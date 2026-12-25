@@ -9,6 +9,7 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.MeasureSpec
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -28,6 +29,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.databinding.ActivityAudioPlayBinding
+import io.legado.app.databinding.ViewAudioCoverPageBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.BookCover
@@ -185,9 +187,34 @@ class AudioPlayUiTest {
                     }
                     assertEquals((48 * density).roundToInt(), tvSpeed.width)
                     assertFits(tvSpeed)
-                    assertTrue(ivCover.height > 0)
-                    assertTrue(ivCover.top >= tvTimer.bottom)
-                    assertTrue(ivCover.bottom <= tvSubTitle.top + 1)
+                    // The pager stays between the timer and subtitle in both orientations.
+                    assertTrue(playerPager.height > 0)
+                    assertTrue(playerPager.top >= tvTimer.bottom)
+                    assertTrue(playerPager.bottom <= tvSubTitle.top + 1)
+                    val coverPage = ViewAudioCoverPageBinding.inflate(
+                        LayoutInflater.from(themed), root as ViewGroup, false
+                    )
+                    val cover = coverPage.ivCover
+                    val lyrics = coverPage.lyricViewX
+                    for (showLyrics in listOf(false, true)) {
+                        lyrics.visibility = if (showLyrics) View.VISIBLE else View.GONE
+                        coverPage.root.measure(
+                            MeasureSpec.makeMeasureSpec(playerPager.width, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(playerPager.height, MeasureSpec.EXACTLY)
+                        )
+                        coverPage.root.layout(0, 0, playerPager.width, playerPager.height)
+                        assertTrue(cover.width > 0 && cover.height > 0)
+                        assertTrue(cover.left >= -1 && cover.right <= playerPager.width + 1)
+                        assertTrue(cover.top >= -1 && cover.bottom <= playerPager.height + 1)
+                        if (showLyrics) {
+                            assertTrue(lyrics.width > 0 && lyrics.height > 0)
+                            if (width < height) {
+                                assertTrue(cover.bottom <= lyrics.top + 1)
+                            } else {
+                                assertTrue(cover.right <= lyrics.left + 1 || lyrics.right <= cover.left + 1)
+                            }
+                        }
+                    }
                     assertTrue(tvSubTitle.bottom <= llPlayerProgress.top + 1)
                     val controls = listOf(ivTimer, tvSpeed, ivSkipPrevious, fabPlayStop.parent as View,
                         ivSkipNext, ivPlayMode, ivChapter).sortedBy { it.left }

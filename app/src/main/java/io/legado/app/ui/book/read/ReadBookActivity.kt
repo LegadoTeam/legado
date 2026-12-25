@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -13,10 +14,15 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.transition.ChangeBounds
+import android.transition.Transition
+import android.transition.TransitionSet
 import androidx.activity.addCallback
+import androidx.core.app.ActivityOptionsCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.menu.MenuItemImpl
+import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.get
 import androidx.core.view.isGone
@@ -321,13 +327,73 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var readerLaidOut = false
     private var pageChanged = false
     private val aloudControls by lazy {
-        ReadAloudControls(binding.readAloudFloatBarContainer) { updateReadAloudFloatBar() }
+        ReadAloudControls(
+            binding.readAloudFloatBarContainer,
+            refresh = { updateReadAloudFloatBar() },
+            openImmersive = { cover, angle -> openImmersiveListenFromCover(cover, angle) },
+        )
+    }
+    private val immersiveListenLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            val angle = data?.getFloatExtra(
+                ImmersiveListenActivity.EXTRA_COVER_ROTATION,
+                Float.NaN,
+            )
+            // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
+            // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
+            // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
+            if (data?.getBooleanExtra(
+                    ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
+                    true,
+                ) == false
+            ) {
+                aloudControls.onReturnFromImmersive()
+                val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
+                if (bounds != null) {
+                    // 缩回动画结束后由 animateCoverReturn 从当前角度恢复旋转
+                    aloudControls.animateCoverReturn(bounds, angle ?: 0f)
+                } else {
+                    aloudControls.onReturnSettled()
+                }
+            } else {
+                // 共享元素返回：控件起手就是完全展开状态；
+                // 收起计时等落定（过渡结束回调 / 下面的兜底），旋转不等——
+                // 退出一开始就让小封面接着转，落点时它已经在动，不再静止等回调
+                aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotationForSharedReturn()
+                // 过渡回调丢失时兜底落定，避免位置一直冻结
+                handler.removeCallbacks(coverReturnFallback)
+                handler.postDelayed(coverReturnFallback, coverReturnTimeoutMs)
+            }
+        }
+
+    private val coverReturnFallback = Runnable { finishCoverReturn() }
+
+    /** 共享元素返回落定：解冻位置、对齐一次并开始收起计时。 */
+    private fun finishCoverReturn() {
+        handler.removeCallbacks(coverReturnFallback)
+        aloudControls.onReturnSettled()
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
     /** 仅在服务尚无有效位置时，回退到同一朗读章节的进度。 */
     private var lastReadAloudChapterStart = -1
     private var lastReadAloudChapterIndex = -1
     private val handler by lazy { buildMainHandler() }
+    /**
+     * 过渡回调丢失时的兜底：超过这个时长就按落定处理，不让位置一直冻结。
+     * 取过渡基准时长（320ms）的两倍再乘系统动画缩放系数，跟着系统快慢一起变，
+     * 保证在任何缩放档位下都晚于真实过渡结束、不会抢在落点之前落定。
+     */
+    private val coverReturnTimeoutMs: Long
+        get() {
+            val scale = Settings.Global.getFloat(
+                contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ).coerceIn(0f, 10f)
+            return (320L * scale * 2).toLong()
+        }
     private val screenOffRunnable by lazy { Runnable { keepScreenOn(false) } }
     private val executor = ReadBook.executor
     private val upSeekBarThrottle = throttle(200) {
@@ -811,6 +877,13 @@ class ReadBookActivity : BaseReadBookActivity(),
         val returningFromImmersive =
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
+        if (returningFromImmersive) {
+            // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
+            ImmersiveListenActivity.lastReturnAngle = Float.NaN
+            aloudControls.onReturnFromImmersive()
+            handler.removeCallbacks(coverReturnFallback)
+            handler.postDelayed(coverReturnFallback, coverReturnTimeoutMs)
+        }
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
         updateParagraphMode()
@@ -904,6 +977,15 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         justInitData = false
         networkChangedListener.unRegister()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 沉浸听书已完全盖住阅读页：后台把胶囊展开到位，
+        // 返回时宽度与封面圆心就是过渡采样的目标，不再在过渡中变形
+        if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
+            aloudControls.ensureExpandedForImmersive()
+        }
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
@@ -2244,7 +2326,52 @@ class ReadBookActivity : BaseReadBookActivity(),
      */
     override fun openImmersiveListen() {
         if (ReadBook.book == null) return
-        startActivity<ImmersiveListenActivity>()
+        // 菜单入口没有共享元素：阅读页浮窗已被完全盖住，先停掉小封面旋转，
+        // 退出时由 ghost（或共享元素）统一把沉浸页的角度带回来，后台转的角度用不到
+        aloudControls.suspendRotation()
+        // 统一走 launcher，退出沉浸页时才能收到封面位置并补上缩回小封面的过渡
+        immersiveListenLauncher.launch(Intent(this, ImmersiveListenActivity::class.java))
+    }
+
+    /**
+     * 从朗读控制条的圆形封面进入沉浸听书：共享封面元素并延续当前旋转角度，
+     * 无论封面旋转开关是否开启，两个封面的位置与角度过渡都保持连贯。
+     */
+    private fun openImmersiveListenFromCover(cover: View, angle: Float) {
+        if (ReadBook.book == null) {
+            aloudControls.onReturnFromImmersive()
+            aloudControls.resumeRotation()
+            return
+        }
+        val transitionName = "immersive_cover"
+        ViewCompat.setTransitionName(cover, transitionName)
+        // 只过渡位置与尺寸：两端封面保持同一个当前角度，不做角度归正也不做旋转插值，
+        // 圆形封面缩放时旋转不改变圆形轮廓，避免出现甩动或回弹乱跳。
+        val transition = {
+            TransitionSet().apply {
+                addTransition(ChangeBounds())
+                duration = 320L
+            }
+        }
+        window.sharedElementExitTransition = transition()
+        window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
+            override fun onTransitionStart(transition: Transition) = Unit
+            // 走 finishCoverReturn 而不是直接 onReturnSettled：
+            // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
+            override fun onTransitionEnd(transition: Transition) {
+                finishCoverReturn()
+            }
+            override fun onTransitionCancel(transition: Transition) {
+                finishCoverReturn()
+            }
+            override fun onTransitionPause(transition: Transition) = Unit
+            override fun onTransitionResume(transition: Transition) = Unit
+        })
+        val intent = Intent(this, ImmersiveListenActivity::class.java).apply {
+            putExtra(ImmersiveListenActivity.EXTRA_COVER_ROTATION, angle)
+        }
+        val options = ActivityOptionsCompat.makeSceneTransitionAnimation(this, cover, transitionName)
+        immersiveListenLauncher.launch(intent, options)
     }
 
     /**
