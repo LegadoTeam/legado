@@ -34,6 +34,9 @@ internal class TaskCookieStore private constructor(
     internal val automatic: Boolean
 ) : CookieManagerInterface {
 
+    /** Stable identity for validating an in-flight login result after Activity recreation. */
+    internal val scopeToken: String get() = scope
+
     private fun key(url: String) = "$scope:cookie:" + NetworkUtils.getSubDomain(url)
 
     // A source binds its library generation before any script is evaluated.

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Build
+import android.webkit.WebView
 import com.github.liuyueyi.quick.transfer.constants.TransType
 import com.jeremyliao.liveeventbus.LiveEventBus
 import com.jeremyliao.liveeventbus.logger.DefaultLogger
@@ -61,6 +62,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
 import io.legado.app.utils.isNightMode
+import io.legado.app.utils.isWebLoginProcess
 import kotlinx.coroutines.launch
 import org.chromium.base.ThreadUtils
 import splitties.init.appCtx
@@ -75,6 +77,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isWebLoginProcess()) return
         CrashHandler(this)
         if (isDebuggable) {
             ThreadUtils.hasSubtleSideEffectsSetThreadAssertsDisabledForTesting(true)
@@ -144,11 +147,15 @@ class App : Application() {
     }
 
     override fun attachBaseContext(base: Context) {
+        if (base.isWebLoginProcess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WebView.setDataDirectorySuffix("web_login")
+        }
         super.attachBaseContext(AppContextWrapper.wrap(base))
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isWebLoginProcess()) return
         val night = newConfig.isNightMode
         if (systemNight == night) return
         systemNight = night
