@@ -327,6 +327,61 @@ class EpubHierarchyNavigationTest {
     }
 
     @Test
+    fun inlineDisplayRowsKeepTheirGridAfterReopeningCachedEpubText() {
+        fixture("issue1460-display-table.epub").use { fixture ->
+            val book = fixture.book
+            val chapter = fixture.chapters.single()
+            val cached = checkNotNull(BookHelp.getContent(book, chapter))
+            assertTrue(cached.contains("│数值│单位│") && cached.contains("│1000│kg│"))
+            assertTrue(cached.contains("说明") && cached.contains("示例") && cached.contains("下文"))
+            assertTrue(BookHelp.hasContent(book, chapter))
+            EpubFile.clear(book.bookUrl)
+            ActivityScenario.launch<ReadBookActivity>(readerIntent(book)).use { reader ->
+                await { ReadBook.book?.bookUrl == book.bookUrl && ReadBook.curTextChapter?.isCompleted == true }
+                dismissFirstRun(reader)
+                val layout = checkNotNull(ReadBook.curTextChapter)
+                val lines = layout.pages.flatMap { it.lines }
+                val grid = lines.filter { it.tableCell != null }
+                assertEquals(4, grid.size)
+                val number = grid.single { it.text.contains("│1000") }
+                val unit = grid.single { it.text.contains("│kg│") }
+                assertSame(number.textPage, unit.textPage)
+                assertEquals(number.lineTop, unit.lineTop, 0.01f)
+                assertEquals(number.tableCell!!.right, unit.tableCell!!.left, 0.01f)
+                assertFalse(lines.single { it.text.contains("说明") }.isTableRow)
+                assertFalse(lines.single { it.text.contains("手写") }.isTableRow)
+                for (line in grid) {
+                    assertEquals(line.text, line.textPage.text.substring(line.pagePosition, line.pagePosition + line.text.length))
+                }
+                val speech = layout.getNeedReadAloud(0, false, 0)
+                assertEquals(layout.pages.sumOf { it.text.length }, speech.length)
+                assertTrue(speech.contains(" 数值 单位 ") && speech.contains(" 1000 kg "))
+                assertTrue(speech.indexOf("数值") < speech.indexOf("1000"))
+                assertTrue(speech.contains("│手写│文字│"))
+                screenshot("epub-local-display-table")
+            }
+        }
+    }
+
+    @Test
+    fun bothKindleFormatsPreserveEscapedInlineDisplayRows() {
+        val html = """
+            <div style="display:table"><div style="display:table-row">
+              <span style="display:table-cell">A &amp; B</span>
+              <span style="display:table-cell">C</span>
+            </div></div>
+        """.trimIndent()
+        fun assertRow(fixture: Fixture) {
+            val chapter = fixture.chapters.single()
+            val text = checkNotNull(BookHelp.getContent(fixture.book, chapter))
+            assertTrue(text.contains("│A &amp; B│C│"))
+            assertEquals(listOf("│A &amp; B│C│"), MobiFile.tableRows(fixture.book, chapter))
+        }
+        mobiFixture(html).use { assertRow(it) }
+        azw3Fixture(listOf("表格章" to html), includeNcx = false).use { assertRow(it) }
+    }
+
+    @Test
     fun mobiWithoutPageBreakKeepsItsTableAfterReopeningCachedText() {
         mobiFixture("""
             <table>
