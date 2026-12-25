@@ -281,7 +281,9 @@ class CoverTitleAdaptiveUiTest {
             PreferKey.coverAuthorSmallSize to R.string.cover_author_small_size)
         ActivityScenario.launch<ConfigActivity>(Intent(context, ConfigActivity::class.java)
             .putExtra("configTag", ConfigTag.COVER_CONFIG)).use { settings ->
+            lateinit var owner: ConfigActivity
             settings.onActivity {
+                owner = it
                 (it.supportFragmentManager.findFragmentByTag(ConfigTag.COVER_CONFIG) as CoverConfigFragment)
                     .scrollToPreference(ConfigTag.COVER_FONT_CONFIG)
             }
@@ -307,22 +309,40 @@ class CoverTitleAdaptiveUiTest {
                     .filterIsInstance<ConfigActivity>().single()
                 before!!.recreate()
             }
-            val deadline = SystemClock.uptimeMillis() + 5000
-            var restored: ConfigActivity? = null
-            while (restored == null && SystemClock.uptimeMillis() < deadline) {
-                instrumentation.runOnMainSync {
-                    restored = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                        .filterIsInstance<ConfigActivity>().firstOrNull { it !== before &&
-                            it.supportFragmentManager.findFragmentByTag(ConfigTag.COVER_FONT_CONFIG) is CoverFontConfigFragment }
-                }
-                SystemClock.sleep(50)
+            val restored = awaitSettingsPage(ConfigTag.COVER_FONT_CONFIG) {
+                val page = it.supportFragmentManager.findFragmentByTag(ConfigTag.COVER_FONT_CONFIG)
+                it !== before && page is CoverFontConfigFragment && page.isResumed
             }
-            assertTrue("font settings activity recreated", restored != null)
             assertTrue(preferences.getBoolean(PreferKey.coverCustomFontSize, false))
             sizes.forEachIndexed { index, (key, _) -> assertEquals(110 + index * 10, preferences.getInt(key, 0)) }
             screenshot("cover-font-settings-restored")
-            instrumentation.runOnMainSync { restored!!.finish() }
+            // In two-pane mode the scenario owns the recreated page itself. Otherwise
+            // wait for the parent to finish restarting before ActivityScenario.close().
+            if (before !== owner) {
+                instrumentation.runOnMainSync { restored.finish() }
+                awaitSettingsPage(ConfigTag.COVER_CONFIG) {
+                    val page = it.supportFragmentManager.findFragmentByTag(ConfigTag.COVER_CONFIG)
+                    it === owner && page is CoverConfigFragment && page.isResumed
+                }
+                screenshot("cover-font-settings-returned")
+            }
         }
+    }
+
+    private fun awaitSettingsPage(tag: String, matches: (ConfigActivity) -> Boolean): ConfigActivity {
+        val deadline = SystemClock.uptimeMillis() + 5000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var page: ConfigActivity? = null
+            instrumentation.runOnMainSync {
+                page = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<ConfigActivity>().firstOrNull {
+                        it.hasWindowFocus() && matches(it)
+                    }
+            }
+            page?.let { return it }
+            SystemClock.sleep(50)
+        }
+        throw AssertionError("Settings page did not resume and regain focus: $tag")
     }
 
     private fun renderText(title: String, author: String, textOnly: Boolean = false): IntArray {
