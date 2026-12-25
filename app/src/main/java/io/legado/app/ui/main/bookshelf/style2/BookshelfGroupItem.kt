@@ -52,14 +52,19 @@ private fun BookshelfBook.belongsToGroup(groupId: Long): Boolean {
     val isAudio = type and BookType.audio > 0
     val isLocal = type and BookType.local > 0
     val isVideo = type and BookType.video > 0
+    // 书单导入占位书只出现在「导入中」「导入失败」和它所属的自定义分组里，
+    // 与「全部」「未分组」等列表保持一致，不参与这些分组的封面预览。
+    val isImportPending = type and BookType.importing > 0 || type and BookType.importFailed > 0
     return when (groupId) {
-        BookGroup.IdAll -> true
+        BookGroup.IdAll -> !isImportPending
         BookGroup.IdLocal -> isLocal
         BookGroup.IdAudio -> isAudio
-        BookGroup.IdNetNone -> !isLocal && !isAudio && !isVideo && !hasUserGroup
+        BookGroup.IdNetNone -> !isImportPending && !isLocal && !isAudio && !isVideo && !hasUserGroup
         BookGroup.IdLocalNone -> isLocal && !hasUserGroup
         BookGroup.IdVideo -> isVideo
-        BookGroup.IdError -> type and BookType.updateError > 0
+        BookGroup.IdError -> !isImportPending && type and BookType.updateError > 0
+        BookGroup.IdImporting -> type and BookType.importing > 0
+        BookGroup.IdImportFailed -> type and BookType.importFailed > 0
         else -> groupId > 0 && (group and groupId) > 0
     }
 }

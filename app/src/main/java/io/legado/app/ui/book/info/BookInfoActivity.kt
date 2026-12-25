@@ -93,6 +93,7 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.dialog.VariableDialog
@@ -1311,6 +1312,8 @@ class BookInfoActivity :
     }
 
     private fun finishDeleteBook(book: Book, deleteOriginal: Boolean) {
+        // 删除书籍时停止它对应的书单导入后台任务，避免删掉后又被写回
+        BookListImportCoordinator.cancelImport(listOf(book.bookUrl))
         SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, viewModel.bookSource, book)
         viewModel.delBook(deleteOriginal) {
             setResult(RESULT_OK)

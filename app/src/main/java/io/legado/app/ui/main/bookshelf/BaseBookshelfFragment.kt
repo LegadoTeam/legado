@@ -24,6 +24,7 @@ import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.databinding.ViewBookshelfHeaderBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.book.readProgress
+import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.ui.about.AppLogDialog
@@ -225,6 +226,9 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                     mode = HandleFileContract.EXPORT
                     fileData =
                         HandleFileContract.FileData("bookshelf.json", file, "application/json")
+                    otherActions = arrayListOf(
+                        SelectItem(getString(R.string.share_book_list), HandleFileContract.SHARE_ACTION)
+                    )
                 }
             }
 
@@ -248,6 +252,11 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
     abstract fun upSort()
 
     override fun observeLiveBus() {
+        viewModel.bookListPreviewLive.observe(viewLifecycleOwner) { preview ->
+            if (preview.items.isEmpty()) return@observe
+            viewModel.consumeBookListPreview()
+            showDialogFragment(ImportBookListDialog(preview.items, preview.groupId))
+        }
         viewModel.addBookProgressLiveData.observe(this) { count ->
             if (!isAdded || count == null) return@observe
             if (count < 0) {

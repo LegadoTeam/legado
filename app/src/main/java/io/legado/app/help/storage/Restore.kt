@@ -11,6 +11,7 @@ import io.legado.app.R
 import io.legado.app.constant.AppConst.androidId
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
@@ -40,6 +41,7 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.LauncherIconHelp
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.normalizeLegacyPersistedCover
 import io.legado.app.help.book.upType
@@ -48,6 +50,7 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReplacePreviewConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.http.CookieStore
 import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
@@ -165,6 +168,7 @@ object Restore {
         context: Context,
         uri: Uri,
         lanTransfer: Boolean = false,
+        backupPassword: String? = null,
     ) = backupRestoreMutex.withLock {
         LogUtils.d(TAG, "开始恢复备份 uri:$uri")
         val restorePath = if (lanTransfer) {
@@ -174,7 +178,8 @@ object Restore {
         }
         try {
             extractBackup(context, uri, restorePath, lanTransfer)
-            restoreUnpacked(restorePath, lanTransfer)
+            restoreUnpacked(restorePath, lanTransfer, backupPassword ?: LocalConfig.password)
+            if (backupPassword != null) LocalConfig.password = backupPassword
         } finally {
             FileUtils.delete(restorePath)
         }
@@ -204,15 +209,19 @@ object Restore {
                 if (lanTransfer) LAN_BACKUP_MAX_ENTRIES else Int.MAX_VALUE
             ) { entry -> !ignoreBooks || !entry.startsWith("$localBookBackupDirectory/") }
         }
+        val hasBackupData = directory.walkTopDown().any {
+            it.isFile && it.length() > 0L && isBackupRestoreEntry(it.relativeTo(directory).invariantSeparatorsPath)
+        }
+        require(hasBackupData) { context.getString(R.string.wrong_format) }
     }
 
     suspend fun restoreLocked(path: String, lanTransfer: Boolean = false) {
         backupRestoreMutex.withLock {
-            restoreUnpacked(path, lanTransfer)
+            restoreUnpacked(path, lanTransfer, LocalConfig.password)
         }
     }
 
-    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean = false) {
+    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean, password: String?) {
         val root = File(path)
         val bookBytes = localBookRestoreBytes(root)
         if (lanTransfer || bookBytes != 0L) {
@@ -220,22 +229,46 @@ object Restore {
                 appCtx, root, includeBackgrounds = !BackupConfig.ignoreReadConfig, extraBytes = bookBytes
             )
         }
+        val bookshelf = File(root, "bookshelf.json")
+        val restoredBooks = if (bookshelf.isFile) {
+            val books = checkNotNull(fileToListT<Book>(path, bookshelf.name)) { "无法读取书架备份" }
+            books.filterNot { it.isImportPending }.onEach { it.upType() }
+                .filterNot { BackupConfig.ignoreLocalBook && it.isLocal }
+        } else {
+            emptyList()
+        }
+        suspend fun restoreContent() {
+            if (restoredBooks.isNotEmpty()) {
+                BookListImportCoordinator.withImportStartsPaused {
+                    restore(path, lanTransfer, password, restoredBooks)
+                    BookListImportCoordinator.clearRestoredImportPlaceholders()
+                }
+            } else {
+                restore(path, lanTransfer, password, restoredBooks)
+            }
+        }
         if (lanTransfer) {
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                restore(path, lanTransfer = true)
+                restoreContent()
             }
         } else {
-            restore(path)
+            restoreContent()
         }
         LocalConfig.lastBackup = System.currentTimeMillis()
     }
 
-    private suspend fun restore(path: String, lanTransfer: Boolean = false) {
-        val password = LocalConfig.password
+    private suspend fun restore(
+        path: String,
+        lanTransfer: Boolean,
+        password: String?,
+        restoredBooks: List<Book>,
+    ) {
         val aes = BackupAES(password)
         val backupRoot = File(path)
+        // Only an absent config skips migration. An empty legacy snapshot still supplies defaults.
         val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
+        val restoredIgnoreConfig = restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
         val restoredVideoPreferences = readPreferenceSnapshot(appCtx, path, "videoConfig")
         val restoredCookies = if (!lanTransfer && !BackupConfig.ignoreCookies) {
             File(path, BackupConfig.cookieFileName).takeIf { it.exists() }?.let { file ->
@@ -270,14 +303,15 @@ object Restore {
             null
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
+        // 校验完成后停止后台导入；仅在恢复成功后清理仍存在的占位书。
+        if (restoredBooks.isNotEmpty()) BookListImportCoordinator.cancelAllImports()
         val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
             restoreReadingFonts(backupRoot, appCtx.externalFiles)
         }
         val restoredBookUrls = hashSetOf<String>()
-        fileToListT<Book>(path, "bookshelf.json")?.let {
+        restoredBooks.takeIf { it.isNotEmpty() }?.let {
             it.forEach { book ->
                 if (lanTransfer) book.variable = null
-                book.upType()
                 book.normalizeLegacyPersistedCover()
                 book.customCoverUrl = book.customCoverUrl?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
@@ -294,9 +328,6 @@ object Restore {
             val ignoreLocalBook = BackupConfig.ignoreLocalBook
             if (!ignoreLocalBook) restoreLocalBooks(it, backupRoot)
             it.forEach { book ->
-                if (ignoreLocalBook && book.isLocal) {
-                    return@forEach
-                }
                 restoredBookUrls.add(book.bookUrl)
                 if (lanTransfer) {
                     appDb.bookDao.upsertPreservingVariable(book)
@@ -343,12 +374,21 @@ object Restore {
             }
         }
         fileToListT<BookGroup>(path, "bookGroup.json")?.let { groups ->
+            // 分组连同 order 原样恢复，「导入中」「导入失败」与「全部」同样处理
             groups.forEach { group ->
                 group.cover = group.cover?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
                 }
             }
-            appDb.bookGroupDao.insert(*groups.toTypedArray())
+            if (groups.isNotEmpty()) {
+                appDb.bookGroupDao.insert(*groups.toTypedArray())
+            }
+            runCatching {
+                // 老备份里没有这两个分组时补建，位置走默认（「全部」之后）或一次性迁移
+                AppDatabase.insertDefaultImportGroups(appDb.openHelper.writableDatabase)
+            }.onFailure {
+                AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
+            }
         }
         fileToListT<BookSource>(path, "bookSource.json")?.let {
             appDb.bookSourceDao.insert(*it.toTypedArray())
@@ -671,6 +711,7 @@ object Restore {
                 appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
             }
         }
+        if (!lanTransfer) BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
         restoredPreferences?.let(BackupConfig::restoreContentSelection)
         AutoTaskScheduler.refresh(appCtx)
         appCtx.toastOnUi(R.string.restore_success)
