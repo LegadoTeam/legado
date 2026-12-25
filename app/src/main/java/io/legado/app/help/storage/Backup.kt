@@ -10,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -267,7 +268,10 @@ object Backup {
             emptyList()
         }
         val (books, memos) = appDb.runInTransaction(Callable {
-            appDb.bookDao.all to appDb.bookMemoDao.all()
+            // 「导入中」「导入失败」只是书单导入的临时占位书，不纳入备份
+            val shelfBooks = appDb.bookDao.all.filterNot { it.isImportPending }
+            val shelfBookUrls = shelfBooks.mapTo(hashSetOf()) { it.bookUrl }
+            shelfBooks to appDb.bookMemoDao.all().filter { it.bookUrl in shelfBookUrls }
         })
         writeListToJson(
             books.map { book ->
@@ -289,6 +293,8 @@ object Backup {
             backupPath,
             writeEmpty = true
         )
+        // 「导入中」「导入失败」和「全部」一样是系统内置分组，整行连同 order 一起写入，
+        // 恢复时原样还原用户拖动后的顺序
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
         writeListToJson(appDb.rssSourceDao.all, "rssSources.json", backupPath)
@@ -359,6 +365,9 @@ object Backup {
             if (!File(it).exists()) preferenceSnapshot[PreferKey.coverFont] = ""
         }
         writePreferenceSnapshot(appCtx, backupPath, "config") {
+            if (!lanTransfer) {
+                putString(BackupConfig.ignoreConfigBackupKey, BackupConfig.ignoreSelectionJson())
+            }
             putInt("readRecordSort", LocalConfig.getInt("readRecordSort", 0))
             BackupConfig.contentSelectionPrefKeys.forEach { (key, prefKey) ->
                 putBoolean(prefKey, key in selectedContentKeys)

@@ -65,6 +65,8 @@ class HandleFileContract :
         const val DIR_SYS = 2
         const val EXPORT = 3
         const val IMAGE = 4
+        /** 导出弹窗中直接分享生成的文件 */
+        const val SHARE_ACTION = 114
     }
 
     @Suppress("ArrayInDataClass")

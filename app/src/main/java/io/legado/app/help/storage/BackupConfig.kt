@@ -43,6 +43,8 @@ object BackupConfig {
     internal const val cookieFileName = "cookies.json"
     internal const val runtimeSourceCacheContentKey = "backupSourceVariables"
     internal const val runtimeSourceCacheFileName = "runtimeSourceCache.json"
+    /** 随备份一起保存的「备份-忽略内容」勾选状态 */
+    internal const val ignoreConfigBackupKey = "backupIgnoreConfig"
 
     val contentKeys = arrayOf(
         bookshelfContentKey,
@@ -118,6 +120,7 @@ object BackupConfig {
         PreferKey.defaultCover,
         PreferKey.defaultCoverDark,
         PreferKey.backupPath,
+        ignoreConfigBackupKey,
         PreferKey.defaultBookTreeUri,
         PreferKey.webDavDeviceName,
         PreferKey.webDavBookAutoRestore,
@@ -271,6 +274,27 @@ object BackupConfig {
     fun saveIgnoreConfig() {
         val json = GSON.toJson(ignoreConfig)
         FileUtils.createFileIfNotExist(ignoreConfigPath).writeText(json)
+    }
+
+    // ignoreConfig also stores backup opt-ins. Never import these or the local data guards.
+    private val portableIgnoreKeys = ignoreKeys.filterNot {
+        it == localBookKey || it == cookieIgnoreKey || it == runtimeSourceCacheIgnoreKey
+    }
+
+    internal fun ignoreSelectionJson(): String =
+        GSON.toJson(ignoreConfig.filterKeys { it in portableIgnoreKeys })
+
+    internal fun restoreIgnoreConfig(json: String?) {
+        if (json.isNullOrBlank()) return
+        val parsed = GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull() ?: return
+        var changed = false
+        for (key in portableIgnoreKeys) {
+            // A backup may initialize a new device, but must not change an explicit local choice.
+            if (key in ignoreConfig) continue
+            ignoreConfig[key] = parsed[key] as? Boolean ?: continue
+            changed = true
+        }
+        if (changed) saveIgnoreConfig()
     }
 
 }

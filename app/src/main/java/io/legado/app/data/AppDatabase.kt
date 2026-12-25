@@ -9,6 +9,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
@@ -63,6 +64,8 @@ import io.legado.app.data.entities.SearchKeyword
 import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.DefaultData
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.main.bookshelf.BookListImportNames
 import org.intellij.lang.annotations.Language
 import splitties.init.appCtx
 import java.util.Locale
@@ -257,6 +260,11 @@ abstract class AppDatabase : RoomDatabase() {
                     where not exists (select * from book_groups where groupId = ${BookGroup.IdError})
                 """.trimIndent()
                 db.execSQL(insertBookGroupErrorSql)
+                runCatching {
+                    insertDefaultImportGroups(db)
+                }.onFailure {
+                    AppLog.put("初始化书单导入系统分组失败", it)
+                }
                 @Language("sql")
                 val upBookSourceLoginUiSql =
                     "update book_sources set loginUi = null where loginUi = 'null'"
@@ -292,6 +300,122 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
         }
+
+        /**
+         * 创建「导入中」「导入失败」两个系统分组，与「全部」「更新失败」同级。
+         * 已存在同名自定义分组时为系统分组追加数字后缀，并记住最终名称。
+         */
+        internal fun insertDefaultImportGroups(db: SupportSQLiteDatabase) {
+            val existingNames = db.query("SELECT groupName FROM book_groups").use { cursor ->
+                linkedSetOf<String>().apply {
+                    while (cursor.moveToNext()) {
+                        cursor.getString(0)?.let(::add)
+                    }
+                }
+            }
+            val allOrder = queryGroupOrder(db, BookGroup.IdAll) ?: -10
+            val groups = listOf(
+                Triple(BookGroup.IdImporting, BookListImportNames.IMPORTING, allOrder + 1),
+                Triple(BookGroup.IdImportFailed, BookListImportNames.IMPORT_FAILED, allOrder + 2),
+            )
+            groups.forEach { (groupId, baseName, order) ->
+                val existing = db.query(
+                    "SELECT groupName FROM book_groups WHERE groupId = ?",
+                    arrayOf(groupId.toString())
+                ).use { cursor ->
+                    if (cursor.moveToNext()) cursor.getString(0) else null
+                }
+                val name = existing ?: BookListImportNames.resolve(existingNames, baseName)
+                if (existing == null) {
+                    // order 是 SQLite 保留关键字，必须用反引号包裹列名
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO book_groups" +
+                            "(groupId, groupName, `order`, enableRefresh, show) " +
+                            "VALUES (?, ?, ?, ?, ?)",
+                        arrayOf<Any>(
+                            groupId,
+                            name,
+                            order,
+                            if (groupId == BookGroup.IdImportFailed) 1 else 0,
+                            1,
+                        )
+                    )
+                }
+                existingNames.add(name)
+                // 只在名称实际变化时写入，避免每次开库都重复写 SharedPreferences
+                if (groupId == BookGroup.IdImporting) {
+                    if (AppConfig.importingGroupName != name) AppConfig.importingGroupName = name
+                } else {
+                    if (AppConfig.importFailedGroupName != name) AppConfig.importFailedGroupName = name
+                }
+            }
+            // 老版本升级时把两个分组排到「全部」之后，只迁移一次；
+            // 之后和「全部」一样，用户想拖到哪就拖到哪，不再干预
+            if (!AppConfig.importGroupOrderPlaced) {
+                val placed = runCatching {
+                    placeImportGroupsBehindAll(db)
+                }.onFailure {
+                    AppLog.put("迁移书单导入分组顺序失败", it)
+                }.isSuccess
+                if (placed) AppConfig.importGroupOrderPlaced = true
+            }
+        }
+
+        /**
+         * 把「导入中」「导入失败」插到「全部」之后，其余分组保持原有相对顺序，
+         * 顺序值统一压成连续的 1..n，避免数值无限增大。
+         * 只用于老版本升级的一次性迁移和恢复备份后的重建，日常打开数据库不会调用，
+         * 用户之后的拖动排序会原样保留。
+         * 只更新 `order` 字段，不增删分组、不改分组名、不碰书籍数据；
+         * 顺序本来就正确时一条 SQL 都不会执行。
+         */
+        internal fun placeImportGroupsBehindAll(db: SupportSQLiteDatabase) {
+            val ordered = ArrayList<Long>()
+            val currentOrder = HashMap<Long, Int>()
+            db.query("SELECT groupId, `order` FROM book_groups ORDER BY `order`, groupId")
+                .use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val groupId = cursor.getLong(0)
+                        ordered.add(groupId)
+                        currentOrder[groupId] = cursor.getInt(1)
+                    }
+                }
+            val allIndex = ordered.indexOf(BookGroup.IdAll)
+            val importingIndex = ordered.indexOf(BookGroup.IdImporting)
+            val failedIndex = ordered.indexOf(BookGroup.IdImportFailed)
+            // 任一分组缺失时先不动，等默认分组补齐后再迁移，避免半迁移状态
+            if (allIndex < 0 || importingIndex < 0 || failedIndex < 0) return
+            if (importingIndex == allIndex + 1 && failedIndex == allIndex + 2) return
+            val result = ordered.filterNot {
+                it == BookGroup.IdImporting || it == BookGroup.IdImportFailed
+            }.toMutableList()
+            val targetIndex = result.indexOf(BookGroup.IdAll)
+            if (targetIndex < 0) return
+            result.add(targetIndex + 1, BookGroup.IdImporting)
+            result.add(targetIndex + 2, BookGroup.IdImportFailed)
+            db.beginTransaction()
+            try {
+                result.forEachIndexed { index, groupId ->
+                    val newOrder = index + 1
+                    if (currentOrder[groupId] != newOrder) {
+                        // order 是 SQLite 保留关键字，必须用反引号包裹列名
+                        db.execSQL(
+                            "UPDATE book_groups SET `order` = ? WHERE groupId = ?",
+                            arrayOf<Any>(newOrder, groupId)
+                        )
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+
+        private fun queryGroupOrder(db: SupportSQLiteDatabase, groupId: Long): Int? =
+            db.query(
+                "SELECT `order` FROM book_groups WHERE groupId = ?",
+                arrayOf(groupId.toString())
+            ).use { cursor -> if (cursor.moveToNext()) cursor.getInt(0) else null }
 
     }
 

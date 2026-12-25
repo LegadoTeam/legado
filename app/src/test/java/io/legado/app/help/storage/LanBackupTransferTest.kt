@@ -201,7 +201,12 @@ class LanBackupTransferTest {
         assertTrue(snapshot.contains("preferences.edit().clear()"))
         assertTrue(snapshot.contains("check(editor.commit())"))
         assertTrue(snapshot.contains("temporaryFile.copyTo("))
-        assertTrue(snapshot.contains("return HashMap(preferences.all)"))
+        val loadSnapshot = snapshot.substringAfter("internal fun readPreferenceSnapshot(")
+            .substringBefore("private fun clearTemporaryPreferences(")
+        val copied = loadSnapshot.indexOf("val snapshot = HashMap(preferences.all)")
+        val checked = loadSnapshot.indexOf("require(!hasPreferences || snapshot.isNotEmpty())")
+        assertTrue(copied >= 0 && checked > copied)
+        assertTrue(loadSnapshot.indexOf("return snapshot") > checked)
         assertTrue(snapshot.contains("File(\"\${file.absolutePath}.bak\").delete()"))
 
         val preferences = projectSource(

@@ -53,4 +53,12 @@
         android:id="@+id/menu_create_book_update_tasks"
         android:title="@string/create_book_update_task" />
 
+    <item
+        android:id="@+id/menu_export_selected_book_list"
+        android:title="@string/export_selected_book_list" />
+
+    <item
+        android:id="@+id/menu_share_book_list"
+        android:title="@string/share_book_list" />
+
 </menu>
