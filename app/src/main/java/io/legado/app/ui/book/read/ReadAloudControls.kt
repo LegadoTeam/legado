@@ -638,6 +638,20 @@ class ReadAloudControls(
         capsuleRotation.setSuspended(false)
     }
 
+    /**
+     * 共享元素返回：转场一开始就让小封面从当前角度继续转。
+     * 进入时是源端（小封面）冻结、目标端（大封面）已经在跑；返回要对称——
+     * 源端（大封面）冻结保证飞行画面稳，接收端（小封面）必须已经在跑，
+     * 否则落点撤掉 GhostView 后它是静止的，要等落定回调才起转，看起来就是停一下。
+     */
+    fun resumeRotationForSharedReturn() {
+        // 必须先关跟随：跟随每帧 setAngle，会把刚起转的动画 cancel 再重启，等于把它拽在退出角上不动
+        followEnabled = false
+        followingImmersive = false
+        // 解除转场冻结；sync() 内部按「播放中 + 旋转开关」决定起不起转
+        capsuleRotation.setSuspended(false)
+    }
+
     fun setCoverRotationAngle(angle: Float) = capsuleRotation.setAngle(angle)
 
     /**

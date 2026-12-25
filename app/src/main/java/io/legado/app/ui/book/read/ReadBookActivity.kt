@@ -358,8 +358,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                 }
             } else {
                 // 共享元素返回：控件起手就是完全展开状态；
-                // 复旋与收起计时都等落定（过渡结束回调 / 下面的兜底）再开始
+                // 收起计时等落定（过渡结束回调 / 下面的兜底），旋转不等——
+                // 退出一开始就让小封面接着转，落点时它已经在动，不再静止等回调
                 aloudControls.onReturnFromImmersive()
+                aloudControls.resumeRotationForSharedReturn()
                 // 过渡回调丢失时兜底落定，避免位置一直冻结
                 handler.removeCallbacks(coverReturnFallback)
                 handler.postDelayed(coverReturnFallback, coverReturnTimeoutMs)
