@@ -44,7 +44,7 @@ class AutoTaskDebugActivity : BaseActivity<ActivityAutoTaskDebugBinding>(), Debu
         output.clear()
         binding.tvOutput.text = ""
         binding.progress.isVisible = true
-        val sourceUrl = AutoTask.buildSource(current).bookSourceUrl
+        val sourceUrl = "${AutoTask.SOURCE_KEY}:${current.id}"
         if (!Debug.startSimpleDebug(this, sourceUrl)) {
             binding.progress.isVisible = false
             toastOnUi(R.string.auto_task_debug_busy)

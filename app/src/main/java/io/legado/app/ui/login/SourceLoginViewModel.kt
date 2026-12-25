@@ -58,7 +58,7 @@ class SourceLoginViewModel(application: Application) : BaseViewModel(application
                         "bookSource" ->  appDb.bookSourceDao.getBookSource(sourceKey)
                         "rssSource" -> appDb.rssSourceDao.getByKey(sourceKey)
                         "httpTts" -> appDb.httpTTSDao.get(sourceKey.toLong())
-                        "autoTask" -> AutoTask.get(sourceKey)?.let(AutoTask::buildSource)
+                        "autoTask" -> AutoTask.loginSource(sourceKey)
                         else -> null
                     }
                     val bookUrl = intent.getStringExtra("bookUrl")
