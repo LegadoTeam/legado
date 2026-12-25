@@ -78,6 +78,7 @@ class ProxyLoginInstrumentationTest {
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
         }
         var directWebView: WebView? = null
+        var browserStarted = false
         val source = BookSource(bookSourceUrl = key, bookSourceName = "Proxy login integration test", loginUrl = key,
             header = """{"proxy":"${if (socks) "socks5" else "http"}://${if (authenticated) "demo:secret@" else ""}127.0.0.1:${proxy.port}"}""")
         try {
@@ -89,6 +90,7 @@ class ProxyLoginInstrumentationTest {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .putExtra("key", key).putExtra("type", "bookSource"))
             }
+            browserStarted = true
             assertTrue("login page POST must reach proxy", posted.await(30, TimeUnit.SECONDS))
             // 同时在主进程创建 WebView，确保不被子进程的 ProxyController 改出口。
             instrumentation.runOnMainSync {
@@ -110,6 +112,7 @@ class ProxyLoginInstrumentationTest {
             while (!CookieStore.getCookie(key).contains("login_test=accepted") && System.nanoTime() < cookieDeadline) Thread.sleep(100)
             assertTrue("cookie should return to main-process CookieStore", CookieStore.getCookie(key).contains("login_test=accepted"))
         } finally {
+            if (browserStarted) dismissLoginActivityIfVisible()
             instrumentation.runOnMainSync { directWebView?.destroy() }
             appDb.bookSourceDao.delete(source)
             CookieStore.removeCookie(key)
@@ -127,6 +130,7 @@ class ProxyLoginInstrumentationTest {
     private fun verifyConnect(authenticated: Boolean) {
         val connected = CountDownLatch(1)
         val host = "https-${UUID.randomUUID()}.invalid"
+        var browserStarted = false
         TestServer { first, headers, _ ->
             if (authenticated) assertTrue(headers.any { it.equals("Proxy-Authorization: Basic ZGVtbzpzZWNyZXQ=", true) })
             if (first.startsWith("CONNECT $host:443 ")) connected.countDown()
@@ -134,8 +138,9 @@ class ProxyLoginInstrumentationTest {
         }.use { proxy ->
             try {
                 launchBrowser("https://$host/", "http://${if (authenticated) "demo:secret@" else ""}127.0.0.1:${proxy.port}")
+                browserStarted = true
                 assertTrue("HTTPS should issue CONNECT to configured proxy", connected.await(20, TimeUnit.SECONDS))
-            } finally { clickFinish() }
+            } finally { if (browserStarted) dismissLoginActivityIfVisible() }
         }
     }
 
@@ -147,10 +152,12 @@ class ProxyLoginInstrumentationTest {
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         }.use { origin ->
             val deadPort = ServerSocket(0).use { it.localPort }
+            var browserStarted = false
             try {
                 launchBrowser("http://127.0.0.1:${origin.port}/no-direct", "http://127.0.0.1:$deadPort")
+                browserStarted = true
                 assertFalse("failed proxy must never bypass to localhost", direct.await(5, TimeUnit.SECONDS))
-            } finally { clickFinish() }
+            } finally { if (browserStarted) dismissLoginActivityIfVisible() }
         }
     }
 
@@ -167,18 +174,13 @@ class ProxyLoginInstrumentationTest {
         }
     }
 
-    private fun clickFinish() {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (System.nanoTime() < deadline) {
-            val buttons = instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText("完成").orEmpty()
-            if (buttons.any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
-                instrumentation.waitForIdleSync()
-                return
-            }
-            Thread.sleep(100)
+    /** Best-effort cleanup that never masks the assertion that failed in the test body. */
+    private fun dismissLoginActivityIfVisible() {
+        val buttons = instrumentation.uiAutomation.rootInActiveWindow
+            ?.findAccessibilityNodeInfosByText("完成").orEmpty()
+        if (buttons.any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
+            instrumentation.waitForIdleSync()
         }
-        fail("finish button should be accessible")
     }
 
     private class TestServer(val socks: Boolean = false, val response: (String, List<String>, String) -> String) : AutoCloseable {
