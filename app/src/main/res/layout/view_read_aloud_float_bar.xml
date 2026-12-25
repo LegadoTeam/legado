@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/read_aloud_float_bar"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -8,92 +8,138 @@
     android:layout_marginEnd="16dp"
     android:layout_marginBottom="24dp"
     android:background="@drawable/bg_read_aloud_float_bar"
-    android:orientation="horizontal"
     android:visibility="gone">
 
-    <androidx.appcompat.widget.AppCompatImageButton
-        android:id="@+id/iv_pause_aloud"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:minWidth="48dp"
-        android:minHeight="48dp"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="@string/pause"
-        android:padding="12dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_pause_24dp"
-        android:visibility="gone" />
-
     <LinearLayout
-        android:id="@+id/ll_back_to_speech"
-        android:contentDescription="@string/back_to_speaking_position"
-        android:layout_width="0dp"
+        android:id="@+id/ll_legacy_controls"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:clickable="true"
-        android:focusable="true"
-        android:gravity="center"
-        android:minHeight="48dp"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp">
+        android:orientation="horizontal">
 
-        <androidx.appcompat.widget.AppCompatImageView
-            android:id="@+id/iv_back_to_speech"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:importantForAccessibility="no"
-            android:src="@drawable/ic_read_aloud" />
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/iv_pause_aloud"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/pause"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_pause_24dp"
+            android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/tv_back_to_speech"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:id="@+id/ll_back_to_speech"
+            android:contentDescription="@string/back_to_speaking_position"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center"
-            android:importantForAccessibility="no"
-            android:maxLines="1"
-            android:text="@string/read_aloud_back_short"
-            android:textSize="14sp" />
+            android:minHeight="48dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                android:id="@+id/iv_back_to_speech"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_read_aloud" />
+
+            <TextView
+                android:id="@+id/tv_back_to_speech"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:gravity="center"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:text="@string/read_aloud_back_short"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/v_bar_divider"
+            android:layout_width="1dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center_vertical"
+            android:background="@color/bg_divider_line" />
+
+        <LinearLayout
+            android:id="@+id/ll_read_from_here"
+            android:contentDescription="@string/read_aloud_from_here"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
+
+            <androidx.appcompat.widget.AppCompatImageView
+                android:id="@+id/iv_read_from_here"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_play_24dp" />
+
+            <TextView
+                android:id="@+id/tv_read_from_here"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:gravity="center"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:text="@string/read_aloud_here_short"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 
-    <View
-        android:id="@+id/v_bar_divider"
-        android:layout_width="1dp"
-        android:layout_height="20dp"
-        android:layout_gravity="center_vertical"
-        android:background="@color/bg_divider_line" />
-
     <LinearLayout
-        android:id="@+id/ll_read_from_here"
-        android:contentDescription="@string/read_aloud_from_here"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:clickable="true"
-        android:focusable="true"
-        android:gravity="center"
-        android:minHeight="48dp"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp">
+        android:id="@+id/ll_immersive_capsule"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
 
-        <androidx.appcompat.widget.AppCompatImageView
-            android:id="@+id/iv_read_from_here"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:importantForAccessibility="no"
-            android:src="@drawable/ic_play_24dp" />
+        <io.legado.app.ui.widget.image.CircleImageView
+            android:id="@+id/iv_capsule_cover"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:contentDescription="@string/immersive_listen"
+            android:scaleType="centerCrop"
+            android:src="@drawable/image_cover_default" />
 
-        <TextView
-            android:id="@+id/tv_read_from_here"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:gravity="center"
-            android:importantForAccessibility="no"
-            android:maxLines="1"
-            android:text="@string/read_aloud_here_short"
-            android:textSize="14sp" />
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/iv_capsule_pause"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/selector_circle_btn_bg"
+            android:contentDescription="@string/pause"
+            android:padding="6dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_pause_24dp" />
+
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/iv_capsule_stop"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/selector_circle_btn_bg"
+            android:contentDescription="@string/stop"
+            android:padding="7dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_baseline_close" />
     </LinearLayout>
-</LinearLayout>
+
+</FrameLayout>

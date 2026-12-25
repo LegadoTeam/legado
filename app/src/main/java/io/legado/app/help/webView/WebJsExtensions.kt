@@ -229,6 +229,7 @@ class WebJsExtensions(
         val nameUrl by lazy { "https://" + uuid[0] + ".com/" + uuid2[0] + ".js" }
         val nameJava by lazy { getRandomLetter() + uuid[1] + uuid2[1] }
         val nameCache by lazy { getRandomLetter() + uuid[2] + uuid2[2] }
+        val nameRuleResult by lazy { nameCache + "Result" }
         val nameSource by lazy { getRandomLetter() + uuid[3] + uuid2[3] }
         val nameBasic by lazy { getRandomLetter() + uuid[4] + uuid2[4] }
         val JSBridgeResult by lazy { getRandomLetter() + uuid[5] + uuid2[5] }

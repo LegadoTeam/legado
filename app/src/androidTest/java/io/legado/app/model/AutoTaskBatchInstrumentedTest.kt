@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.SystemClock
@@ -41,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Cookie
@@ -56,6 +59,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -115,7 +120,9 @@ class AutoTaskBatchInstrumentedTest {
         val b = AutoTaskRule()
         val legacy = AutoTaskRule()
         suspend fun script(task: AutoTaskRule, js: String): String? {
-            val run = AutoTaskRunner.runTask(context, task.copy(script = js))
+            val saved = task.copy(script = js, enable = false)
+            appDb.autoTaskRuleDao.upsert(saved)
+            val run = AutoTaskRunner.runTask(context, saved)
             assertTrue(run.error, run.success)
             return run.result
         }
@@ -147,6 +154,7 @@ class AutoTaskBatchInstrumentedTest {
         } finally {
             TaskCookieStore.configure(a.id, false)
             TaskCookieStore.configure(b.id, false)
+            appDb.autoTaskRuleDao.deleteByIds(listOf(a.id, b.id, legacy.id))
             CookieStore.removeCookie(url)
         }
     }
@@ -299,6 +307,40 @@ class AutoTaskBatchInstrumentedTest {
     }
 
     @Test
+    fun replacementBetweenQueueReadAndStartRejectsTheOldScript() = runBlocking(Dispatchers.IO) {
+        val url = "https://start-${UUID.randomUUID()}.invalid/"
+        val task = AutoTaskRule(
+            enable = false, name = "Queued script",
+            script = "cookie.setCookie('$url','sid=old'); 'executed'"
+        )
+        try {
+            val queued = AutoTask.upsert(task, context, isolateCookies = true)
+            val changed = queued.copy(script = "java.getCookie('$url','sid')")
+            val current = AutoTask.importRules(listOf(changed), context).single()
+            requireNotNull(AutoTask.loginSource(task.id)).cookieStore.setCookie(url, "sid=current")
+            assertFalse(AutoTaskRunner.runTask(context, queued, scheduled = true).success)
+            assertFalse(AutoTaskRunner.runTask(context, queued).success)
+            assertEquals("sid=current", requireNotNull(AutoTask.loginSource(task.id)).getCookie(url))
+            assertEquals("current", AutoTaskRunner.runTask(context, current).result)
+
+            val rescheduled = AutoTask.upsert(current.copy(cron = "5 * * * *"), context)
+            assertFalse(AutoTaskRunner.runTask(context, current, scheduled = true).success)
+            assertEquals("current", AutoTaskRunner.runTask(context, current).result)
+            assertEquals("current", AutoTaskRunner.runTask(
+                context, rescheduled.copy(comment = "Reordered", customOrder = 42), scheduled = true
+            ).result)
+
+            AutoTask.importRules(listOf(rescheduled.copy(loginUrl = url)), context)
+            assertFalse(AutoTaskRunner.runTask(context, rescheduled).success)
+            AutoTask.delete(listOf(task.id), context)
+            assertNull(AutoTask.loginSource(task.id))
+            assertFalse(AutoTaskRunner.runTask(context, rescheduled).success)
+        } finally {
+            AutoTask.delete(listOf(task.id), context)
+        }
+    }
+
+    @Test
     fun failedRuleWritePreservesTheOriginalRuleAndItsLogin() {
         val task = AutoTaskRule(enable = false, script = "'first'")
         val replacement = task.copy(script = "'replacement'")
@@ -419,6 +461,15 @@ class AutoTaskBatchInstrumentedTest {
                 assertEquals("sid=web", source.getCookie(url))
                 assertEquals("seen=", page(AutoTask.buildSource(task.copy(enabledCookieJar = false))))
                 assertEquals("sid=web", source.getCookie(url))
+                // A rule in the task's private profile must receive its own input too.
+                val rule = BackstageWebView(
+                    source = source, tag = source.getKey(), url = url,
+                    html = "<html><body>local</body></html>",
+                    isRule = true, result = "本次输入",
+                    javaScript = "window.result + '|' + document.cookie",
+                    timeout = 15000
+                ).getStrResponse()
+                assertEquals("本次输入|sid=web", rule.body)
                 assertTrue(android.webkit.CookieManager.getInstance().getCookie(url).isNullOrBlank())
             } else {
                 val failure = runCatching { page(source) }.exceptionOrNull()
@@ -503,13 +554,67 @@ class AutoTaskBatchInstrumentedTest {
         File(directory, "auto-task-log.txt").writeText(report)
     }
 
+    private class BatchContext(base: Context) : ContextWrapper(base) {
+        val prefs: SharedPreferences = base.getSharedPreferences("batch-test-${UUID.randomUUID()}", 0)
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+    }
+
+    @Test
+    fun stoppingAtFirstDatabaseReadKeepsDailyScriptsForTheNextJob() = runBlocking(Dispatchers.IO) {
+        val isolated = BatchContext(context)
+        val dao = appDb.autoTaskRuleDao
+        val rules = listOf("first", "second").map { AutoTaskRule(script = "'$it'", cron = "0 12 * * *") }
+        val results = mutableListOf<String?>()
+        var now = LocalDateTime.of(2026, 6, 1, 12, 1)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        var elapsed = 0L
+        suspend fun runBatch(afterRead: () -> Unit = {}): Boolean {
+            val checkpoint = AutoTaskCheckpoint(isolated)
+            return AutoTaskBatch(elapsedMs = { elapsed }, now = { now }).run(
+                rules = rules,
+                previous = checkpoint.load(),
+                save = checkpoint::save,
+                enabled = checkpoint::enabled,
+                read = { id ->
+                    // Only the isolated batch sees enabled rules. The system scheduler never does.
+                    val task = dao.getById(id)?.copy(enable = true)
+                    afterRead()
+                    task
+                },
+                execute = { AutoTaskRunner.runTask(context, it) },
+                record = { _, result -> results.add(result?.result) }
+            )
+        }
+        try {
+            dao.upsert(*rules.map { it.copy(enable = false) }.toTypedArray())
+            isolated.putPrefBoolean(PreferKey.autoTaskService, true)
+            val stopped = launch { runBatch { cancel() } }
+            stopped.join()
+            assertTrue(stopped.isCancelled)
+            assertTrue(results.isEmpty())
+            assertTrue(AutoTaskCheckpoint.hasUnstarted(isolated))
+            assertEquals(listOf(0L, 0L), AutoTaskCheckpoint(isolated).load().values.toList())
+
+            now += 10 * 60_000L
+            assertTrue(rules.none { AutoTaskSchedulePolicy.isDue(it, now) })
+            // A slow Room read leaves less time than a full script timeout.
+            assertTrue(runBatch { elapsed += 30_001L })
+            assertTrue(results.isEmpty())
+            assertEquals(listOf(0L, 0L), AutoTaskCheckpoint(isolated).load().values.toList())
+            assertFalse(runBatch())
+            assertEquals(listOf("first", "second"), results)
+            assertFalse(AutoTaskCheckpoint.hasUnstarted(isolated))
+            assertTrue(AutoTaskCheckpoint(isolated).load().isEmpty())
+        } finally {
+            dao.deleteByIds(rules.map { it.id })
+            isolated.prefs.edit().clear().commit()
+        }
+    }
+
     @Test
     fun rhinoTimeoutLeavesOnlyUnstartedWorkForANewBatch() = runBlocking(Dispatchers.IO) {
-        val prefix = "batch-test-${UUID.randomUUID()}"
-        val prefs = context.getSharedPreferences(prefix, 0)
-        val isolated = object : ContextWrapper(context) {
-            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
-        }
+        val isolated = BatchContext(context)
+        val prefs = isolated.prefs
         val slow = AutoTaskRule(
             cron = "* * * * *",
             // Bound the loop independently in case the instruction observer regresses.
@@ -537,6 +642,7 @@ class AutoTaskBatchInstrumentedTest {
             )
         }
         try {
+            appDb.autoTaskRuleDao.upsert(slow.copy(enable = false), tail.copy(enable = false))
             isolated.putPrefBoolean(PreferKey.autoTaskService, true)
             assertTrue(AutoTaskRunner.runTask(context, tail).success)
             val startedAt = SystemClock.elapsedRealtime()
@@ -550,6 +656,7 @@ class AutoTaskBatchInstrumentedTest {
             assertEquals("tail", results[tail.id]?.result)
             assertFalse(AutoTaskCheckpoint.hasUnstarted(isolated))
         } finally {
+            appDb.autoTaskRuleDao.deleteByIds(listOf(slow.id, tail.id))
             prefs.edit().clear().commit()
         }
     }

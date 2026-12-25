@@ -33,7 +33,7 @@ object AutoTaskRunner {
                 save = checkpoint::save,
                 enabled = checkpoint::enabled,
                 read = appDb.autoTaskRuleDao::getById,
-                execute = { runTask(context, it) },
+                execute = { runTask(context, it, scheduled = true) },
                 record = { task, result ->
                     // Persist once, outside the timeout. Actions may already have had side effects.
                     val outcome = result ?: failure(task, IllegalStateException("自动任务执行超过 90 秒"))
@@ -47,7 +47,8 @@ object AutoTaskRunner {
 
     suspend fun runTask(
         context: Context,
-        task: AutoTaskRule
+        task: AutoTaskRule,
+        scheduled: Boolean = false
     ): Result {
         currentCoroutineContext().ensureActive()
         val script = AutoTask.normalizeScript(task.script)
@@ -55,9 +56,11 @@ object AutoTaskRunner {
             return failure(task, IllegalArgumentException("Task script is empty"))
         }
         val startedAt = System.currentTimeMillis()
-        val source = AutoTask.buildSource(task)
-        Debug.log(source.bookSourceUrl, "Running ${task.name}")
         return try {
+            val source = AutoTask.sourceForRun(task, scheduled)
+                ?: return failure(task, IllegalStateException("自动任务已修改或删除，请重新打开"))
+            currentCoroutineContext().ensureActive()
+            Debug.log(source.bookSourceUrl, "Running ${task.name}")
             val rawResult = runScriptWithContext {
                 source.evalJS(script)
             }
