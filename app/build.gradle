@@ -40,6 +40,10 @@ try {
 }
 def armOnly = project.findProperty("armOnly")?.toBoolean() ?: false
 
+base {
+    archivesName.set("legado_" + version)
+}
+
 kotlin {
     jvmToolchain(21)
 }
@@ -173,7 +177,7 @@ android {
                     '**/librenderscript-toolkit.so',
                     '**/librtmp-jni.so',
                     '**/libsurface_util_jni.so'
-            ]
+            ])
         }
     }
 
