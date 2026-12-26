@@ -39,10 +39,14 @@ import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class EpubHierarchyNavigationTest {
@@ -66,6 +70,66 @@ class EpubHierarchyNavigationTest {
                 assertEquals(urls.getOrNull(index + 1).orEmpty(), chapter.getVariable("nextUrl"))
                 assertTrue(EpubFile.getContent(fixture.book, chapter).orEmpty().contains("正文"))
             }
+        }
+    }
+
+    @Test
+    fun emptyPageRestoresOnlyTheMatchingAvailableBackgroundAndLeavesProseAlone() {
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(instrumentation.context.assets.open("issue1074-reporter.epub")).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+            }
+        }
+        val image = "OEBPS/Images/page one.jpg"
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            val output = ByteArrayOutputStream()
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output))
+            entries[image] = output.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+        val item = """<item id="plate" href="Images/page%20one.jpg" media-type="image/jpeg"/>"""
+        entries["OEBPS/content.opf"] = entries.getValue("OEBPS/content.opf").decodeToString()
+            .replace("</manifest>", "$item</manifest>").toByteArray()
+        // Wrong selectors point at a real image so a false match cannot pass as a missing file.
+        entries["OEBPS/Styles/main.css"] = """
+            .missing { background-image: url(../Images/absent.jpg) }
+            body#plate { background-image: url(../Images/cover.jpg) }
+            body.plate .icon { background-image: url(../Images/cover.jpg) }
+            body.plate.dark { background-image: url(../Images/cover.jpg) }
+            body.plate { background-image: url("../Images/page one.jpg") }
+        """.trimIndent().toByteArray()
+        fun page(content: String) = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head>
+              <link rel="stylesheet" href="../Styles/bad link.css"/>
+              <link rel="stylesheet" href="../Styles/main.css"/>
+            </head><body class="missing plate"><p>$content</p></body></html>
+        """.trimIndent().toByteArray()
+        entries["OEBPS/Text/01.html"] = page("&#160;")
+        entries["OEBPS/Text/02.html"] = page("正文")
+        val file = File.createTempFile("epub-background-", ".epub", context.cacheDir)
+        try {
+            ZipOutputStream(file.outputStream()).use { zip ->
+                for ((name, data) in entries) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(data)
+                    zip.closeEntry()
+                }
+            }
+            fixture(file).use { fixture ->
+                fun chapter(index: Int) =
+                    checkNotNull(BookHelp.getContent(fixture.book, fixture.chapters[index])).trim()
+                assertEquals("""<img src="$image">""", chapter(0))
+                val stream = checkNotNull(EpubFile.getImage(fixture.book, image))
+                assertArrayEquals(entries.getValue(image), stream.use { it.readBytes() })
+                assertEquals("正文", chapter(1))
+            }
+        } finally {
+            file.delete()
         }
     }
 
