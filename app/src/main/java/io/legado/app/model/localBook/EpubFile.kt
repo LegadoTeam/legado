@@ -104,6 +104,7 @@ class EpubFile(var book: Book) : AutoCloseable {
     private var zipFile: AndroidZipFile? = null
     private var readingBoundaries: Map<String, BookChapter>? = null
     private val checkedContentCaches = HashSet<String>()
+    private val tableHints = HashMap<String, Boolean>()
     private val tableSources = LocalBookTable.Sources()
     private var epubBook: EpubBook? = null
         get() {
@@ -161,13 +162,21 @@ class EpubFile(var book: Book) : AutoCloseable {
             boundary.getVariable("nextUrl") != chapter.getVariable("nextUrl")
         val crossResourceFragment = !chapter.endFragmentId.isNullOrBlank() &&
             chapter.url.substringBeforeLast("#") != chapter.getVariable("nextUrl").substringBeforeLast("#")
-        if (!changedBoundary && !crossResourceFragment) return content
-        // Only replace an unchanged output of the old reader. A user's edited text wins.
-        if (content != getContent(chapter, legacyBoundary = true)) return content
-        return getContent(chapter) ?: content
+        if (changedBoundary || crossResourceFragment) {
+            val legacy = getContent(chapter, legacyBoundary = true)
+            if (legacy != null && content == LocalBook.decodeEpubContent(legacy)) {
+                return getContent(chapter)?.let(LocalBook::decodeEpubContent) ?: content
+            }
+        }
+        // A cache made after the boundary fix can still predate table support.
+        return getContent(chapter, cachedText = content)?.let(LocalBook::decodeEpubContent) ?: content
     }
 
-    private fun getContent(chapter: BookChapter, legacyBoundary: Boolean = false): String? {
+    private fun getContent(
+        chapter: BookChapter,
+        legacyBoundary: Boolean = false,
+        cachedText: String? = null,
+    ): String? {
         /*获取当前章节文本*/
         val contents = epubBookContents ?: return null
         val boundary = if (legacyBoundary) chapter else readingBoundary(chapter)
@@ -176,7 +185,7 @@ class EpubFile(var book: Book) : AutoCloseable {
         val isLastChapter = nextChapterFirstResourceHref.isBlank()
         val startFragmentId = boundary.startFragmentId
         val endFragmentId = boundary.endFragmentId
-        val elements = Elements()
+        val resources = ArrayList<Resource>()
         var findChapterFirstSource = false
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
         /*一些书籍依靠href索引的resource会包含多个章节，需要依靠fragmentId来截取到当前章节的内容*/
@@ -186,25 +195,31 @@ class EpubFile(var book: Book) : AutoCloseable {
                 if (currentChapterFirstResourceHref != res.href) continue
                 findChapterFirstSource = true
                 // 第一个xhtml文件
-                elements.add(
-                    getBody(res, startFragmentId,
-                        endFragmentId.takeIf { legacyBoundary || currentChapterFirstResourceHref == nextChapterFirstResourceHref })
-                )
+                resources.add(res)
                 // 不是最后章节 且 已经遍历到下一章节的内容时停止
                 if (!isLastChapter && res.href == nextChapterFirstResourceHref) break
                 continue
             }
             if (nextChapterFirstResourceHref != res.href) {
                 // 其余部分
-                elements.add(getBody(res, null, null))
+                resources.add(res)
             } else {
                 // 下一章节的第一个xhtml
                 if (includeNextChapterResource) {
                     //有Fragment 则添加到上一章节
-                    elements.add(getBody(res, null, endFragmentId))
+                    resources.add(res)
                 }
                 break
             }
+        }
+        if (cachedText != null && resources.none(::mayContainTable)) return null
+        val elements = Elements()
+        resources.forEachIndexed { index, res ->
+            val start = startFragmentId.takeIf { index == 0 }
+            val end = endFragmentId.takeIf {
+                res.href == nextChapterFirstResourceHref || (index == 0 && legacyBoundary)
+            }
+            elements.add(getBody(res, start, end))
         }
         //title标签中的内容不需要显示在正文中，去除
         elements.select("title").remove()
@@ -226,10 +241,25 @@ class EpubFile(var book: Book) : AutoCloseable {
         }
         if (!legacyBoundary) {
             val candidates = elements.select(LocalBookTable.CANDIDATES)
-            tableSources.remember(chapter.url, LocalBookTable.preserve(candidates))
+            // preserve() mutates the DOM. Compare the complete pre-table output exactly,
+            // including the entity decoding applied before BookHelp wrote the cache.
+            val original = if (cachedText != null && candidates.isNotEmpty()) {
+                LocalBook.decodeEpubContent(HtmlFormatter.formatKeepImg(elements.outerHtml()))
+            } else null
+            val rows = LocalBookTable.preserve(candidates)
+            tableSources.remember(chapter.url, rows)
+            if (cachedText != null && (rows.isEmpty() || original != cachedText)) return null
         }
         val html = elements.outerHtml()
         return HtmlFormatter.formatKeepImg(html)
+    }
+
+    // Several chapters may share one XHTML file. Probe it once without retaining
+    // a lazy resource's full contents just to rule out table markup.
+    private fun mayContainTable(res: Resource): Boolean = tableHints.getOrPut(res.href) {
+        res.inputStream.bufferedReader(mCharset).useLines { lines ->
+            lines.any { it.contains("table", ignoreCase = true) }
+        }
     }
 
     private fun getBody(res: Resource, startFragmentId: String?, endFragmentId: String?): Element {
@@ -488,6 +518,7 @@ class EpubFile(var book: Book) : AutoCloseable {
     override fun close() {
         readingBoundaries = null
         checkedContentCaches.clear()
+        tableHints.clear()
         tableSources.clear()
         epubBookContents = null
         epubBook = null

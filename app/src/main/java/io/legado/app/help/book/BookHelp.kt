@@ -337,16 +337,9 @@ object BookHelp {
                     throw error
                 }
             }
-            val atomicFile = AtomicFile(file)
-            var output: FileOutputStream? = null
             try {
-                output = atomicFile.startWrite()
-                output.write(reversed.toByteArray(Charsets.UTF_8))
-                atomicFile.finishWrite(output)
-                output = null
-                if (file.readText() != reversed) throw IOException("Reversed content was not saved")
+                replaceCachedText(file, reversed)
             } catch (error: Throwable) {
-                atomicFile.failWrite(output)
                 if (!wasReversed) marker.delete()
                 throw error
             }
@@ -354,6 +347,21 @@ object BookHelp {
             saved = true
         }
         return saved
+    }
+
+    private fun replaceCachedText(file: File, text: String) {
+        val atomicFile = AtomicFile(file)
+        var output: FileOutputStream? = null
+        try {
+            output = atomicFile.startWrite()
+            output.write(text.toByteArray(Charsets.UTF_8))
+            atomicFile.finishWrite(output)
+            output = null
+            if (file.readText() != text) throw IOException("Chapter content was not saved")
+        } catch (error: Throwable) {
+            atomicFile.failWrite(output)
+            throw error
+        }
     }
 
     internal fun contentSaveToken(book: Book, bookChapter: BookChapter): ContentSaveToken {
@@ -720,13 +728,19 @@ object BookHelp {
             if (string.isEmpty()) {
                 return@exclusive null
             }
-            if (book.isEpub) {
+            if (book.isEpub && !isContentReversed(book, bookChapter)) {
                 val repaired = runCatching {
                     EpubFile.repairCachedContent(book, bookChapter, string)
                 }.getOrDefault(string)
                 if (repaired != string) {
-                    contentSaveFence.writeIfCurrent(token.key, token.version, fileName) {
-                        file.writeText(repaired)
+                    // A failed cache upgrade must leave the existing chapter readable.
+                    try {
+                        contentSaveFence.writeIfCurrent(token.key, token.version, fileName) {
+                            replaceCachedText(file, repaired)
+                        }
+                    } catch (error: IOException) {
+                        AppLog.put("EPUB 缓存更新失败", error)
+                        return@exclusive string
                     }
                 }
                 return@exclusive repaired
