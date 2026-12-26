@@ -77,6 +77,7 @@ timeout 300 adb shell am instrument -w -r -e fixtureCa "$fixture_ca" \
   | tee app/build/cronet-runtime/result.txt
 grep -Fq 'CRONET_RUNTIME_PASSED' app/build/cronet-runtime/result.txt
 grep -Fq 'productionClientToggle=off,on,off,on' app/build/cronet-runtime/result.txt
+grep -Fq 'bookSource=search,info,toc,content; updates=stable,beta' app/build/cronet-runtime/result.txt
 grep -Fq 'INSTRUMENTATION_CODE: -1' app/build/cronet-runtime/result.txt
 grep -Fq 'cachedBefore=false' app/build/cronet-runtime/result.txt
 grep -Fq 'webDav=authenticated,encoded-paths,cronet-first,on-off-on' app/build/cronet-runtime/result.txt
@@ -89,6 +90,7 @@ timeout 300 adb shell am instrument -w -r -e fixtureCa "$fixture_ca" \
   | tee app/build/cronet-runtime/cached-result.txt
 grep -Fq 'CRONET_RUNTIME_PASSED' app/build/cronet-runtime/cached-result.txt
 grep -Fq 'productionClientToggle=off,on,off,on' app/build/cronet-runtime/cached-result.txt
+grep -Fq 'bookSource=search,info,toc,content; updates=stable,beta' app/build/cronet-runtime/cached-result.txt
 grep -Fq 'INSTRUMENTATION_CODE: -1' app/build/cronet-runtime/cached-result.txt
 grep -Fq 'cachedBefore=true' app/build/cronet-runtime/cached-result.txt
 grep -Fq 'webDav=authenticated,encoded-paths,cronet-first,on-off-on' app/build/cronet-runtime/cached-result.txt
