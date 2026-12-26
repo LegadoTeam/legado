@@ -1,5 +1,6 @@
 package io.legado.app.help.book
 
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.util.AtomicFile
 import androidx.documentfile.provider.DocumentFile
@@ -681,7 +682,14 @@ object BookHelp {
         return ret
     }
 
-    internal fun checkImage(bytes: ByteArray): Boolean {
+    internal fun checkImage(bytes: ByteArray, verifyHeif: Boolean = false): Boolean {
+        // A complete HEIF header can outlive a truncated payload. Only probe pixels
+        // before replacing existing resources, keeping ordinary downloads cheap.
+        if (verifyHeif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            BitmapUtils.hasHeifFileSignature(bytes)
+        ) {
+            return BitmapUtils.isImageWithImageDecoder(bytes)
+        }
         return BitmapUtils.isImage(bytes) ||
             SvgUtils.getSize(ByteArrayInputStream(bytes)) != null
     }
