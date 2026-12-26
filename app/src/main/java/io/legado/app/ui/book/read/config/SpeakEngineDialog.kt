@@ -231,7 +231,14 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
                     )
                 }
             }
-            R.id.menu_share_all -> shareHttpTts(adapter.getItems(), null)
+            R.id.menu_share_all -> {
+                val all = adapter.getItems()
+                if (all.isEmpty()) {
+                    toastOnUi(R.string.no_tts_to_share)
+                    return true
+                }
+                shareHttpTts(all, null)
+            }
             R.id.menu_share_selected -> {
                 val tts = currentSelectedTts() ?: run {
                     toastOnUi(R.string.is_system_tts_no_export)

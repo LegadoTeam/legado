@@ -20,9 +20,12 @@ class SpeakEngineShareContractTest {
         // 按选中态保存的引擎 ID 在当前列表中查找
         assertTrue(dialog.contains("currentSelectedTts()"))
         assertTrue(dialog.contains("it.id.toString() == ttsEngine"))
-        // 不再使用会随列表刷新失效的列表下标
-        assertFalse(dialog.contains("currentSelect"))
+        // 不再保留旧的下标语义字段，也不按列表下标读取
+        assertFalse(dialog.contains("var currentSelect"))
         assertFalse(dialog.contains("adapter.getItem(currentSelect)"))
+        // 空列表不分享，避免写出导入侧无法识别类型的空数组
+        assertTrue(dialog.contains("no_tts_to_share"))
+        assertTrue(dialog.contains("isEmpty()"))
         // 每次分享独立文件，不按引擎名写固定路径
         assertTrue(dialog.contains("UUID.randomUUID()"))
         assertFalse(dialog.contains("httpTts_\${it.name}.json"))
