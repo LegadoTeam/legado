@@ -177,19 +177,15 @@ class AudioSubtitlePager(
             activeIndex = -1
             return
         }
-        // 章节标题/章首入口行不参与实时高亮：点它可以播，但不点亮任何一行；
-        // 其余空白行同样不点亮
+        // 章节标题/章首入口行与其余空白行不参与实时高亮：点它可以播，但不点亮任何一行；
+        // 定位锚点照常滚动到该行，避免拖到开头时列表停在第一段正文
         val entryRow = entryFlags.getOrNull(index) == true
-        if (entryRow || (showHighlight && lines[index].isBlank())) {
-            if (activeIndex == -1) return
-            val previous = activeIndex
-            activeIndex = -1
-            updateHighlight(previous, active = false)
-            alignHighlights(-1)
+        val blankRow = lines[index].isBlank()
+        val targetHighlight = if (showHighlight && !entryRow && !blankRow) index else -1
+        if (targetHighlight == activeIndex && targetHighlight != -1 && !scrollToActive) {
+            scrollIfRequested(scrollToActive)
             return
         }
-        val targetHighlight = if (showHighlight) index else -1
-        if (targetHighlight == activeIndex && targetHighlight != -1 && !scrollToActive) return
         if (targetHighlight !in lines.indices) {
             if (activeIndex != -1) {
                 val previous = activeIndex
@@ -209,6 +205,10 @@ class AudioSubtitlePager(
             // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
             subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
         }
+        scrollIfRequested(scrollToActive)
+    }
+
+    private fun scrollIfRequested(scrollToActive: Boolean) {
         val idle = !userInteracting &&
             SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
         if (scrollToActive || (isShowingSubtitleList && idle)) {

@@ -91,6 +91,9 @@ class ImmersiveListeningFixContractTest {
         assertTrue(pager.contains("fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList())"))
         assertTrue(pager.contains("fun setActiveIndex(index: Int, scrollToActive: Boolean = false, showHighlight: Boolean = true)"))
         assertTrue(pager.contains("entryFlags.getOrNull(position) == true"))
+        // 入口/空白行不点亮高亮，但列表仍要滚动定位到该行
+        assertTrue(pager.contains("val blankRow = lines[index].isBlank()"))
+        assertTrue(pager.contains("scrollIfRequested(scrollToActive)"))
     }
 
     @Test
