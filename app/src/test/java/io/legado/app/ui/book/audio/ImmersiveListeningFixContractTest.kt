@@ -85,6 +85,10 @@ class ImmersiveListeningFixContractTest {
         // 跳转过渡期进度条/百分比锚定目标段，不被中间段位置回写
         assertTrue(activity.contains("val snapping = lyricSnapPending"))
         assertTrue(activity.contains("!snapping) lastValidParagraph = currentSpeechParagraph"))
+        // 圆形歌词与完整列表共用同一锚点，停止/结束/切页后归位到上次有效段
+        assertTrue(activity.contains("private var anchorParagraph = -1"))
+        assertTrue(activity.contains("anchorParagraph = anchorRaw"))
+        assertTrue(activity.contains("anchorParagraph.takeIf { it in currentParagraphs.indices }"))
     }
 
     @Test

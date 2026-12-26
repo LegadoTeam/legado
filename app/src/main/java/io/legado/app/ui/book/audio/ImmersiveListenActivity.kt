@@ -124,6 +124,8 @@ class ImmersiveListenActivity :
     private var rawToDisplay: IntArray = IntArray(0)
     private var currentSpeechParagraph = -1
     private var lastValidParagraph = -1
+    /** 圆形歌词与完整列表共用的定位锚点（原始段下标），停止/结束时回退到上次有效段。 */
+    private var anchorParagraph = -1
     private var lyricPositioned = false
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
@@ -772,6 +774,7 @@ class ImmersiveListenActivity :
             rawToDisplay[anchorRaw] >= 0 -> rawToDisplay[anchorRaw]
             else -> displayToRaw.indexOfLast { it <= anchorRaw }.takeIf { it >= 0 } ?: -1
         }
+        anchorParagraph = anchorRaw
 
         // 跳转期间忽略中间朗读进度，避免高亮在列表中乱跳；到达目标段后再平滑定位
         if (!lyricSnapPending || currentSpeechParagraph == pendingSeekParagraph) {
@@ -796,15 +799,15 @@ class ImmersiveListenActivity :
             dragBoundary = 0
             hideDragPercentImmediately()
             loadSubtitles(rows, key)
-        } else if (lyricOn && currentSpeechParagraph >= 0) {
+        } else if (lyricOn && anchorParagraph >= 0) {
             if (lyricSnapPending) {
-                // 拖动字幕点击播放后，忽略跳转过程中的中间进度，避免来回乱滚
+                // 拖动字幕点击播放后，忽略跳转过程中的中间进度，冻结在目标锚点，避免来回乱滚
                 if (currentSpeechParagraph == pendingSeekParagraph) {
                     lyricSnapPending = false
-                    lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
+                    lyricViewX.updateTime(anchorParagraph * 1000L, true)
                 }
             } else {
-                lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+                lyricViewX.updateTime(anchorParagraph * 1000L, false)
             }
         }
     }
@@ -815,12 +818,12 @@ class ImmersiveListenActivity :
     }
 
     private fun positionLyric() {
-        if (!lyricOn || lyricPositioned || lyricSnapPending || currentSpeechParagraph < 0) return
+        if (!lyricOn || lyricPositioned || lyricSnapPending || anchorParagraph < 0) return
         lyricPositioned = true
         // 先跳到目标段前几段，再短距离滚动到目标段，保留滚动动画但大幅缩短滚动时间
-        val startLine = (currentSpeechParagraph - 4).coerceAtLeast(0)
+        val startLine = (anchorParagraph - 4).coerceAtLeast(0)
         lyricViewX.updateTime(startLine * 1000L, true)
-        lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+        lyricViewX.updateTime(anchorParagraph * 1000L, false)
     }
 
     private fun hideDragPercentImmediately() {
@@ -837,10 +840,10 @@ class ImmersiveListenActivity :
         }
     }
 
-    /** 强制把圆形页字幕对齐到当前播放段落；先错位再归位以绕过 LyricViewX 的同位置跳过。 */
+    /** 强制把圆形页字幕对齐到定位锚点；先错位再归位以绕过 LyricViewX 的同位置跳过。 */
     private fun forceLyricToCurrent() {
-        if (!lyricOn || currentSpeechParagraph < 0 || currentParagraphs.isEmpty()) return
-        val current = currentSpeechParagraph.coerceIn(0, currentParagraphs.lastIndex)
+        if (!lyricOn || currentParagraphs.isEmpty()) return
+        val current = anchorParagraph.takeIf { it in currentParagraphs.indices } ?: return
         val nudge = if (current > 0) current - 1 else (current + 1).coerceAtMost(currentParagraphs.lastIndex)
         lyricViewX.updateTime(nudge * 1000L, true)
         lyricViewX.updateTime(current * 1000L, true)
