@@ -9,6 +9,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourceCheckState
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssSource
+import io.legado.app.data.entities.SearchBook
+import io.legado.app.ui.book.source.edit.saveEditedBookSource
 import io.legado.app.utils.GSON
 import org.junit.After
 import org.junit.Assert.*
@@ -34,6 +36,62 @@ class BookSourceCheckStateTest {
     @After fun cleanUp() {
         database?.close()
         context.deleteDatabase(name)
+    }
+
+    @Test fun rejectedEditRollsBackBothSourcesAndTheirData() {
+        val db = open()
+        val a = BookSource(bookSourceUrl = "https://a.invalid", bookSourceName = "A")
+        val b = BookSource(bookSourceUrl = "https://b.invalid", bookSourceName = "B")
+        val sources = listOf(a, b)
+        db.bookSourceDao.insert(a, b)
+        val states = sources.associate { source ->
+            source.bookSourceUrl to checkNotNull(db.bookSourceDao.getCheckState(source.bookSourceUrl))
+        }
+        for (source in sources) {
+            val url = source.bookSourceUrl
+            db.cacheDao.insert(Cache(key = "v_${url}_token", value = source.bookSourceName))
+            db.searchBookDao.insert(SearchBook(bookUrl = "$url/book", origin = url))
+        }
+        // 拒绝最后一次写入，验证 REPLACE 和级联删除也会一起回滚。
+        db.openHelper.writableDatabase.execSQL(
+            """CREATE TRIGGER reject_edit BEFORE INSERT ON book_source_check_states
+                BEGIN SELECT RAISE(ABORT, 'reject edited state'); END"""
+        )
+        for (target in sources) {
+            val edited = a.copy(bookSourceUrl = target.bookSourceUrl, bookSourceName = "Edited")
+            val error = assertThrows(android.database.sqlite.SQLiteException::class.java) {
+                db.saveEditedBookSource(a.bookSourceUrl, edited)
+            }
+            assertTrue(error.message.orEmpty().contains("reject edited state"))
+            for (source in sources) {
+                val url = source.bookSourceUrl
+                assertEquals(source.bookSourceName, db.bookSourceDao.getBookSource(url)?.bookSourceName)
+                assertEquals(states[url], db.bookSourceDao.getCheckState(url))
+                assertEquals(source.bookSourceName, db.cacheDao.get("v_${url}_token")?.value)
+                assertEquals(url, db.searchBookDao.getSearchBook("$url/book")?.origin)
+            }
+        }
+    }
+
+    @Test fun editingInPlaceKeepsVariablesAndMovingCleansOnlyOldAddress() {
+        val db = open()
+        val old = "https://source.invalid"
+        val new = "$old/book"
+        val original = BookSource(bookSourceUrl = old, bookSourceName = "Original")
+        db.saveEditedBookSource(null, original)
+        db.cacheDao.insert(Cache(key = "sourceVariable_$old", value = "original"),
+            Cache(key = "sourceVariable_$new", value = "target"))
+        db.saveEditedBookSource(old, original.copy(bookSourceName = "Renamed"))
+        assertEquals("Renamed", db.bookSourceDao.getBookSource(old)?.bookSourceName)
+        assertEquals("original", db.cacheDao.get("sourceVariable_$old")?.value)
+
+        db.saveEditedBookSource(old, original.copy(bookSourceUrl = new, bookSourceName = "Moved"))
+        assertNull(db.bookSourceDao.getBookSource(old))
+        assertNull(db.bookSourceDao.getCheckState(old))
+        assertNull(db.cacheDao.get("sourceVariable_$old"))
+        assertEquals("Moved", db.bookSourceDao.getBookSource(new)?.bookSourceName)
+        assertNotNull(db.bookSourceDao.getCheckState(new))
+        assertEquals("target", db.cacheDao.get("sourceVariable_$new")?.value)
     }
 
     @Test fun deletingSourceVariablesKeepsOtherBookAndRssSources() {
