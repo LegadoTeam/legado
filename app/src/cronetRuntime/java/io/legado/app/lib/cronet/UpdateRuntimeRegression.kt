@@ -13,7 +13,8 @@ internal fun verifyUpdateRequests(engine: CronetEngine): String {
     val stable = "legado_app_3.26122500_universal.apk"
     val beta = "legado_app_3.26122500_universal_release_vc39001.apk"
     fun release(file: String, preview: Boolean) = """
-        {"prerelease":$preview, "body":"Notes", "assets":[{
+        {"tag_name":"${if (preview) "beta" else "3.26122500"}",
+         "prerelease":$preview, "body":"Notes", "assets":[{
             "name":"$file", "content_type":"application/vnd.android.package-archive",
             "created_at":"2026-12-25T00:00:00Z", "state":"uploaded", "size":1234,
             "url":"https://example.invalid/asset", "browser_download_url":"https://example.invalid/$file"
