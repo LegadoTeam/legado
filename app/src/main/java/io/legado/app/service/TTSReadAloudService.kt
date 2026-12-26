@@ -22,6 +22,7 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
+import io.legado.app.ui.book.audio.ImmersiveListenState
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
@@ -200,17 +201,33 @@ class TTSReadAloudService : BaseReadAloudService() {
             if (!isAddedText && isCurrentPlayback(sessionId)) {
                 // 空队列兜底：不能在被取消的朗读协程里 delay + nextChapter——
                 // playStop() 会把本协程一起取消，delay 之后的推进跑不到，服务留在无声卡死。
-                // 切到主线程处理器按会话守卫收尾；有正文的章节照旧推进（含单章循环回本章），
-                // 从头就没有可朗读内容的纯标点/图片章不再回本章空转。
+                // 切到主线程处理器按会话守卫收尾；中间静音章照常往后走，只有单章循环且本章
+                // 从头就无可读内容时才终止，避免回本章空转。
                 callbackHandler.post {
                     if (!isCurrentPlayback(sessionId)) return@post
                     playStop()
-                    if (chapterHasReadableText) nextChapter(auto = true) else stopSelf()
+                    if (chapterHasReadableText || !shouldStopOnEmptyChapter()) {
+                        nextChapter(auto = true)
+                    } else {
+                        stopSelf()
+                    }
                 }
             }
         }.onError {
             AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)
         }
+    }
+
+    /** 本章无可读内容时，是否应当终止：仅沉浸单章循环且回灌目标仍是本章才停，其余照常往后走。 */
+    private fun shouldStopOnEmptyChapter(): Boolean {
+        if (!immersiveListenActive) return false
+        val chapterCount = ReadBook.simulatedChapterSize
+        val target = resolveImmersiveAutoAdvanceChapter(
+            playMode = ImmersiveListenState.playMode,
+            currentIndex = speechChapterIndex(),
+            chapterCount = chapterCount,
+        )
+        return target == speechChapterIndex()
     }
 
     private fun playParagraphQueue(sessionId: Long) {

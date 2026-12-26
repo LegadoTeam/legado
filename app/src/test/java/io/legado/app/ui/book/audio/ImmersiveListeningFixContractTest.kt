@@ -7,10 +7,11 @@ import java.io.File
 
 /**
  * 沉浸听书本轮修复的源码契约校验：
- * - 空队列兜底走主线程处理器按会话守卫推进，不在被取消的协程里 stop/delay；
+ * - 空队列兜底走主线程处理器按会话守卫推进，中间静音章照常往后走，仅单章循环空转才终止；
  * - 字幕映射保留原始段落下标，纯占位段剔除、标题/章首入口行保留；
+ * - 停止/结束位置失效时沿用同章上次有效段，不回顶；
  * - 进度条拖动中不回写、同值不重绘；
- * - 用户滑动字幕期间不打断手势归位。
+ * - 入口行按压波纹与当前朗读位置高亮分开处理。
  */
 class ImmersiveListeningFixContractTest {
 
@@ -25,7 +26,9 @@ class ImmersiveListeningFixContractTest {
 
         assertTrue(block.contains("callbackHandler.post {"))
         assertTrue(noComments.contains("playStop()"))
-        assertTrue(noComments.contains("if (chapterHasReadableText) nextChapter(auto = true) else stopSelf()"))
+        assertTrue(noComments.contains("nextChapter(auto = true)"))
+        // 仅单章循环且本章无可读内容才 stopSelf，其余照常推进
+        assertTrue(noComments.contains("!shouldStopOnEmptyChapter()"))
         assertFalse(noComments.contains("delay("))
     }
 
@@ -35,6 +38,14 @@ class ImmersiveListeningFixContractTest {
         assertTrue(base.contains("internal var chapterHasReadableText = false"))
         assertTrue(base.contains("chapterHasReadableText = contentList.any {"))
         assertTrue(base.contains("it.isNotBlank() && !it.matches(AppPattern.notReadAloudRegex)"))
+    }
+
+    @Test
+    fun `empty blank chapter stops only on single-loop replay to same chapter`() {
+        val service = readProjectFile("src/main/java/io/legado/app/service/TTSReadAloudService.kt")
+        assertTrue(service.contains("private fun shouldStopOnEmptyChapter(): Boolean"))
+        assertTrue(service.contains("resolveImmersiveAutoAdvanceChapter("))
+        assertTrue(service.contains("target == speechChapterIndex()"))
     }
 
     @Test
@@ -58,6 +69,18 @@ class ImmersiveListeningFixContractTest {
     }
 
     @Test
+    fun `stopped chapter keeps last valid paragraph instead of snapping to top`() {
+        val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
+
+        // 位置失效（停止/结束）不回退到第 0 段
+        assertTrue(activity.contains("if (pos < 0) {"))
+        assertTrue(activity.contains("lastValidParagraph in paragraphs.indices"))
+        // 进度条、圆形、列表共用同一锚点
+        assertTrue(activity.contains("val anchorRaw = when {"))
+        assertTrue(activity.contains("val percent = paragraphPercent(anchorRaw)"))
+    }
+
+    @Test
     fun `subtitle pager carries entry flags and suppresses highlight when stopped`() {
         val pager = readProjectFile("src/main/java/io/legado/app/ui/book/audio/AudioSubtitlePager.kt")
 
@@ -67,12 +90,12 @@ class ImmersiveListeningFixContractTest {
     }
 
     @Test
-    fun `cover lyric keeps user touch active until idle settle`() {
-        val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
+    fun `ripple foreground and current-location highlight are split by entry row`() {
+        val pager = readProjectFile("src/main/java/io/legado/app/ui/book/audio/AudioSubtitlePager.kt")
 
-        assertTrue(activity.contains("lyricTouchActive = true"))
-        assertTrue(activity.contains("private val settleLyricAfterTouch = Runnable"))
-        assertTrue(activity.contains("else if (!lyricTouchActive)"))
+        assertTrue(pager.contains("private var entry = false"))
+        assertTrue(pager.contains("foreground = if (entry) null else rippleForeground"))
+        assertTrue(pager.contains("val lit = active && !entry"))
     }
 
     private fun readProjectFile(pathInApp: String): String {

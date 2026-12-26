@@ -177,9 +177,10 @@ class AudioSubtitlePager(
             activeIndex = -1
             return
         }
-        // 章节标题那类空白行不参与实时高亮：点它可以播，但不点亮任何一行
+        // 章节标题/章首入口行不参与实时高亮：点它可以播，但不点亮任何一行；
+        // 其余空白行同样不点亮
         val entryRow = entryFlags.getOrNull(index) == true
-        if (showHighlight && !entryRow && lines[index].isBlank()) {
+        if (entryRow || (showHighlight && lines[index].isBlank())) {
             if (activeIndex == -1) return
             val previous = activeIndex
             activeIndex = -1
@@ -345,10 +346,12 @@ class AudioSubtitlePager(
         private val rippleForeground = binding.root.context.obtainStyledAttributes(
             intArrayOf(android.R.attr.selectableItemBackground)
         ).let { ta -> ta.getDrawable(0).also { ta.recycle() } }
+        private var entry = false
 
         fun bind(text: String, active: Boolean, entry: Boolean) {
+            this.entry = entry
             binding.tvSubtitleItem.apply {
-                // 标题/章首入口行保留点击起播，但去掉按压波纹前景
+                // 按压波纹与当前朗读位置分开处理：入口行无波纹
                 foreground = if (entry) null else rippleForeground
                 this.text = text.ifEmpty { " " }
                 setOnClickListener {
@@ -363,15 +366,16 @@ class AudioSubtitlePager(
                     onSelectSubtitle(position)
                 }
             }
-            setActive(active && !entry)
+            setActive(active)
         }
 
         fun setActive(active: Boolean) {
+            val lit = active && !entry
             binding.tvSubtitleItem.apply {
                 // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
-                setTextColor(if (active) accent else normalTextColor)
+                setTextColor(if (lit) accent else normalTextColor)
                 typeface = android.graphics.Typeface.DEFAULT
-                background = if (active) highlight else null
+                background = if (lit) highlight else null
             }
         }
     }

@@ -124,7 +124,6 @@ class ImmersiveListenActivity :
     private var rawToDisplay: IntArray = IntArray(0)
     private var currentSpeechParagraph = -1
     private var lastValidParagraph = -1
-    private var lyricTouchActive = false
     private var lyricPositioned = false
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
@@ -140,12 +139,6 @@ class ImmersiveListenActivity :
     private val hideDragPercent = Runnable {
         lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
-    }
-    private val settleLyricAfterTouch = Runnable {
-        lyricTouchActive = false
-        if (lyricOn && currentSpeechParagraph >= 0) {
-            lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
-        }
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
@@ -462,8 +455,6 @@ class ImmersiveListenActivity :
                 MotionEvent.ACTION_DOWN -> {
                     lyricViewX.removeCallbacks(hideDragPercent)
                     lyricViewX.removeCallbacks(updateDragPercent)
-                    lyricViewX.removeCallbacks(settleLyricAfterTouch)
-                    lyricTouchActive = true
                     dragStartY = event.y
                     lastDragY = event.y
                     val center = lyricCenterLine()
@@ -500,9 +491,6 @@ class ImmersiveListenActivity :
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     lyricViewX.removeCallbacks(hideDragPercent)
-                    lyricViewX.removeCallbacks(settleLyricAfterTouch)
-                    lyricTouchActive = false
-                    lyricViewX.postDelayed(settleLyricAfterTouch, 3000L)
                     lyricViewX.postDelayed(hideDragPercent, 3000L)
                 }
             }
@@ -756,9 +744,14 @@ class ImmersiveListenActivity :
             -1
         } else {
             val pos = BaseReadAloudService.readAloudChapterStart
-            paragraphs.indexOfFirst { pos in it.chapterIndices }
-                .takeIf { it >= 0 }
-                ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
+            if (pos < 0) {
+                // 位置失效（停止/结束）：沿用同章上次有效段，不能回顶到第 0 段
+                -1
+            } else {
+                paragraphs.indexOfFirst { pos in it.chapterIndices }
+                    .takeIf { it >= 0 }
+                    ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
+            }
         }
         if (currentSpeechParagraph >= 0) lastValidParagraph = currentSpeechParagraph
 
@@ -783,7 +776,7 @@ class ImmersiveListenActivity :
                 showHighlight = running,
             )
         }
-        val percent = paragraphPercent(currentSpeechParagraph)
+        val percent = paragraphPercent(anchorRaw)
         // 拖动中不写回滑块与百分比，松手后再回显；数值相同不重绘
         if (!adjustProgress) {
             if (binding.playerProgress.progress != percent) binding.playerProgress.progress = percent
@@ -805,8 +798,7 @@ class ImmersiveListenActivity :
                     lyricSnapPending = false
                     lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
                 }
-            } else if (!lyricTouchActive) {
-                // 用户正在圆形页上下滑动时，不打断手势把字幕拽回当前段
+            } else {
                 lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
             }
         }
@@ -829,8 +821,6 @@ class ImmersiveListenActivity :
     private fun hideDragPercentImmediately() {
         lyricViewX.removeCallbacks(hideDragPercent)
         lyricViewX.removeCallbacks(updateDragPercent)
-        lyricViewX.removeCallbacks(settleLyricAfterTouch)
-        lyricTouchActive = false
         dragPercentView?.gone()
         scrollOffsetField = null
         floatFieldSnapshot = emptyMap()
@@ -922,8 +912,6 @@ class ImmersiveListenActivity :
         val textChapter = ReadBook.curTextChapter ?: return
         lyricViewX.removeCallbacks(hideDragPercent)
         lyricViewX.removeCallbacks(updateDragPercent)
-        lyricViewX.removeCallbacks(settleLyricAfterTouch)
-        lyricTouchActive = false
         dragPercentView?.gone()
         lyricSnapPending = true
         pendingSeekParagraph = index

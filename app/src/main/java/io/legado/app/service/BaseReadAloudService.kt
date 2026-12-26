@@ -1301,7 +1301,7 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
-    private fun speechChapterIndex(): Int {
+    internal fun speechChapterIndex(): Int {
         return textChapter?.chapter?.index ?: ReadBook.durChapterIndex
     }
 
