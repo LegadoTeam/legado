@@ -5,12 +5,14 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import io.legado.app.constant.SourceType
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.RssSource
+import java.util.concurrent.Callable
 import io.legado.app.help.AppCacheManager
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -76,24 +78,92 @@ object SourceHelp {
     }
 
     /**
-     * 在同一数据库事务中写入黑名单并删除书源，避免中途异常留下“已拉黑但未删除”的脏状态。
+     * 在同一数据库事务中校验当前 `sourceRevision` 后仅禁用匹配版本的书源，
+     * 避免旧过滤结果误操作已被替换或删除的同 URL 书源。
      */
-    fun deleteBookSourcesAndBlacklist(
-        sources: List<BookSourcePart>,
-        blacklistEntries: List<BookSourceBlacklist>,
-    ) {
-        if (sources.isEmpty() && blacklistEntries.isEmpty()) return
-        val sourceKeys = sources.map { it.bookSourceUrl }.distinct()
-        appDb.runInTransaction {
-            if (blacklistEntries.isNotEmpty()) {
-                appDb.bookSourceBlacklistDao.insert(blacklistEntries)
-            }
-            sourceKeys.forEach(::deleteBookSourceInternal)
+    fun disableBookSourcesIfRevisionMatches(
+        targets: List<BookSourceRevisionTarget>,
+        db: AppDatabase = appDb,
+    ): RevisionCheckedBatchResult {
+        return executeRevisionCheckedBookSourceAction(
+            targets = targets,
+            action = BookSourceRevisionAction.DISABLE,
+            db = db,
+            onAfterDeleteCommit = {},
+        )
+    }
+
+    /**
+     * 在同一数据库事务中校验当前 `sourceRevision` 后仅删除匹配版本的书源及其变量。
+     */
+    fun deleteBookSourcesIfRevisionMatches(
+        targets: List<BookSourceRevisionTarget>,
+        db: AppDatabase = appDb,
+        onAfterDeleteCommit: (Set<String>) -> Unit = ::cleanupDeletedBookSourcesAfterCommit,
+    ): RevisionCheckedBatchResult {
+        return executeRevisionCheckedBookSourceAction(
+            targets = targets,
+            action = BookSourceRevisionAction.DELETE_ONLY,
+            db = db,
+            onAfterDeleteCommit = onAfterDeleteCommit,
+        )
+    }
+
+    /**
+     * 在同一数据库事务中校验当前 `sourceRevision` 后删除并加黑匹配版本的书源；
+     * 未通过版本校验（无有效版本、已变更、已不存在）的项不会删除、不会清理变量、也不会加入黑名单。
+     */
+    fun deleteBookSourcesAndBlacklistIfRevisionMatches(
+        targets: List<BookSourceRevisionTarget>,
+        db: AppDatabase = appDb,
+        onAfterDeleteCommit: (Set<String>) -> Unit = ::cleanupDeletedBookSourcesAfterCommit,
+    ): RevisionCheckedBatchResult {
+        return executeRevisionCheckedBookSourceAction(
+            targets = targets,
+            action = BookSourceRevisionAction.DELETE_AND_BLACKLIST,
+            db = db,
+            onAfterDeleteCommit = onAfterDeleteCommit,
+        )
+    }
+
+    private fun cleanupDeletedBookSourcesAfterCommit(deletedUrls: Set<String>) {
+        if (deletedUrls.isEmpty()) return
+        deletedUrls.forEach { url ->
+            clearSharedGlobalStateBySourceKey(BookSource::class.java, url)
         }
-        if (sourceKeys.isNotEmpty()) {
-            SourceConfig.removeSources(sourceKeys)
-            AppCacheManager.clearSourceVariables()
+        SourceConfig.removeSources(deletedUrls)
+        AppCacheManager.clearSourceVariables()
+    }
+
+    private fun executeRevisionCheckedBookSourceAction(
+        targets: List<BookSourceRevisionTarget>,
+        action: BookSourceRevisionAction,
+        db: AppDatabase,
+        onAfterDeleteCommit: (Set<String>) -> Unit,
+    ): RevisionCheckedBatchResult {
+        val result = executeRevisionCheckedBookSourceActionCore(
+            targets = targets,
+            action = action,
+            runInTransaction = { block -> db.runInTransaction(Callable { block() }) },
+            getCurrentRevision = { url ->
+                val part = db.bookSourceDao.getBookSourcePart(url)
+                if (part == null) null else part.sourceRevision
+            },
+            disableSource = { url -> db.bookSourceDao.enable(url, false) },
+            deleteSource = { url ->
+                db.bookSourceDao.delete(url)
+                db.cacheDao.deleteSourceVariables(url)
+            },
+            insertBlacklist = { entries ->
+                if (entries.isNotEmpty()) {
+                    db.bookSourceBlacklistDao.insert(entries)
+                }
+            },
+        )
+        if (action != BookSourceRevisionAction.DISABLE && result.succeededUrls.isNotEmpty()) {
+            onAfterDeleteCommit(result.succeededUrls)
         }
+        return result
     }
 
     fun deleteBookSources(sources: List<BookSource>) {
@@ -248,4 +318,98 @@ object SourceHelp {
         }
     }
 
+}
+
+data class BookSourceRevisionTarget(
+    val bookSourceUrl: String,
+    val expectedRevision: String,
+    val blacklistEntry: BookSourceBlacklist? = null,
+)
+
+data class RevisionCheckedBatchResult(
+    val succeededUrls: Set<String> = emptySet(),
+    val skippedInvalidRevisionUrls: Set<String> = emptySet(),
+    val skippedChangedUrls: Set<String> = emptySet(),
+    val skippedMissingUrls: Set<String> = emptySet(),
+) {
+    val succeededCount: Int get() = succeededUrls.size
+    val skippedUrls: Set<String>
+        get() = skippedInvalidRevisionUrls + skippedChangedUrls + skippedMissingUrls
+    val skippedCount: Int
+        get() = skippedInvalidRevisionUrls.size + skippedChangedUrls.size + skippedMissingUrls.size
+}
+
+internal enum class BookSourceRevisionAction {
+    DISABLE,
+    DELETE_ONLY,
+    DELETE_AND_BLACKLIST,
+}
+
+internal fun executeRevisionCheckedBookSourceActionCore(
+    targets: List<BookSourceRevisionTarget>,
+    action: BookSourceRevisionAction,
+    runInTransaction: (() -> RevisionCheckedBatchResult) -> RevisionCheckedBatchResult,
+    getCurrentRevision: (url: String) -> String?,
+    disableSource: (url: String) -> Unit,
+    deleteSource: (url: String) -> Unit,
+    insertBlacklist: (entries: List<BookSourceBlacklist>) -> Unit,
+): RevisionCheckedBatchResult {
+    if (targets.isEmpty()) return RevisionCheckedBatchResult()
+    val uniqueTargets = LinkedHashMap<String, BookSourceRevisionTarget>(targets.size)
+    for (target in targets) {
+        if (target.bookSourceUrl.isNotEmpty() && target.bookSourceUrl !in uniqueTargets) {
+            uniqueTargets[target.bookSourceUrl] = target
+        }
+    }
+    if (uniqueTargets.isEmpty()) return RevisionCheckedBatchResult()
+
+    return runInTransaction {
+        val succeeded = LinkedHashSet<String>()
+        val skippedInvalid = LinkedHashSet<String>()
+        val skippedChanged = LinkedHashSet<String>()
+        val skippedMissing = LinkedHashSet<String>()
+        val blacklistToInsert = ArrayList<BookSourceBlacklist>()
+
+        for ((url, target) in uniqueTargets) {
+            if (target.expectedRevision.isBlank()) {
+                skippedInvalid.add(url)
+                continue
+            }
+            val currentRevision = getCurrentRevision(url)
+            if (currentRevision == null) {
+                skippedMissing.add(url)
+                continue
+            }
+            if (currentRevision.isBlank()) {
+                skippedInvalid.add(url)
+                continue
+            }
+            if (currentRevision != target.expectedRevision) {
+                skippedChanged.add(url)
+                continue
+            }
+            when (action) {
+                BookSourceRevisionAction.DISABLE -> disableSource(url)
+                BookSourceRevisionAction.DELETE_ONLY -> deleteSource(url)
+                BookSourceRevisionAction.DELETE_AND_BLACKLIST -> {
+                    deleteSource(url)
+                    target.blacklistEntry?.takeIf { it.normalizedUrl.isNotEmpty() }?.let {
+                        blacklistToInsert.add(it)
+                    }
+                }
+            }
+            succeeded.add(url)
+        }
+
+        if (action == BookSourceRevisionAction.DELETE_AND_BLACKLIST && blacklistToInsert.isNotEmpty()) {
+            insertBlacklist(blacklistToInsert)
+        }
+
+        RevisionCheckedBatchResult(
+            succeededUrls = succeeded,
+            skippedInvalidRevisionUrls = skippedInvalid,
+            skippedChangedUrls = skippedChanged,
+            skippedMissingUrls = skippedMissing,
+        )
+    }
 }

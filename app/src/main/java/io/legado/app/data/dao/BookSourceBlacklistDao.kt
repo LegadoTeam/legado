@@ -56,6 +56,14 @@ interface BookSourceBlacklistDao {
     @Query("DELETE FROM book_source_blacklist")
     fun deleteAll()
 
+    @Transaction
+    fun replaceAll(items: List<BookSourceBlacklist>) {
+        deleteAll()
+        if (items.isNotEmpty()) {
+            insert(items)
+        }
+    }
+
     @Query("SELECT COUNT(*) FROM book_source_blacklist")
     fun count(): Int
 }

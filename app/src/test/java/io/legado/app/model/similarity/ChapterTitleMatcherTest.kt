@@ -83,6 +83,114 @@ class ChapterTitleMatcherTest {
     }
 
     @Test
+    fun `single split part benchmark matches only corresponding part without aggregating all parts`() {
+        val chapters = listOf(
+            ChapterCandidate(0, "第6章 启程", "u0"),
+            ChapterCandidate(1, "第7章 归途(1/3)", "u1"),
+            ChapterCandidate(2, "第7章 归途(2/3)", "u2"),
+            ChapterCandidate(3, "第7章 归途(3/3)", "u3"),
+            ChapterCandidate(4, "第8章 抵达", "u4"),
+        )
+        val matched = ChapterTitleMatcher.matchTargetChapters(
+            chapters = chapters,
+            benchmarkTitle = "第7章 归途(1/3)",
+        )
+        assertEquals(listOf("u1"), matched.map { it.url })
+
+        val missingPartChapters = listOf(
+            ChapterCandidate(0, "第7章 归途(2/3)", "u2"),
+            ChapterCandidate(1, "第7章 归途(3/3)", "u3"),
+            ChapterCandidate(2, "第15章 归途的尽头", "u15"),
+        )
+        val missingPart = ChapterTitleMatcher.matchTargetChapters(
+            chapters = missingPartChapters,
+            benchmarkTitle = "第7章 归途(1/3)",
+        )
+        assertTrue(missingPart.isEmpty())
+
+        val chineseVsNumeric = listOf(
+            ChapterCandidate(0, "第7章 归途(1/2)", "num1"),
+            ChapterCandidate(1, "第7章 归途(2/2)", "num2"),
+        )
+        assertEquals(
+            listOf("num2"),
+            ChapterTitleMatcher.matchTargetChapters(chineseVsNumeric, "第7章 归途（下）").map { it.url },
+        )
+    }
+
+    @Test
+    fun `full chapter benchmark prefers same chapter number unsplit and never mixes different chapter numbers`() {
+        val chaptersWithOtherSplit = listOf(
+            ChapterCandidate(0, "第7章 归途", "ch7_full"),
+            ChapterCandidate(1, "第12章 归途(1/2)", "ch12_p1"),
+            ChapterCandidate(2, "第12章 归途(2/2)", "ch12_p2"),
+        )
+        val matchedFull = ChapterTitleMatcher.matchTargetChapters(
+            chapters = chaptersWithOtherSplit,
+            benchmarkTitle = "第7章 归途",
+        )
+        assertEquals(listOf("ch7_full"), matchedFull.map { it.url })
+
+        val crossChapterSplits = listOf(
+            ChapterCandidate(0, "第7章 归途(1/2)", "ch7_p1"),
+            ChapterCandidate(1, "第8章 归途(2/2)", "ch8_p2"),
+        )
+        val matchedSameNumSplit = ChapterTitleMatcher.matchTargetChapters(
+            chapters = crossChapterSplits,
+            benchmarkTitle = "第7章 归途",
+        )
+        assertEquals(listOf("ch7_p1"), matchedSameNumSplit.map { it.url })
+
+        val duplicateUnsplit = listOf(
+            ChapterCandidate(0, "第7章 归途", "top_latest"),
+            ChapterCandidate(1, "第1章 序幕", "c1"),
+            ChapterCandidate(20, "第7章 归途", "body_ch7"),
+        )
+        assertEquals(
+            listOf("body_ch7"),
+            ChapterTitleMatcher.matchTargetChapters(duplicateUnsplit, "第7章 归途").map { it.url },
+        )
+    }
+
+    @Test
+    fun `number only chapter title clears core title and matches via L3 without fuzzy false hit`() {
+        val parsedArabic = ChapterTitleMatcher.parseChapterTitle("第217章")
+        val parsedChinese = ChapterTitleMatcher.parseChapterTitle("第二百一十七章")
+        assertEquals(217, parsedArabic.chapterNumber)
+        assertEquals("", parsedArabic.cleanCoreTitle)
+        assertEquals(parsedArabic.toCacheKey(), parsedChinese.toCacheKey())
+
+        val chapters = listOf(
+            ChapterCandidate(0, "关于第217章的说明", "note"),
+            ChapterCandidate(1, "第217章 归途", "real"),
+        )
+        assertEquals(
+            listOf("real"),
+            ChapterTitleMatcher.matchTargetChapters(chapters, "第217章").map { it.url },
+        )
+    }
+
+    @Test
+    fun `selectCandidateBooks prioritizes exact author match over partial matches`() {
+        data class FakeSearchBook(val name: String, val author: String)
+
+        val searchBooks = listOf(
+            FakeSearchBook("示例小说", "小白兔"),
+            FakeSearchBook("示例小说", "白兔君"),
+            FakeSearchBook("示例小说", "白兔"),
+        )
+        val selected = ChapterTitleMatcher.selectCandidateBooks(
+            candidates = searchBooks,
+            benchmarkBookName = "示例小说",
+            benchmarkAuthor = "白兔",
+            maxCandidates = 2,
+            bookNameSelector = { it.name },
+            authorSelector = { it.author },
+        )
+        assertEquals(listOf("白兔", "小白兔"), selected.map { it.author })
+    }
+
+    @Test
     fun `normalizes http urls fragments and non-http identifiers safely`() {
         assertEquals(
             "https://www.example.com",

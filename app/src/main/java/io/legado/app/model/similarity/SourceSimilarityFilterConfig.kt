@@ -20,16 +20,52 @@ data class SimilarityFilterBenchmark(
 ) {
     val normalizedBookName: String by lazy { ChapterTitleMatcher.normalizeBookTitle(bookName) }
     val normalizedAuthor: String by lazy { ChapterTitleMatcher.normalizeAuthor(author) }
-    val normalizedChapterTitle: String by lazy { ChapterTitleMatcher.parseChapterTitle(chapterTitle).cleanCoreTitle }
+    val parsedChapterTitle: ParsedChapterTitle by lazy { ChapterTitleMatcher.parseChapterTitle(chapterTitle) }
+    val normalizedChapterTitle: String by lazy { parsedChapterTitle.cleanCoreTitle }
     val normalizedContent: NormalizedContent by lazy { ContentNormalizer.normalize(rawContent, chapterTitle) }
     val benchmarkHash: String by lazy {
         TextSimilarity.computeBenchmarkHash(
             normalizedBookName = normalizedBookName,
-            normalizedChapterTitle = normalizedChapterTitle.ifEmpty { chapterTitle.trim() },
+            normalizedChapterTitle = parsedChapterTitle.toCacheKey(),
             cleanContent = normalizedContent.cleanText,
             normalizedAuthor = normalizedAuthor,
         )
     }
+}
+
+enum class BenchmarkValidationError {
+    EMPTY_BOOK_NAME,
+    INVALID_BOOK_NAME,
+    EMPTY_CHAPTER_TITLE,
+    INVALID_CHAPTER_TITLE,
+    CONTENT_TOO_SHORT,
+}
+
+fun validateBenchmarkInputs(
+    bookName: String,
+    chapterTitle: String,
+    rawContent: String,
+    minCleanContentLength: Int = 20,
+    toSimplified: (String) -> String = ContentNormalizer::safeToSimplified,
+): BenchmarkValidationError? {
+    if (bookName.isBlank()) return BenchmarkValidationError.EMPTY_BOOK_NAME
+    if (ChapterTitleMatcher.normalizeBookTitle(bookName, toSimplified).isEmpty()) {
+        return BenchmarkValidationError.INVALID_BOOK_NAME
+    }
+    if (chapterTitle.isBlank()) return BenchmarkValidationError.EMPTY_CHAPTER_TITLE
+    val parsedChapter = ChapterTitleMatcher.parseChapterTitle(chapterTitle, toSimplified)
+    if (parsedChapter.cleanCoreTitle.isEmpty() && parsedChapter.chapterNumber == null) {
+        return BenchmarkValidationError.INVALID_CHAPTER_TITLE
+    }
+    val cleanLength = ContentNormalizer.normalize(
+        rawContent = rawContent,
+        chapterTitle = chapterTitle,
+        toSimplified = toSimplified,
+    ).cleanLength
+    if (cleanLength < minCleanContentLength) {
+        return BenchmarkValidationError.CONTENT_TOO_SHORT
+    }
+    return null
 }
 
 /**

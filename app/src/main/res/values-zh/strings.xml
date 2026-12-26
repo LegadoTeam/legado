@@ -1832,6 +1832,7 @@
     <string name="import_blacklist_reason">黑名单原因：%1$s</string>
     <string name="import_blacklist_restored">已导入 %1$d 个书源（含 %2$d 个已从黑名单恢复）</string>
     <string name="similarity_filter_already_running">已有相似度过滤任务正在运行</string>
+    <string name="similarity_filter_foreground_denied">系统拒绝启动前台过滤服务，请在前台重试或检查通知权限</string>
     <string name="similarity_filter_book_name">书名（必填）</string>
     <string name="similarity_filter_author">作者（选填，同名消歧）</string>
     <string name="similarity_filter_chapter_title">章节名（必填）</string>

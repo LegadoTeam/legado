@@ -300,8 +300,11 @@ object Backup {
         // 「导入中」「导入失败」和「全部」一样是系统内置分组，整行连同 order 一起写入，
         // 恢复时原样还原用户拖动后的顺序
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
-        writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
-        writeListToJson(appDb.bookSourceBlacklistDao.getAll(), "bookSourceBlacklist.json", backupPath)
+        val (bookSources, bookSourceBlacklist) = appDb.runInTransaction(Callable {
+            appDb.bookSourceDao.all to appDb.bookSourceBlacklistDao.getAll()
+        })
+        writeListToJson(bookSources, "bookSource.json", backupPath)
+        writeListToJson(bookSourceBlacklist, "bookSourceBlacklist.json", backupPath, writeEmpty = true)
         writeListToJson(appDb.rssSourceDao.all, "rssSources.json", backupPath)
         writeListToJson(appDb.rssStarDao.all, "rssStar.json", backupPath)
         writeListToJson(

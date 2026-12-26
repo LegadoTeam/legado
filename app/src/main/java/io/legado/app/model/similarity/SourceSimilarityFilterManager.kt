@@ -42,6 +42,7 @@ data class SimilarityFilterSessionState(
     val skippedNonTextCount: Int = 0,
     val currentSourceName: String = "",
     val results: List<SimilarityFilterItemResult> = emptyList(),
+    val stateVersion: Long = 0L,
 )
 
 /**
@@ -136,6 +137,7 @@ object SourceSimilarityFilterManager {
             }
             _state.value = _state.value.copy(
                 results = updated,
+                stateVersion = _state.value.stateVersion + 1L,
             )
         }
     }
@@ -143,15 +145,49 @@ object SourceSimilarityFilterManager {
     fun markDisabledSources(disabledUrls: Set<String>) {
         if (disabledUrls.isEmpty()) return
         synchronized(lock) {
+            var changed = false
             for (i in accumulatedResults.indices) {
                 val item = accumulatedResults[i]
-                if (item.source.bookSourceUrl in disabledUrls) {
+                if (item.source.bookSourceUrl in disabledUrls && item.source.enabled) {
                     accumulatedResults[i] = item.copy(source = item.source.copy(enabled = false))
+                    changed = true
                 }
             }
-            _state.value = _state.value.copy(
-                results = accumulatedResults.toList(),
-            )
+            if (changed) {
+                // BookSourcePart.equals 仅比较 bookSourceUrl，必须递增 stateVersion 避免 StateFlow 吞掉本次发射
+                _state.value = _state.value.copy(
+                    results = accumulatedResults.toList(),
+                    stateVersion = _state.value.stateVersion + 1L,
+                )
+            }
+        }
+    }
+
+    fun markStaleChangedSources(changedUrls: Set<String>) {
+        if (changedUrls.isEmpty()) return
+        synchronized(lock) {
+            var changed = false
+            for (i in accumulatedResults.indices) {
+                val item = accumulatedResults[i]
+                if (item.source.bookSourceUrl in changedUrls) {
+                    val staleTag = "书源已变更，请重测"
+                    val updatedDetail = when {
+                        item.detail.contains(staleTag) -> item.detail
+                        item.detail.isBlank() -> staleTag
+                        else -> "${item.detail} · $staleTag"
+                    }
+                    if (updatedDetail != item.detail) {
+                        accumulatedResults[i] = item.copy(detail = updatedDetail)
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                _state.value = _state.value.copy(
+                    results = accumulatedResults.toList(),
+                    stateVersion = _state.value.stateVersion + 1L,
+                )
+            }
         }
     }
 
@@ -172,6 +208,22 @@ object SourceSimilarityFilterManager {
                     results = accumulatedResults.toList(),
                 )
             }
+        }
+    }
+
+    internal fun onSessionStartDenied(sessionId: Long) {
+        synchronized(lock) {
+            val current = _state.value
+            if (current.sessionId != sessionId) return
+            accumulatedResults.clear()
+            _state.value = current.copy(
+                running = false,
+                finished = false,
+                cancelled = true,
+                completedCount = 0,
+                currentSourceName = "",
+                results = emptyList(),
+            )
         }
     }
 

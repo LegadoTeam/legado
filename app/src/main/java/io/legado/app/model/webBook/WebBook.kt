@@ -12,6 +12,7 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.removeAllBookType
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
+import io.legado.app.help.http.checkTransientHttpError
 import io.legado.app.help.source.getBookType
 import io.legado.app.help.source.SuppressSourceNavigation
 import io.legado.app.model.Debug
@@ -99,6 +100,7 @@ object WebBook {
                 throw throwable
             }
         }
+        checkTransientHttpError(res)
         checkRedirect(bookSource, res)
         BookList.analyzeBookList(
             bookSource = bookSource,
@@ -251,6 +253,7 @@ object WebBook {
                     throw throwable
                 }
             }
+            checkTransientHttpError(res)
             checkRedirect(bookSource, res)
             BookInfo.analyzeBookInfo(
                 bookSource = bookSource,
@@ -351,6 +354,7 @@ object WebBook {
                         throw throwable
                     }
                 }
+                checkTransientHttpError(res)
                 checkRedirect(bookSource, res)
                 BookChapterList.analyzeChapterList(
                     bookSource = bookSource,
@@ -481,6 +485,7 @@ object WebBook {
                     throw throwable
                 }
             }
+            checkTransientHttpError(res)
             checkRedirect(bookSource, res)
             BookContent.analyzeContent(
                 bookSource = bookSource,

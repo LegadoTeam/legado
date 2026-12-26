@@ -15,6 +15,7 @@ import io.legado.app.data.entities.rule.*
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.ReplaceAnalyzer
 import io.legado.app.help.config.ReplacePreviewConfig
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.utils.*
 import splitties.init.appCtx
 import java.io.File
@@ -107,7 +108,17 @@ object ImportOldData {
 
     fun importOldSource(json: String): Int {
         val sources = fromOldBookSources(json)
-        appDb.bookSourceDao.insert(*sources.toTypedArray())
+        if (sources.isEmpty()) return 0
+        val normalizedUrls = sources
+            .map { BookSourceUrlNormalizer.normalize(it.bookSourceUrl) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        appDb.runInTransaction {
+            appDb.bookSourceDao.insert(*sources.toTypedArray())
+            if (normalizedUrls.isNotEmpty()) {
+                appDb.bookSourceBlacklistDao.deleteByNormalizedUrls(normalizedUrls)
+            }
+        }
         return sources.size
     }
 
@@ -162,7 +173,7 @@ object ImportOldData {
         return books
     }
 
-    private fun fromOldBookSources(json: String): MutableList<BookSource> {
+    internal fun fromOldBookSources(json: String): MutableList<BookSource> {
         val sources = mutableListOf<BookSource>()
         val items: List<Map<String, Any>> = jsonPath.parse(json).read("$")
         for (item in items) {

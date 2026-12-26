@@ -107,11 +107,12 @@ object ContentNormalizer {
             return NormalizedContent(cleanText = "", cleanLength = 0, bodyWithoutTitle = "")
         }
 
-        val normalizedChapterCore = if (chapterTitle.isNotBlank()) {
-            ChapterTitleMatcher.parseChapterTitle(chapterTitle, toSimplified).cleanCoreTitle
+        val parsedChapterTitle = if (chapterTitle.isNotBlank()) {
+            ChapterTitleMatcher.parseChapterTitle(chapterTitle, toSimplified)
         } else {
-            ""
+            null
         }
+        val normalizedChapterCore = parsedChapterTitle?.cleanCoreTitle.orEmpty()
         val normalizedFullTitle = if (chapterTitle.isNotBlank()) {
             extractEffectiveChars(toSimplified(fullWidthToHalfWidth(chapterTitle)))
         } else {
@@ -123,7 +124,7 @@ object ContentNormalizer {
 
         rawLines.forEachIndexed { index, line ->
             // 剥离前 2 行中与章节名高度重合的重复标题行
-            if (index < 2 && isDuplicateTitleLine(line, normalizedChapterCore, normalizedFullTitle, toSimplified)) {
+            if (index < 2 && isDuplicateTitleLine(line, parsedChapterTitle, normalizedChapterCore, normalizedFullTitle, toSimplified)) {
                 return@forEachIndexed
             }
             val cleanedLine = stripAdFragments(line, adPatterns)
@@ -144,6 +145,7 @@ object ContentNormalizer {
 
     private fun isDuplicateTitleLine(
         line: String,
+        parsedChapterTitle: ParsedChapterTitle?,
         normalizedChapterCore: String,
         normalizedFullTitle: String,
         toSimplified: (String) -> String,
@@ -153,8 +155,8 @@ object ContentNormalizer {
         val lineEffective = extractEffectiveChars(simplifiedLine)
         if (lineEffective.isEmpty()) return false
         if (normalizedFullTitle.isNotEmpty() && lineEffective == normalizedFullTitle) return true
+        val parsedLine = ChapterTitleMatcher.parseChapterTitle(simplifiedLine) { it }
         if (normalizedChapterCore.isNotEmpty()) {
-            val parsedLine = ChapterTitleMatcher.parseChapterTitle(simplifiedLine) { it }
             if (parsedLine.cleanCoreTitle == normalizedChapterCore) return true
             if (lineEffective == normalizedChapterCore) return true
             if (normalizedChapterCore.length >= 4 &&
@@ -163,6 +165,11 @@ object ContentNormalizer {
             ) {
                 return true
             }
+        } else if (parsedChapterTitle?.chapterNumber != null &&
+            parsedLine.chapterNumber == parsedChapterTitle.chapterNumber &&
+            parsedLine.cleanCoreTitle.isEmpty()
+        ) {
+            return true
         }
         return false
     }

@@ -114,7 +114,8 @@ object TextSimilarity {
 
     /**
      * 使用当前阈值重算已缓存指标的状态（增量过滤复用记录时使用）。
-     * 返回 null 表示无法仅靠缓存判定（例如原 LENGTH_MISMATCH 因阈值放宽现需补算相似度），需要重新抓取。
+     * 返回 null 表示无法仅靠缓存判定（例如原 LENGTH_MISMATCH 因阈值放宽现需补算相似度，
+     * 或原 PASSED 因阈值收紧变为不通过，可能存在上次因首个候选通过而尚未检查的其他同名候选），需要重新抓取。
      */
     fun reclassifyWithThresholds(
         cachedStatus: SimilarityFilterStatus,
@@ -135,10 +136,22 @@ object TextSimilarity {
                     null
                 }
             }
-            SimilarityFilterStatus.PASSED,
+            SimilarityFilterStatus.PASSED -> {
+                if (candidateCleanLength > 0 &&
+                    lengthRatio >= minLengthRatio &&
+                    lengthRatio <= maxLengthRatio &&
+                    similarity >= minSimilarity
+                ) {
+                    SimilarityFilterStatus.PASSED
+                } else {
+                    // 阈值收紧导致原 PASSED 不再通过：上次可能在首个候选通过时提前返回，需重查剩余候选
+                    null
+                }
+            }
             SimilarityFilterStatus.LOW_SIMILARITY -> {
                 if (candidateCleanLength <= 0 || lengthRatio < minLengthRatio || lengthRatio > maxLengthRatio) {
-                    SimilarityFilterStatus.LENGTH_MISMATCH
+                    // 字数比区间收紧且可能同时调整了相似度阈值，保守重查避免漏掉其他候选
+                    null
                 } else if (similarity < minSimilarity) {
                     SimilarityFilterStatus.LOW_SIMILARITY
                 } else {

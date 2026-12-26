@@ -23,8 +23,10 @@ import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.databinding.ActivitySourceSimilarityFilterBinding
 import io.legado.app.databinding.DialogSimilarityContentCompareBinding
 import io.legado.app.help.IntentData
+import io.legado.app.help.source.RevisionCheckedBatchResult
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.Selector
+import io.legado.app.model.similarity.BenchmarkValidationError
 import io.legado.app.model.similarity.ContentNormalizer
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
 import io.legado.app.model.similarity.SimilarityFilterItemResult
@@ -33,6 +35,7 @@ import io.legado.app.model.similarity.SimilarityFilterStatus
 import io.legado.app.model.similarity.SourceSimilarityFilterConfig
 import io.legado.app.model.similarity.SourceSimilarityFilterManager
 import io.legado.app.model.similarity.TextSimilarity
+import io.legado.app.model.similarity.validateBenchmarkInputs
 import io.legado.app.ui.book.source.blacklist.BookSourceBlacklistActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.recycler.VerticalDivider
@@ -596,13 +599,24 @@ class SourceSimilarityFilterActivity :
         binding.btnStartFilter.isEnabled = false
         binding.btnStartFilter.alpha = 0.45f
         lifecycleScope.launch {
-            val cleanLength = withContext(Dispatchers.Default) {
-                ContentNormalizer.normalize(rawContent, chapterTitle).cleanLength
+            val validationError = withContext(Dispatchers.Default) {
+                validateBenchmarkInputs(
+                    bookName = bookName,
+                    chapterTitle = chapterTitle,
+                    rawContent = rawContent,
+                )
             }
-            if (cleanLength < 20) {
+            if (validationError != null) {
                 binding.btnStartFilter.isEnabled = true
                 binding.btnStartFilter.alpha = 1f
-                toastOnUi("基准正文有效字数过少（至少 20 字）")
+                val message = when (validationError) {
+                    BenchmarkValidationError.EMPTY_BOOK_NAME -> "请输入书名"
+                    BenchmarkValidationError.INVALID_BOOK_NAME -> "书名缺少有效文字，无法匹配搜索结果"
+                    BenchmarkValidationError.EMPTY_CHAPTER_TITLE -> "请输入章节名"
+                    BenchmarkValidationError.INVALID_CHAPTER_TITLE -> "章节名缺少有效文字或章号，无法定位目录"
+                    BenchmarkValidationError.CONTENT_TOO_SHORT -> "基准正文有效字数过少（至少 20 字）"
+                }
+                toastOnUi(message)
                 return@launch
             }
             val benchmark = SimilarityFilterBenchmark(
@@ -886,7 +900,9 @@ class SourceSimilarityFilterActivity :
             positiveButton("确认仅禁用") {
                 viewModel.disableSelected(
                     results = lastSessionState.results,
-                    onDone = { disabled -> toastOnUi("已禁用 $disabled 个书源") },
+                    onDone = { result ->
+                        toastOnUi(formatBatchActionToast("禁用", result))
+                    },
                     onError = { toastOnUi("禁用书源失败: ${it.localizedMessage}") },
                 )
             }
@@ -911,7 +927,9 @@ class SourceSimilarityFilterActivity :
             positiveButton("确认仅删除") {
                 viewModel.deleteSelectedOnly(
                     results = lastSessionState.results,
-                    onDone = { deleted -> toastOnUi("已删除 $deleted 个书源") },
+                    onDone = { result ->
+                        toastOnUi(formatBatchActionToast("删除", result))
+                    },
                     onError = { toastOnUi("删除书源失败: ${it.localizedMessage}") },
                 )
             }
@@ -936,11 +954,26 @@ class SourceSimilarityFilterActivity :
             positiveButton("确认删除并加黑") {
                 viewModel.deleteAndBlacklistSelected(
                     results = lastSessionState.results,
-                    onDone = { deleted -> toastOnUi("已删除并拉黑 $deleted 个书源") },
+                    onDone = { result ->
+                        toastOnUi(formatBatchActionToast("删除并拉黑", result))
+                    },
                     onError = { toastOnUi("删除并拉黑失败: ${it.localizedMessage}") },
                 )
             }
             noButton()
+        }
+    }
+
+    private fun formatBatchActionToast(
+        actionLabel: String,
+        result: RevisionCheckedBatchResult,
+    ): String {
+        return when {
+            result.skippedCount == 0 -> "已$actionLabel ${result.succeededCount} 个书源"
+            result.succeededCount == 0 ->
+                "未$actionLabel 书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
+            else ->
+                "已$actionLabel ${result.succeededCount} 个书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
         }
     }
 

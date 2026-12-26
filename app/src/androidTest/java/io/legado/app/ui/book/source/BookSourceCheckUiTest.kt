@@ -219,6 +219,10 @@ class BookSourceCheckUiTest {
         scenario!!.onActivity {
             val menu = it.findViewById<TitleBar>(R.id.title_bar).menu
             val ids = (0 until menu.size()).map { index -> menu.getItem(index).itemId }
+            val importQr = ids.indexOf(R.id.menu_import_qr)
+            assertEquals(importQr + 1, ids.indexOf(R.id.menu_similarity_filter))
+            assertEquals(importQr + 2, ids.indexOf(R.id.menu_book_source_blacklist))
+            assertEquals(importQr + 3, ids.indexOf(R.id.menu_group_sources_by_domain))
             val navigation = ids.indexOf(R.id.menu_block_source_navigation)
             assertEquals(ids.indexOf(R.id.menu_show_source_check_status) + 2, navigation)
             assertEquals(navigation + 1, ids.indexOf(R.id.menu_help))

@@ -7,6 +7,8 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.help.IntentData
+import io.legado.app.help.source.BookSourceRevisionTarget
+import io.legado.app.help.source.RevisionCheckedBatchResult
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.similarity.SimilarityFilterItemResult
@@ -255,7 +257,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
 
     fun deleteSelectedOnly(
         results: List<SimilarityFilterItemResult>,
-        onDone: (deletedCount: Int) -> Unit,
+        onDone: (result: RevisionCheckedBatchResult) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         if (_actionInProgress.value || SourceSimilarityFilterManager.isRunning) return
@@ -264,12 +266,16 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         if (targets.isEmpty()) return
         _actionInProgress.value = true
         execute {
-            val parts = targets.map { it.source }
-            SourceHelp.deleteBookSourceParts(parts)
-            targets.mapTo(HashSet()) { it.source.bookSourceUrl }
-        }.onSuccess { deletedUrls ->
-            onSourcesDeleted(deletedUrls)
-            onDone(deletedUrls.size)
+            val revisionTargets = targets.map { item ->
+                BookSourceRevisionTarget(
+                    bookSourceUrl = item.source.bookSourceUrl,
+                    expectedRevision = item.source.sourceRevision,
+                )
+            }
+            SourceHelp.deleteBookSourcesIfRevisionMatches(revisionTargets)
+        }.onSuccess { batchResult ->
+            onBatchDeleteCompleted(batchResult)
+            onDone(batchResult)
         }.onError {
             onError(it)
         }.onFinally {
@@ -279,7 +285,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
 
     fun deleteAndBlacklistSelected(
         results: List<SimilarityFilterItemResult>,
-        onDone: (deletedCount: Int) -> Unit,
+        onDone: (result: RevisionCheckedBatchResult) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         if (_actionInProgress.value || SourceSimilarityFilterManager.isRunning) return
@@ -289,24 +295,30 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         _actionInProgress.value = true
         execute {
             val now = System.currentTimeMillis()
-            val parts = targets.map { it.source }
-            val blacklistEntries = targets.mapNotNull { item ->
+            val revisionTargets = targets.map { item ->
                 val normalized = BookSourceUrlNormalizer.normalize(item.source.bookSourceUrl)
-                if (normalized.isEmpty()) return@mapNotNull null
-                BookSourceBlacklist(
-                    normalizedUrl = normalized,
+                val blacklistEntry = if (normalized.isNotEmpty()) {
+                    BookSourceBlacklist(
+                        normalizedUrl = normalized,
+                        bookSourceUrl = item.source.bookSourceUrl,
+                        bookSourceName = item.source.bookSourceName,
+                        reason = item.status.name,
+                        detail = item.detail,
+                        createdAt = now,
+                    )
+                } else {
+                    null
+                }
+                BookSourceRevisionTarget(
                     bookSourceUrl = item.source.bookSourceUrl,
-                    bookSourceName = item.source.bookSourceName,
-                    reason = item.status.name,
-                    detail = item.detail,
-                    createdAt = now,
+                    expectedRevision = item.source.sourceRevision,
+                    blacklistEntry = blacklistEntry,
                 )
             }
-            SourceHelp.deleteBookSourcesAndBlacklist(parts, blacklistEntries)
-            targets.mapTo(HashSet()) { it.source.bookSourceUrl }
-        }.onSuccess { deletedUrls ->
-            onSourcesDeleted(deletedUrls)
-            onDone(deletedUrls.size)
+            SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(revisionTargets)
+        }.onSuccess { batchResult ->
+            onBatchDeleteCompleted(batchResult)
+            onDone(batchResult)
         }.onError {
             onError(it)
         }.onFinally {
@@ -314,16 +326,25 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         }
     }
 
-    private fun onSourcesDeleted(deletedUrls: Set<String>) {
-        userTouchedUrls.addAll(deletedUrls)
-        preselectedTextSources = preselectedTextSources?.filterNot { it.bookSourceUrl in deletedUrls }
-        _selectedActionUrls.value = _selectedActionUrls.value - deletedUrls
-        SourceSimilarityFilterManager.removeDeletedSources(deletedUrls)
+    private fun onBatchDeleteCompleted(result: RevisionCheckedBatchResult) {
+        val handledAndSkipped = result.succeededUrls + result.skippedUrls
+        // 必须先加入 userTouchedUrls，防止后续状态更新触发 syncDefaultSelections 重新自动勾选
+        userTouchedUrls.addAll(handledAndSkipped)
+        val removedFromDb = result.succeededUrls + result.skippedMissingUrls
+        preselectedTextSources = preselectedTextSources?.filterNot { it.bookSourceUrl in removedFromDb }
+        _selectedActionUrls.value = _selectedActionUrls.value - handledAndSkipped
+        if (removedFromDb.isNotEmpty()) {
+            SourceSimilarityFilterManager.removeDeletedSources(removedFromDb)
+        }
+        val staleUrls = result.skippedChangedUrls + result.skippedInvalidRevisionUrls
+        if (staleUrls.isNotEmpty()) {
+            SourceSimilarityFilterManager.markStaleChangedSources(staleUrls)
+        }
     }
 
     fun disableSelected(
         results: List<SimilarityFilterItemResult>,
-        onDone: (disabledCount: Int) -> Unit,
+        onDone: (result: RevisionCheckedBatchResult) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         if (_actionInProgress.value || SourceSimilarityFilterManager.isRunning) return
@@ -332,15 +353,34 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         if (targets.isEmpty()) return
         _actionInProgress.value = true
         execute {
-            val parts = targets.map { it.source }
-            appDb.bookSourceDao.enable(false, parts)
-            targets.mapTo(HashSet()) { it.source.bookSourceUrl }
-        }.onSuccess { disabledUrls ->
-            // 必须先加入 userTouchedUrls，防止 markDisabledSources 触发状态更新时被 syncDefaultSelections 重新自动勾选
-            userTouchedUrls.addAll(disabledUrls)
-            _selectedActionUrls.value = _selectedActionUrls.value - disabledUrls
-            SourceSimilarityFilterManager.markDisabledSources(disabledUrls)
-            onDone(disabledUrls.size)
+            val revisionTargets = targets.map { item ->
+                BookSourceRevisionTarget(
+                    bookSourceUrl = item.source.bookSourceUrl,
+                    expectedRevision = item.source.sourceRevision,
+                )
+            }
+            SourceHelp.disableBookSourcesIfRevisionMatches(revisionTargets)
+        }.onSuccess { batchResult ->
+            val handledAndSkipped = batchResult.succeededUrls + batchResult.skippedUrls
+            // 必须先加入 userTouchedUrls，防止状态更新触发 syncDefaultSelections 重新自动勾选
+            userTouchedUrls.addAll(handledAndSkipped)
+            if (batchResult.skippedMissingUrls.isNotEmpty()) {
+                preselectedTextSources = preselectedTextSources?.filterNot {
+                    it.bookSourceUrl in batchResult.skippedMissingUrls
+                }
+            }
+            _selectedActionUrls.value = _selectedActionUrls.value - handledAndSkipped
+            if (batchResult.succeededUrls.isNotEmpty()) {
+                SourceSimilarityFilterManager.markDisabledSources(batchResult.succeededUrls)
+            }
+            if (batchResult.skippedMissingUrls.isNotEmpty()) {
+                SourceSimilarityFilterManager.removeDeletedSources(batchResult.skippedMissingUrls)
+            }
+            val staleUrls = batchResult.skippedChangedUrls + batchResult.skippedInvalidRevisionUrls
+            if (staleUrls.isNotEmpty()) {
+                SourceSimilarityFilterManager.markStaleChangedSources(staleUrls)
+            }
+            onDone(batchResult)
         }.onError {
             onError(it)
         }.onFinally {

@@ -1944,6 +1944,7 @@
     <string name="import_blacklist_reason">Blacklist reason: %1$s</string>
     <string name="import_blacklist_restored">Imported %1$d source(s), restored %2$d from blacklist</string>
     <string name="similarity_filter_already_running">A similarity filter task is already running</string>
+    <string name="similarity_filter_foreground_denied">Unable to start foreground service; please retry in foreground or grant notification permission</string>
     <string name="similarity_filter_book_name">Book Name (required)</string>
     <string name="similarity_filter_author">Author (optional)</string>
     <string name="similarity_filter_chapter_title">Chapter Title (required)</string>

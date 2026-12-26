@@ -139,6 +139,18 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_similarity_filter"
+        android:icon="@drawable/ic_check_source"
+        android:title="@string/source_similarity_filter"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_book_source_blacklist"
+        android:icon="@drawable/ic_block"
+        android:title="@string/book_source_blacklist"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_group_sources_by_domain"
         android:checkable="true"
         android:icon="@drawable/ic_add_online"
@@ -164,18 +176,6 @@
         android:checkable="true"
         android:icon="@drawable/ic_block"
         android:title="@string/block_source_navigation"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_similarity_filter"
-        android:icon="@drawable/ic_check_source"
-        android:title="@string/source_similarity_filter"
-        app:showAsAction="never" />
-
-    <item
-        android:id="@+id/menu_book_source_blacklist"
-        android:icon="@drawable/ic_block"
-        android:title="@string/book_source_blacklist"
         app:showAsAction="never" />
 
     <item

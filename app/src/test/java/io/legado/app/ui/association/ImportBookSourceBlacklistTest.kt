@@ -1,6 +1,8 @@
 package io.legado.app.ui.association
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -117,5 +119,46 @@ class ImportBookSourceBlacklistTest {
                 isSelected = { selectedFlags[it] },
             )
         )
+    }
+
+    @Test
+    fun `manual selection bound to normalized url is dropped when url changes to blacklisted target`() {
+        val selectedA = BoundManualSelection(
+            normalizedUrl = "https://source-a.example",
+            selected = true,
+        )
+        // 规则替换或编辑把 A 的地址改成黑名单 B 后，旧勾选不得沿用到 B
+        val afterRewriteToB = resolveBoundManualSelection(
+            previous = selectedA,
+            currentUrl = "https://source-b.example/",
+        )
+        assertNull(afterRewriteToB)
+        assertFalse(
+            resolveImportSourceSelection(
+                status = ImportBookSourceStatus(isNew = true, isUpdate = false),
+                manualSelection = afterRewriteToB?.selected,
+                selectExisting = false,
+                isBlacklisted = true,
+            )
+        )
+
+        // 规范化 URL 等价（大小写或尾斜杠变化）时仍保留原有手动勾选
+        val equivalentA = resolveBoundManualSelection(
+            previous = selectedA,
+            currentUrl = "  HTTPS://SOURCE-A.EXAMPLE///  ",
+        )
+        assertEquals(selectedA, equivalentA)
+        assertTrue(
+            resolveImportSourceSelection(
+                status = ImportBookSourceStatus(isNew = false, isUpdate = false),
+                manualSelection = equivalentA?.selected,
+                selectExisting = false,
+                isBlacklisted = false,
+            )
+        )
+
+        // 空地址不得沿用任何历史选择
+        assertNull(resolveBoundManualSelection(selectedA, "   "))
+        assertNull(resolveBoundManualSelection(BoundManualSelection("", true), "https://source-a.example"))
     }
 }

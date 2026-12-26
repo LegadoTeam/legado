@@ -54,6 +54,22 @@ internal fun resolveImportBookSourceStatus(
     )
 }
 
+internal data class BoundManualSelection(
+    val normalizedUrl: String,
+    val selected: Boolean,
+)
+
+internal fun resolveBoundManualSelection(
+    previous: BoundManualSelection?,
+    currentUrl: String,
+): BoundManualSelection? {
+    val currentNormalized = BookSourceUrlNormalizer.normalize(currentUrl)
+    if (previous == null || previous.normalizedUrl.isEmpty() || currentNormalized.isEmpty()) {
+        return null
+    }
+    return previous.takeIf { it.normalizedUrl == currentNormalized }
+}
+
 internal fun resolveImportSourceSelection(
     status: ImportBookSourceStatus,
     manualSelection: Boolean?,
@@ -115,7 +131,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     val updateSourceStatus = arrayListOf<Boolean>()
     val blacklistedStatus = arrayListOf<Boolean>()
     val blacklistReasons = arrayListOf<String?>()
-    private val manualSelections = arrayListOf<Boolean?>()
+    private val manualSelections = arrayListOf<BoundManualSelection?>()
     private var importStarted = false
     var automaticSourceReplacement = AppConfig.importReplaceSource
         private set
@@ -388,8 +404,11 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             blacklistReasons.clear()
             manualSelections.clear()
             comparisons.forEachIndexed { index, (localSource, status, blacklistEntry) ->
-                val manualSelection = if (preserveManualSelections) {
-                    savedManualSelections.getOrNull(index)
+                val boundManualSelection = if (preserveManualSelections) {
+                    resolveBoundManualSelection(
+                        previous = savedManualSelections.getOrNull(index),
+                        currentUrl = allSources[index].bookSourceUrl,
+                    )
                 } else {
                     null
                 }
@@ -405,14 +424,14 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     canImportSource(index) &&
                         resolveImportSourceSelection(
                             status = status,
-                            manualSelection = manualSelection,
+                            manualSelection = boundManualSelection?.selected,
                             selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl,
                             isBlacklisted = isBlacklisted,
                         )
                 )
                 newSourceStatus.add(status.isNew)
                 updateSourceStatus.add(status.isUpdate)
-                manualSelections.add(manualSelection)
+                manualSelections.add(boundManualSelection)
             }
             if (blacklistedCount == 0) {
                 onlyBlacklisted = false
@@ -428,10 +447,15 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     }
 
     fun setSelection(index: Int, selected: Boolean) {
-        if (index !in selectStatus.indices || index !in manualSelections.indices) return
+        if (index !in selectStatus.indices || index !in manualSelections.indices || index !in allSources.indices) return
         if (sourceUpdatePending.value == true || !canImportSource(index)) return
         selectStatus[index] = selected
-        manualSelections[index] = selected
+        val normalizedUrl = BookSourceUrlNormalizer.normalize(allSources[index].bookSourceUrl)
+        manualSelections[index] = if (normalizedUrl.isNotEmpty()) {
+            BoundManualSelection(normalizedUrl = normalizedUrl, selected = selected)
+        } else {
+            null
+        }
     }
 
     fun updateSource(index: Int, source: BookSource) {
@@ -468,10 +492,17 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                     entry.detail.ifBlank { entry.reason }.takeIf { it.isNotBlank() }
                 }
             }
+            val boundManualSelection = resolveBoundManualSelection(
+                previous = manualSelections.getOrNull(index),
+                currentUrl = allSources[index].bookSourceUrl,
+            )
+            if (index in manualSelections.indices) {
+                manualSelections[index] = boundManualSelection
+            }
             selectStatus[index] = canImportSource(index) &&
                 resolveImportSourceSelection(
                     status = editedStatus,
-                    manualSelection = manualSelections[index],
+                    manualSelection = boundManualSelection?.selected,
                     selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl,
                     isBlacklisted = isBlacklisted,
                 )
