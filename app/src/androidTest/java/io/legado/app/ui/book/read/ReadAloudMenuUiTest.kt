@@ -86,6 +86,7 @@ import io.legado.app.utils.dpToPx
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Assume.assumeTrue
@@ -1334,6 +1335,47 @@ class ReadAloudMenuUiTest {
 
     @Test fun awaitingChapterLayoutCannotRestartSpeechWhenTheReaderCatchesUp() =
         verifyCrossChapterReturn(awaitLoad = true)
+
+    @Test fun speechOwnsThePendingChapterOnReaderExit() = verifyPendingSpeechExit(false)
+
+    @Test fun paragraphSpeechOwnsThePendingChapterOnReaderExit() = verifyPendingSpeechExit(true)
+
+    private fun verifyPendingSpeechExit(paragraph: Boolean) {
+        val requests = AtomicInteger()
+        openSpeechChapters("下一章交接正文。", requests, startIndex = 0)
+        val service = startReadAloudService(paused = false)
+        val recorder = RecordingSpeech(context)
+        fun field(name: String) = TTSReadAloudService::class.java.getDeclaredField(name).apply { isAccessible = true }
+        scenario!!.onActivity {
+            field("textToSpeech").set(service, recorder)
+            field("ttsInitFinish").setBoolean(service, true)
+            if (paragraph) ReadAloud.playParagraph(it, 0) else ReadBook.readAloud()
+        }
+        await("speech starts on the first chapter") {
+            service.textChapter?.chapter?.index == 0 &&
+                synchronized(recorder.calls) { recorder.calls.any { it.text.contains("交接正文") } }
+        }
+        BookHelp.delContent(checkNotNull(book), speechChapters[1])
+        val before = requests.get()
+        scenario!!.onActivity {
+            ReadBook.clearResourceChapters(1..1)
+            recorder.calls.clear()
+            // Unregister on the same main-loop turn, before the queued reader lookup starts.
+            service.nextChapter()
+            assertEquals(1, ReadBook.durChapterIndex)
+            assertTrue(ReadBook.unregister(it))
+        }
+        await("service alone loads and speaks the next chapter") {
+            service.textChapter?.chapter?.index == 1 &&
+                synchronized(recorder.calls) { recorder.calls.any { it.text.contains("交接正文") } }
+        }
+        instrumentation.waitForIdleSync()
+        assertEquals(before + 1, requests.get())
+        assertNull(ReadBook.callBack)
+        assertNull(ReadBook.curTextChapter)
+        assertNull(ReadBook.preDownloadTask)
+        assertTrue(BaseReadAloudService.isPlay())
+    }
 
     @Test fun failedLookaheadStopsOnlyWhenSpeechReachesItAndCanBeRetried() =
         verifySpeechLoadError(detachedParagraph = false)

@@ -192,14 +192,19 @@ object ReadBook : CoroutineScope by MainScope() {
     @Volatile var bookSource: BookSource? = null
     var msg: String? = null
     @Volatile private var readerSession = Any()
+    @Volatile private var pendingSpeechChapter: Int? = null
     private val loadingChapters = hashMapOf<Int, ChapterRequest>()
 
     // The same book (even the same instance) may reopen before an old lookup finishes.
     internal class ChapterRequest(val book: Book, val source: BookSource?, private val session: Any) {
         val bookUrl = book.bookUrl
+        private val origin = book.origin
+        private val sourceUrl = source?.bookSourceUrl
 
+        // Reimporting the same source replaces its instance without reloading the chapter.
         fun isCurrent() = ReadBook.readerSession === session && ReadBook.book === book &&
-            book.bookUrl == bookUrl && ReadBook.bookSource === source
+            book.bookUrl == bookUrl && book.origin == origin &&
+            source?.bookSourceUrl == sourceUrl && ReadBook.bookSource?.bookSourceUrl == sourceUrl
     }
 
     @Synchronized
@@ -1322,6 +1327,10 @@ object ReadBook : CoroutineScope by MainScope() {
         restartReadAloudFromVisiblePage: Boolean = false,
         updateReadAloud: Boolean = true
     ) {
+        pendingSpeechChapter = durChapterIndex.takeIf {
+            syncReadAloudFollow && updateReadAloud && curTextChapter?.isCompleted != true &&
+                curTextChapter?.contentLoadFailed != true
+        }
         callBack?.pageChanged()
         curTextChapter?.let {
             // A prefetched error page can become current while its layout is still running.
@@ -1724,6 +1733,9 @@ object ReadBook : CoroutineScope by MainScope() {
             if (loadingChapters[chapter.index] !== request) return
             loadingChapters.remove(chapter.index)
             if (!request.isCurrent()) return
+        } else if (callBack == null && !BaseReadAloudService.isRun) {
+            // Manual caching may finish after exit. It must not start layout or prefetch again.
+            return
         }
         if (this.book?.bookUrl != book.bookUrl || !BookHelp.isContentSaveCurrent(contentToken)) return
         if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
@@ -2437,14 +2449,19 @@ object ReadBook : CoroutineScope by MainScope() {
      */
     fun unregister(cb: CallBack): Boolean {
         if (callBack !== cb) return false
+        val speechTarget = pendingSpeechChapter?.takeIf { it == durChapterIndex }
         callBack = null
         releaseAndCancel()
+        // A speech transition may still be waiting for the newly selected chapter.
+        // Only the service can continue that one request, without restarting reader prefetch.
+        speechTarget?.let { BaseReadAloudService.continuePendingChapter(it) }
         return true
     }
 
     private fun releaseAndCancel() {
         val prefetch = synchronized(this) {
             readerSession = Any()
+            pendingSpeechChapter = null
             loadingChapters.clear()
             downloadedChapters.clear()
             downloadFailChapters.clear()

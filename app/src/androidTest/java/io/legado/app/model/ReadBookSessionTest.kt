@@ -15,6 +15,7 @@ import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -53,7 +54,7 @@ class ReadBookSessionTest : ReadBook.CallBack {
     }
     private val source = BookSource(bookSourceUrl = "https://session.invalid/${UUID.randomUUID()}",
         bookSourceName = "Session", ruleContent = ContentRule(content = "body@text"))
-    private fun book(id: String) = Book(bookUrl = "${source.bookSourceUrl}/$id", name = "Book $id",
+    private fun book(id: String) = Book(bookUrl = "${source.bookSourceUrl}/$id", name = "Book $id " + UUID.randomUUID(),
         origin = source.bookSourceUrl, totalChapterNum = 3, canUpdate = false)
     private val a = book("A")
     private val b = book("B")
@@ -70,7 +71,8 @@ class ReadBookSessionTest : ReadBook.CallBack {
                 scope.coroutineContext[Job]!!.children.none { !it.isCompleted }
             }) { "Reader and download jobs must be idle before this test" }
         ownsReader = true
-        prefs.edit().putInt(PreferKey.preDownloadNum, 2).putBoolean(PreferKey.cronet, false).commit()
+        prefs.edit().putInt(PreferKey.preDownloadNum, 2).putBoolean(PreferKey.cronet, false)
+            .putBoolean(PreferKey.enableReadRecord, false).commit()
         server.start()
         appDb.bookSourceDao.insert(source)
         appDb.bookDao.insert(a, b)
@@ -141,6 +143,39 @@ class ReadBookSessionTest : ReadBook.CallBack {
         assertNoEscapedDownload(a)
     }
 
+    @Test fun reimportingTheSameSourceKeepsThePendingChapterCallback() {
+        val gate = CountDownLatch(1)
+        responseGate = gate
+        val completed = CountDownLatch(1)
+        runBlocking {
+            val load = async(Dispatchers.IO) { ReadBook.loadContentAwait(2) { completed.countDown() } }
+            try {
+                assertEquals("/A", requests.poll(5, SECONDS))
+                instrumentation.runOnMainSync { ReadBook.bookSource = source.copy() }
+            } finally {
+                gate.countDown()
+            }
+            withTimeout(10_000) { load.await() }
+        }
+        assertEquals(0L, completed.count)
+        assertTrue(BookHelp.getContent(a, chapter(a))?.contains("Content from /A") == true)
+    }
+
+    @Test fun manualCacheAfterExitSavesTextWithoutRestartingTheReader() {
+        instrumentation.runOnMainSync { assertTrue(ReadBook.unregister(this)) }
+        val first = checkNotNull(appDb.bookChapterDao.getChapter(a.bookUrl, 0))
+        val model = CacheBook.getOrCreate(source, a)
+        model.addDownload(0, 0)
+        runBlocking {
+            withTimeout(10_000) { coroutineScope { model.download(this, Dispatchers.IO) } }
+        }
+        instrumentation.waitForIdleSync()
+        assertTrue(BookHelp.getContent(a, first)?.contains("Content from /A/0") == true)
+        assertNull(ReadBook.curTextChapter)
+        assertNull(ReadBook.preDownloadTask)
+        assertEquals(listOf("/A/0"), requests.toList())
+    }
+
     @Test fun unregisterCancelsChapterBeforeLookupStarts() {
         instrumentation.runOnMainSync {
             ReadBook.loadContent(2)
@@ -187,8 +222,11 @@ class ReadBookSessionTest : ReadBook.CallBack {
         }
         for (book in listOf(a, b)) {
             CacheBook.cacheBookMap.remove(book.bookUrl)?.stop()
-            CacheBook.successDownloadSet.remove(chapter(book).primaryStr())
-            CacheBook.errorDownloadMap.remove(chapter(book).primaryStr())
+            for (index in 0..2) {
+                val saved = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: continue
+                CacheBook.successDownloadSet.remove(saved.primaryStr())
+                CacheBook.errorDownloadMap.remove(saved.primaryStr())
+            }
             BookHelp.clearCache(book)
             appDb.bookChapterDao.delByBook(book.bookUrl)
             appDb.bookDao.delete(book)
@@ -198,7 +236,7 @@ class ReadBookSessionTest : ReadBook.CallBack {
         server.stop()
         appDb.bookSourceDao.delete(source)
         prefs.edit().apply {
-            for (key in listOf(PreferKey.preDownloadNum, PreferKey.cronet)) {
+            for (key in listOf(PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.enableReadRecord)) {
                 when (val old = savedPrefs[key]) {
                     is Int -> putInt(key, old)
                     is Boolean -> putBoolean(key, old)
