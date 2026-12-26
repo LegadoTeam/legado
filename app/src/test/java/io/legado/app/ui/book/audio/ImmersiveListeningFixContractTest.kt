@@ -79,15 +79,18 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("lastValidParagraph in paragraphs.indices"))
         // 进度条、圆形、列表共用同一锚点
         assertTrue(activity.contains("val anchorRaw = when {"))
-        assertTrue(activity.contains("val percent = paragraphPercent(anchorRaw)"))
+        assertTrue(activity.contains("val barAnchor = when {"))
+        assertTrue(activity.contains("val percent = paragraphPercent(barAnchor)"))
         // 跳转目标段立即记为有效段，不等刷新回调
         assertTrue(activity.contains("lastValidParagraph = index"))
-        // 跳转过渡期进度条/百分比锚定目标段，不被中间段位置回写
+        // 跳转过渡期进度条/百分比独立冻结，不借歌词 snap 定时器
+        assertTrue(activity.contains("private var barSeekPending = false"))
         assertTrue(activity.contains("val snapping = lyricSnapPending"))
         assertTrue(activity.contains("!snapping) lastValidParagraph = currentSpeechParagraph"))
         // 圆形歌词与完整列表共用同一锚点，停止/结束/切页后归位到上次有效段
         assertTrue(activity.contains("private var anchorParagraph = -1"))
-        assertTrue(activity.contains("anchorParagraph = anchorRaw"))
+        assertTrue(activity.contains("anchorParagraph = barAnchor"))
+        // 未位移松手回显共用锚点，停止态当前段 -1 不参与百分比计算
         assertTrue(activity.contains("anchorParagraph.takeIf { it in currentParagraphs.indices }"))
     }
 

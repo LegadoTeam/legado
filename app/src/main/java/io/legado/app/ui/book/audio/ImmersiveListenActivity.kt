@@ -129,6 +129,9 @@ class ImmersiveListenActivity :
     private var lyricPositioned = false
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
+    /** 进度条/百分比独立的跳转冻结：与歌词 snap 状态解耦，到达目标段即解除，短超时兜底。 */
+    private var barSeekPending = false
+    private var barPendingParagraph = -1
     private var dragPercentView: TextView? = null
     private var dragStartProgress = -1
     private var dragStartY = 0f
@@ -394,7 +397,9 @@ class ImmersiveListenActivity :
                 adjustProgress = false
                 // 段落数超过 100 时多个段落回显同一百分比，没移动滑块就松手要保留原段
                 if (seekBar.progress == dragStartProgress) {
-                    val percent = paragraphPercent(currentSpeechParagraph)
+                    // 回显锚点与刷新进度共用 anchorParagraph；停止态当前段为 -1，不能参与百分比计算
+                    val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+                    val percent = if (anchor != null) paragraphPercent(anchor) else 0
                     if (seekBar.progress != percent) seekBar.progress = percent
                     val percentText = "$percent%"
                     if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
@@ -741,7 +746,12 @@ class ImmersiveListenActivity :
             cleaned.firstOrNull()?.take(12),
             cleaned.lastOrNull()?.take(12),
         ).joinToString("|")
-        if (key != subtitleKey) lastValidParagraph = -1
+        if (key != subtitleKey) {
+            lastValidParagraph = -1
+            barSeekPending = false
+            barPendingParagraph = -1
+            lyricViewX.removeCallbacks(clearBarSeek)
+        }
         currentParagraphs = paragraphs
         currentSpeechParagraph = if (paragraphs.isEmpty()) {
             -1
@@ -769,12 +779,27 @@ class ImmersiveListenActivity :
             paragraphs.isNotEmpty() -> 0
             else -> -1
         }
-        val anchorDisplay = when {
-            anchorRaw < 0 -> -1
-            rawToDisplay[anchorRaw] >= 0 -> rawToDisplay[anchorRaw]
-            else -> displayToRaw.indexOfLast { it <= anchorRaw }.takeIf { it >= 0 } ?: -1
+        // 进度条/百分比独立冻结：播到目标段（或其后首个可读段）即解除；未到期间不被中间段回写
+        if (barSeekPending) {
+            val arrived = barPendingParagraph in paragraphs.indices &&
+                currentSpeechParagraph >= 0 && currentSpeechParagraph >= barPendingParagraph
+            if (arrived) {
+                barSeekPending = false
+                barPendingParagraph = -1
+                lyricViewX.removeCallbacks(clearBarSeek)
+            }
         }
-        anchorParagraph = anchorRaw
+        val barAnchor = when {
+            barSeekPending && barPendingParagraph in paragraphs.indices -> barPendingParagraph
+            anchorRaw >= 0 -> anchorRaw
+            else -> -1
+        }
+        anchorParagraph = barAnchor
+        val anchorDisplay = when {
+            anchorParagraph < 0 -> -1
+            rawToDisplay[anchorParagraph] >= 0 -> rawToDisplay[anchorParagraph]
+            else -> displayToRaw.indexOfLast { it <= anchorParagraph }.takeIf { it >= 0 } ?: -1
+        }
 
         // 跳转期间忽略中间朗读进度，避免高亮在列表中乱跳；到达目标段后再平滑定位
         if (!lyricSnapPending || currentSpeechParagraph == pendingSeekParagraph) {
@@ -784,7 +809,7 @@ class ImmersiveListenActivity :
                 showHighlight = running,
             )
         }
-        val percent = paragraphPercent(anchorRaw)
+        val percent = paragraphPercent(barAnchor)
         // 拖动中不写回滑块与百分比，松手后再回显；数值相同不重绘
         if (!adjustProgress) {
             if (binding.playerProgress.progress != percent) binding.playerProgress.progress = percent
@@ -927,6 +952,10 @@ class ImmersiveListenActivity :
         pendingSeekParagraph = index
         lyricViewX.removeCallbacks(clearLyricSnap)
         lyricViewX.postDelayed(clearLyricSnap, 2000L)
+        barSeekPending = true
+        barPendingParagraph = index
+        lyricViewX.removeCallbacks(clearBarSeek)
+        lyricViewX.postDelayed(clearBarSeek, barSeekFallbackMs)
         val position = paragraph.chapterPosition
         if (AppConfig.paragraphReadMode) {
             // 段落朗读只认章内字符位置，页码与页内偏移会被忽略，这里直接按段落位置起播
@@ -941,6 +970,14 @@ class ImmersiveListenActivity :
     private val clearLyricSnap = Runnable {
         lyricSnapPending = false
         pendingSeekParagraph = -1
+    }
+
+    /** 进度条/百分比跳转冻结的兜底时长：主路径到达目标段即解除，这里只防目标段一直不上报。 */
+    private val barSeekFallbackMs = 500L
+
+    private val clearBarSeek = Runnable {
+        barSeekPending = false
+        barPendingParagraph = -1
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
