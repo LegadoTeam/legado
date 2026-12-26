@@ -38,6 +38,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
@@ -47,6 +48,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.rule.ReviewRule
 import io.legado.app.databinding.ItemReviewCommentBinding
 import io.legado.app.help.HighlightGeometry
 import io.legado.app.help.HighlightMatcher
@@ -111,6 +113,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
@@ -1960,6 +1963,93 @@ class TitleFontWeightRenderingTest {
                 ReadBook.durChapterPos = savedPosition
                 ChapterProvider.clearReviewProviders()
             }
+        }
+    }
+
+    @Test
+    fun cachedReviewReturnsWhileAnotherChapterSummaryIsStillLoading() {
+        launchReader()
+        val originalSource = ReadBook.bookSource
+        val originalPosition = ReadBook.durChapterPos
+        val firstRequests = AtomicInteger()
+        val secondRequested = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val item = if (session.uri == "/slow") {
+                    secondRequested.countDown()
+                    check(releaseSecond.await(20, TimeUnit.SECONDS))
+                    """{"index":1,"data":"other","count":9}"""
+                } else {
+                    firstRequests.incrementAndGet()
+                    """{"index":1,"data":"0","count":7}"""
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", """{"items":[$item]}""")
+            }
+        }
+        // Keep the first page laid out and switch the chapter used by the reader's summary loader.
+        appDb.bookChapterDao.insert(
+            BookChapter(bookUrl = checkNotNull(book).bookUrl, index = 1, url = "slow", title = "Chapter 2")
+        )
+        val loading = ReadBookActivity::class.java.getDeclaredField("reviewSummaryLoadingKey")
+            .apply { isAccessible = true }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val source = BookSource(
+                bookSourceUrl = base,
+                bookSourceName = "段评切章",
+                ruleReview = ReviewRule(
+                    enabled = true,
+                    reviewSummaryUrl = "$base/{{baseUrl}}",
+                    summaryListRule = "@js:JSON.parse(src).items",
+                    summaryParagraphIndexRule = "index",
+                    summaryParagraphDataRule = "data",
+                    summaryCountRule = "count",
+                ),
+            )
+            scenario!!.onActivity { reader ->
+                ReadBook.bookSource = source
+                reader.contentLoadFinish()
+            }
+            awaitReader { ChapterProvider.getReviewKeyById(1, 0) == "0" }
+            lateinit var line: TextLine
+            scenario!!.onActivity { reader ->
+                line = reader.findViewById<ReadView>(R.id.read_view).curPage.textPage.lines
+                    .first { !it.isTitle && it.isParagraphEnd }
+                assertEquals(7, (line.columns.last() as? ReviewColumn)?.count)
+                ReadBook.durChapterPos = line.chapterPosition + 1
+                ReadBook.durChapterIndex = 1
+                reader.contentLoadFinish()
+            }
+            assertTrue("Second chapter request", secondRequested.await(10, TimeUnit.SECONDS))
+            scenario!!.onActivity { reader ->
+                assertTrue(line.columns.none { it is ReviewColumn })
+                ReadBook.durChapterIndex = 0
+                reader.contentLoadFinish()
+                // Returning to the cached chapter must restore its columns before the slow response.
+                assertEquals(7, (line.columns.last() as? ReviewColumn)?.count)
+                assertEquals("0", ChapterProvider.getReviewKeyById(1, 0))
+            }
+            releaseSecond.countDown()
+            awaitReader { loading.get(it) == null }
+            scenario!!.onActivity { reader ->
+                assertTrue(line.textPage === reader.findViewById<ReadView>(R.id.read_view).curPage.textPage)
+                assertEquals(1, firstRequests.get())
+                assertEquals(7, (line.columns.last() as? ReviewColumn)?.count)
+                assertEquals("0", ChapterProvider.getReviewKeyById(1, 0))
+                assertEquals(line.chapterPosition + 1, ReadBook.durChapterPos)
+            }
+            screenshot("review-summary-returned")
+        } finally {
+            releaseSecond.countDown()
+            instrumentation.runOnMainSync {
+                ReadBook.durChapterIndex = 0
+                ReadBook.durChapterPos = originalPosition
+                ReadBook.bookSource = originalSource
+                ChapterProvider.clearReviewProviders()
+            }
+            server.stop()
         }
     }
 
