@@ -910,6 +910,8 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
+        // 跳转目标段立即记为有效段：即使刷新回调前停止，也锚定目标段，不回退到跳转前位置
+        lastValidParagraph = index
         lyricViewX.removeCallbacks(hideDragPercent)
         lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()

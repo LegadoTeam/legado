@@ -78,6 +78,8 @@ class ImmersiveListeningFixContractTest {
         // 进度条、圆形、列表共用同一锚点
         assertTrue(activity.contains("val anchorRaw = when {"))
         assertTrue(activity.contains("val percent = paragraphPercent(anchorRaw)"))
+        // 跳转目标段立即记为有效段，不等刷新回调
+        assertTrue(activity.contains("lastValidParagraph = index"))
     }
 
     @Test
