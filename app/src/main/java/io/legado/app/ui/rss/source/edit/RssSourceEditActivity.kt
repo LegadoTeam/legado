@@ -19,6 +19,7 @@ import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.databinding.ActivityRssSourceEditBinding
 import io.legado.app.help.config.AppConfig
@@ -255,18 +256,18 @@ class RssSourceEditActivity :
         when (item.itemId) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
 
-            R.id.menu_save -> viewModel.save(getRssSource()) {
+            R.id.menu_save -> saveSource {
                 setResult(RESULT_OK)
                 finish()
             }
 
-            R.id.menu_debug_source -> viewModel.save(getRssSource()) { source ->
+            R.id.menu_debug_source -> saveSource { source ->
                 startActivity<RssSourceDebugActivity> {
                     putExtra("key", source.sourceUrl)
                 }
             }
 
-            R.id.menu_login -> viewModel.save(getRssSource()) {
+            R.id.menu_login -> saveSource {
                 startActivity<SourceLoginActivity> {
                     putExtra("type", "rssSource")
                     putExtra("key", it.sourceUrl)
@@ -618,8 +619,90 @@ class RssSourceEditActivity :
         return source
     }
 
+    private fun saveSource(onSuccess: (RssSource) -> Unit) {
+        val source = getRssSource()
+        lifecycleScope.launch {
+            val editedUrl = viewModel.rssSource?.sourceUrl
+            if (source.sourceUrl == editedUrl) {
+                // URL 没改，不存在覆盖别人的问题
+                doSaveSource(source, onSuccess)
+                return@launch
+            }
+            val holder = queryUrlHolder(source.sourceUrl)
+            if (holder.isFailure) {
+                // 查不成就不知道会不会覆盖别人，不能当成"没冲突"直接存
+                showUrlCheckFailed()
+                return@launch
+            }
+            val occupied = holder.getOrNull()
+            if (occupied == null) {
+                doSaveSource(source, onSuccess)
+            } else {
+                confirmOverwrite(source, occupied, onSuccess)
+            }
+        }
+    }
+
+    private suspend fun queryUrlHolder(url: String): Result<RssSource?> = withContext(Dispatchers.IO) {
+        runCatching { appDb.rssSourceDao.getByKey(url) }
+    }
+
+    private fun showUrlCheckFailed() {
+        alert(
+            title = getString(R.string.overwrite_rss_source_title),
+            message = getString(R.string.overwrite_rss_source_check_failed)
+        ) {
+            positiveButton(R.string.ok)
+        }
+    }
+
+    private fun confirmOverwrite(
+        source: RssSource,
+        occupied: RssSource,
+        onSuccess: (RssSource) -> Unit
+    ) {
+        // URL 与其他订阅源重复时，保存会用当前源覆盖对方，先把覆盖关系说清楚
+        alert(
+            title = getString(R.string.overwrite_rss_source_title),
+            message = getString(
+                R.string.overwrite_book_source_message,
+                source.sourceName,
+                occupied.sourceName.ifBlank { occupied.sourceUrl }
+            )
+        ) {
+            positiveButton(R.string.overwrite_book_source_confirm) {
+                this@RssSourceEditActivity.lifecycleScope.launch {
+                    // 弹窗停留期间占位者可能被换掉或删掉，落库前再核一次，别覆盖没提示过的源
+                    val holder = queryUrlHolder(source.sourceUrl)
+                    if (holder.isFailure) {
+                        showUrlCheckFailed()
+                        return@launch
+                    }
+                    val current = holder.getOrNull()
+                    when {
+                        current == null -> doSaveSource(source, onSuccess)
+                        isSameOccupied(current, occupied) -> doSaveSource(source, onSuccess)
+                        else -> confirmOverwrite(source, current, onSuccess)
+                    }
+                }
+            }
+            negativeButton(R.string.cancel)
+        }
+    }
+
+    private fun isSameOccupied(current: RssSource, confirmed: RssSource): Boolean =
+        current.sourceUrl == confirmed.sourceUrl &&
+            fingerprint(current) == fingerprint(confirmed)
+
+    // 订阅源没有校验状态表，用整条记录的序列化结果认人，内容变了就重新提示
+    private fun fingerprint(source: RssSource): String = GSON.toJson(source)
+
+    private fun doSaveSource(source: RssSource, onSuccess: (RssSource) -> Unit) {
+        viewModel.save(source) { saved -> onSuccess(saved) }
+    }
+
     private fun setSourceVariable() {
-        viewModel.save(getRssSource()) { source ->
+        saveSource { source ->
             lifecycleScope.launch {
                 val comment =
                     source.getDisplayVariableComment("源变量可在js中通过source.getVariable()获取")

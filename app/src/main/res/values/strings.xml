@@ -1934,4 +1934,10 @@
     <string name="share_content_unsupported">This shared content is not a supported file</string>
     <string name="no_book_selected">No books selected</string>
     <string name="import_book_list_empty">No books in the list</string>
+    <string name="overwrite_book_source_title">Duplicate source URL</string>
+    <string name="overwrite_book_source_message">“%1$s” and “%2$s” share the same URL, saving will overwrite “%2$s” with “%1$s”, overwrite?</string>
+    <string name="overwrite_book_source_confirm">Overwrite</string>
+    <string name="overwrite_book_source_check_failed">Cannot confirm whether the URL belongs to another source. Nothing was saved, please try again</string>
+    <string name="overwrite_rss_source_title">Duplicate feed URL</string>
+    <string name="overwrite_rss_source_check_failed">Cannot confirm whether the URL belongs to another feed. Nothing was saved, please try again</string>
 </resources>
