@@ -275,6 +275,8 @@ abstract class BaseReadAloudService : BaseService(),
         private set
     /** 本章是否存在可朗读正文；从头就没有正文的章节不再单章循环空转。 */
     internal var chapterHasReadableText = false
+    /** 连续无可读内容的章节数；遇到正常可读章节复位。 */
+    internal var consecutiveSilentChapters = 0
     internal var nowSpeak: Int = 0
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
@@ -846,6 +848,7 @@ abstract class BaseReadAloudService : BaseService(),
         chapterHasReadableText = contentList.any {
             it.isNotBlank() && !it.matches(AppPattern.notReadAloudRegex)
         }
+        consecutiveSilentChapters = if (chapterHasReadableText) 0 else consecutiveSilentChapters + 1
     }
 
     private fun prevP() {

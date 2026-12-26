@@ -22,7 +22,6 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
-import io.legado.app.ui.book.audio.ImmersiveListenState
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
@@ -218,16 +217,13 @@ class TTSReadAloudService : BaseReadAloudService() {
         }
     }
 
-    /** 本章无可读内容时，是否应当终止：仅沉浸单章循环且回灌目标仍是本章才停，其余照常往后走。 */
+    /** 本章无可读内容时，是否应当终止：连续静音推进达到一轮章节上限才停，避免列表/随机空转。 */
     private fun shouldStopOnEmptyChapter(): Boolean {
         if (!immersiveListenActive) return false
         val chapterCount = ReadBook.simulatedChapterSize
-        val target = resolveImmersiveAutoAdvanceChapter(
-            playMode = ImmersiveListenState.playMode,
-            currentIndex = speechChapterIndex(),
-            chapterCount = chapterCount,
-        )
-        return target == speechChapterIndex()
+        if (chapterCount <= 0) return false
+        // 单章循环 chapterCount=1；其余模式连续静音走完一轮即终止，不重复计算随机目标
+        return consecutiveSilentChapters >= chapterCount
     }
 
     private fun playParagraphQueue(sessionId: Long) {

@@ -41,11 +41,12 @@ class ImmersiveListeningFixContractTest {
     }
 
     @Test
-    fun `empty blank chapter stops only on single-loop replay to same chapter`() {
+    fun `empty blank chapter stops only after a full silent round`() {
         val service = readProjectFile("src/main/java/io/legado/app/service/TTSReadAloudService.kt")
+        val base = readProjectFile("src/main/java/io/legado/app/service/BaseReadAloudService.kt")
         assertTrue(service.contains("private fun shouldStopOnEmptyChapter(): Boolean"))
-        assertTrue(service.contains("resolveImmersiveAutoAdvanceChapter("))
-        assertTrue(service.contains("target == speechChapterIndex()"))
+        assertTrue(service.contains("consecutiveSilentChapters >= chapterCount"))
+        assertTrue(base.contains("consecutiveSilentChapters = if (chapterHasReadableText) 0 else consecutiveSilentChapters + 1"))
     }
 
     @Test
