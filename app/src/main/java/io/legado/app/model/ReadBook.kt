@@ -1733,8 +1733,8 @@ object ReadBook : CoroutineScope by MainScope() {
             if (loadingChapters[chapter.index] !== request) return
             loadingChapters.remove(chapter.index)
             if (!request.isCurrent()) return
-        } else if (callBack == null && !BaseReadAloudService.isRun) {
-            // Manual caching may finish after exit. It must not start layout or prefetch again.
+        } else if (callBack == null && loadingChapters[chapter.index]?.isCurrent() != true) {
+            // After exit speech owns its layout. Only an active reader request needs a refresh here.
             return
         }
         if (this.book?.bookUrl != book.bookUrl || !BookHelp.isContentSaveCurrent(contentToken)) return

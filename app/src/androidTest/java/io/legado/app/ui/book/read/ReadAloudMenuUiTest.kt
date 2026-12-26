@@ -62,6 +62,7 @@ import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.service.CacheBookService
 import io.legado.app.service.TTSReadAloudService
 import io.legado.app.service.HttpReadAloudService
 import io.legado.app.ui.book.audio.ImmersiveListenActivity
@@ -1340,9 +1341,19 @@ class ReadAloudMenuUiTest {
 
     @Test fun paragraphSpeechOwnsThePendingChapterOnReaderExit() = verifyPendingSpeechExit(true)
 
-    private fun verifyPendingSpeechExit(paragraph: Boolean) {
+    @Test fun manualDownloadCompletesWithoutReopeningTheExitedReaderDuringSpeech() =
+        verifyPendingSpeechExit(paragraph = false, manualCache = true)
+
+    private fun verifyPendingSpeechExit(paragraph: Boolean, manualCache: Boolean = false) {
         val requests = AtomicInteger()
-        openSpeechChapters("下一章交接正文。", requests, startIndex = 0)
+        val downloading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        openSpeechChapters("下一章交接正文。", requests, startIndex = 0) {
+            if (manualCache) {
+                downloading.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+        }
         val service = startReadAloudService(paused = false)
         val recorder = RecordingSpeech(context)
         fun field(name: String) = TTSReadAloudService::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -1357,13 +1368,27 @@ class ReadAloudMenuUiTest {
         }
         BookHelp.delContent(checkNotNull(book), speechChapters[1])
         val before = requests.get()
-        scenario!!.onActivity {
-            ReadBook.clearResourceChapters(1..1)
-            recorder.calls.clear()
-            // Unregister on the same main-loop turn, before the queued reader lookup starts.
-            service.nextChapter()
-            assertEquals(1, ReadBook.durChapterIndex)
-            assertTrue(ReadBook.unregister(it))
+        try {
+            if (manualCache) {
+                CacheBook.start(context, checkNotNull(book), 1, 1)
+                assertTrue(downloading.await(10, TimeUnit.SECONDS))
+                assertTrue(CacheBookService.isRun)
+            }
+            scenario!!.onActivity {
+                ReadBook.clearResourceChapters(1..1)
+                recorder.calls.clear()
+                // Unregister on the same main-loop turn, before the queued reader lookup starts.
+                service.nextChapter()
+                assertEquals(1, ReadBook.durChapterIndex)
+                assertTrue(ReadBook.unregister(it))
+            }
+        } finally {
+            release.countDown()
+            if (manualCache) await("manual cache service finishes") { !CacheBookService.isRun }
+        }
+        if (manualCache) {
+            val saved = BookHelp.getContent(checkNotNull(book), speechChapters[1])
+            assertTrue(saved?.contains("交接正文") == true)
         }
         await("service alone loads and speaks the next chapter") {
             service.textChapter?.chapter?.index == 1 &&
@@ -1451,12 +1476,14 @@ class ReadAloudMenuUiTest {
         requests: AtomicInteger,
         startIndex: Int = 1,
         failSecond: AtomicBoolean = AtomicBoolean(false),
-        pageAnim: Int = PageAnim.noAnim
+        pageAnim: Int = PageAnim.noAnim,
+        beforeSecondResponse: (() -> Unit)? = null,
     ) {
         scenario!!.close()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 requests.incrementAndGet()
+                if (session.uri == "/chapter/1") beforeSecondResponse?.invoke()
                 if (session.uri == "/chapter/1" && failSecond.get()) {
                     return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "")
                         .apply { addHeader("Cache-Control", "no-store") }
