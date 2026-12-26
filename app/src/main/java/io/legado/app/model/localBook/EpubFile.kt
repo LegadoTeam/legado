@@ -36,6 +36,12 @@ class EpubFile(var book: Book) : AutoCloseable {
 
     companion object : BaseLocalBookParse {
         private val cache = CloseableCache<EpubFile>()
+        private val cssRuleRegex = "([^{}]+)\\{([^{}]*)\\}".toRegex()
+        private val cssClassTokenRegex = "[^a-zA-Z0-9_-]".toRegex()
+        private val bgImageRegex =
+            "background-image\\s*:\\s*url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)".toRegex(
+                RegexOption.IGNORE_CASE
+            )
 
         @Synchronized
         private fun getEFile(book: Book): EpubFile {
@@ -299,7 +305,60 @@ class EpubFile(var book: Book) : AutoCloseable {
             val resolvedHref = URLDecoder.decode(URI(href).resolve(src).toString(), "UTF-8")
             it.attr("src", resolvedHref)
         }
+        recoverBackgroundImage(res, bodyElement)
         return bodyElement
+    }
+
+    /**
+     * 部分扉页/占位章没有内联文字与图片，整幅插图写在外部样式表的 body 类选择器
+     * `background-image` 上。清洗后正文既无可视文字又无内联图时，从关联样式表恢复
+     * 背景图并合成内联 `<img>`，避免被当成空章节返回“加载正文失败”。
+     */
+    private fun recoverBackgroundImage(res: Resource, body: Element) {
+        val classes = body.classNames().filter { it.isNotBlank() }
+        if (classes.isEmpty()) return
+        if (body.select("img").isNotEmpty()) return
+        val probe = body.clone()
+        probe.select("title,[style*=display:none]").remove()
+        val visibleText = probe.text().replace("\u00A0", "").trim()
+        if (visibleText.isNotBlank()) return
+        val backgroundHref = linkedStylesheets(res).firstNotNullOfOrNull { (cssHref, css) ->
+            classes.firstNotNullOfOrNull { cls ->
+                backgroundImageUrl(css, cls)?.let { url ->
+                    val resolved = URI(cssHref).resolve(url).toString()
+                    URLDecoder.decode(resolved, "UTF-8")
+                }
+            }?.takeIf { epubBook?.resources?.getByHref(it) != null }
+        } ?: return
+        val img = Jsoup.parseBodyFragment("<img src=\"$backgroundHref\" />").body().child(0)
+        body.appendChild(img)
+    }
+
+    private fun linkedStylesheets(res: Resource): List<Pair<String, String>> {
+        val resources = epubBook?.resources ?: return emptyList()
+        return runCatching {
+            val doc = Jsoup.parse(String(res.data, mCharset))
+            doc.getElementsByTag("link")
+                .filter { it.attr("rel").contains("stylesheet", ignoreCase = true) }
+                .mapNotNull { link ->
+                    val href = link.attr("href")
+                    if (href.isBlank()) return@mapNotNull null
+                    val resolvedHref = URLDecoder.decode(
+                        URI(res.href).resolve(href).toString(), "UTF-8"
+                    )
+                    val css = resources.getByHref(resolvedHref) ?: return@mapNotNull null
+                    resolvedHref to String(css.data, mCharset)
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun backgroundImageUrl(css: String, cls: String): String? {
+        cssRuleRegex.findAll(css).forEach { match ->
+            val selectorTokens = match.groupValues[1].split(cssClassTokenRegex)
+            if (!selectorTokens.contains(cls)) return@forEach
+            bgImageRegex.find(match.groupValues[2])?.let { return it.groupValues[1] }
+        }
+        return null
     }
 
     private fun getImage(href: String): InputStream? {

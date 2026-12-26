@@ -15,6 +15,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import io.legado.app.R
+import io.legado.app.constant.AppPattern
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.databinding.DialogEditTextBinding
@@ -22,6 +23,7 @@ import io.legado.app.help.book.cacheLocalUri
 import io.legado.app.help.book.removeLocalUriCache
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.backgroundColor
@@ -67,6 +69,9 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
         it.uri?.let { uri ->
             AppConfig.importBookPath = uri.toString()
             initRootDoc(true)
+        } ?: run {
+            // 取消选择且当前没有浏览目录时，兜底展示应用默认目录；不持久化该选择，下次进入仍按原流程弹窗
+            if (AppConfig.importBookPath.isNullOrBlank()) openAppDir(persist = false)
         }
     }
 
@@ -80,8 +85,15 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
         lifecycleScope.launch {
             initView()
             initEvent()
-            if (setBookStorage() && AppConfig.importBookPath.isNullOrBlank()) {
-                AppConfig.importBookPath = AppConfig.defaultBookTreeUri
+            // 手动选过应用默认目录且其中有书：跳过保存目录与浏览目录弹窗，直接进入应用目录
+            val openAppDir = AppConfig.importBookPath == LocalBookStorage.APP_FOLDER && appDirHasBooks()
+            if (!openAppDir) {
+                if (AppConfig.importBookPath == LocalBookStorage.APP_FOLDER) {
+                    AppConfig.importBookPath = null
+                }
+                if (setBookStorage() && AppConfig.importBookPath.isNullOrBlank()) {
+                    AppConfig.importBookPath = AppConfig.defaultBookTreeUri
+                }
             }
             initData()
         }
@@ -101,7 +113,18 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.menu_select_folder -> selectFolder.launch()
+            R.id.menu_select_folder -> selector(
+                R.string.select_folder,
+                listOf(
+                    getString(R.string.select_folder),
+                    getString(R.string.shared_local_books_private)
+                )
+            ) { _, _, index ->
+                when (index) {
+                    0 -> selectFolder.launch()
+                    1 -> openAppDir(persist = true)
+                }
+            }
             R.id.menu_scan_folder -> scanFolder()
             R.id.menu_import_file_name -> alertImportFileName()
             R.id.menu_local_book_save_path -> showBookSaveFolderDialog(R.string.local_book_save_path) {
@@ -220,21 +243,49 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
             upPath()
         } else {
             val lastPath = AppConfig.importBookPath
-            if (lastPath.isNullOrBlank()) {
-                binding.tvEmptyMsg.visible()
-                selectFolder.launch()
-            } else {
-                val rootUri = if (lastPath.isUri()) {
-                    lastPath.toUri()
-                } else {
-                    Uri.fromFile(File(lastPath))
+            when {
+                lastPath == LocalBookStorage.APP_FOLDER -> openAppDir(persist = true)
+                lastPath.isNullOrBlank() -> {
+                    binding.tvEmptyMsg.visible()
+                    selectFolder.launch()
                 }
-                when {
-                    rootUri.isContentScheme() -> initRootPath(rootUri)
-                    else -> initRootPath(rootUri.path!!)
+                else -> {
+                    val rootUri = if (lastPath.isUri()) {
+                        lastPath.toUri()
+                    } else {
+                        Uri.fromFile(File(lastPath))
+                    }
+                    when {
+                        rootUri.isContentScheme() -> initRootPath(rootUri)
+                        else -> initRootPath(rootUri.path!!)
+                    }
                 }
             }
         }
+    }
+
+    private fun appDir(): File? {
+        return LocalBookStorage.externalDir ?: LocalBookStorage.legacyDir
+    }
+
+    private fun appDirHasBooks(): Boolean {
+        val dir = appDir() ?: return false
+        return dir.listFiles()?.any { file ->
+            file.isFile && (file.name.matches(AppPattern.bookFileRegex)
+                || file.name.matches(AppPattern.archiveFileRegex))
+        } == true
+    }
+
+    /**
+     * 浏览应用默认目录。[persist] 为 true 表示用户手动选择，持久化该目录；
+     * 兜底落点不持久化，下次进入仍走原有弹窗流程。
+     */
+    private fun openAppDir(persist: Boolean) {
+        val dir = appDir() ?: return
+        if (persist) AppConfig.importBookPath = LocalBookStorage.APP_FOLDER
+        viewModel.subDocs.clear()
+        viewModel.rootDoc = FileDoc.fromFile(dir)
+        upPath()
     }
 
     private fun initRootPath(rootUri: Uri) {
