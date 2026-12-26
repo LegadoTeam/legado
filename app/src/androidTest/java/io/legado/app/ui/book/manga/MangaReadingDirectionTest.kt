@@ -19,6 +19,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -535,16 +536,27 @@ class MangaReadingDirectionTest {
 
     private fun advanceAutomatically(menuId: Int): Pair<Int, Int> {
         val start = currentPage()
+        val snapHelper = PagerSnapHelper()
         var advanced: Pair<Int, Int>? = null
         scenario!!.onActivity { setAutomaticMenu(it, menuId, true) }
         try {
             // Continuous scrolling never becomes idle; stop from the same main-thread observation.
             waitUntil("automatic menu $menuId advances to a loaded image") {
                 scenario!!.onActivity { activity ->
+                    val recycler = activity.ui.recyclerView
                     val page = visiblePage(activity)
-                    if (!activity.ui.recyclerView.isComputingLayout && page != null &&
+                    if (!recycler.isComputingLayout && page != null &&
                         page.chapterIndex * 4 + page.index > start.first * 4 + start.second &&
                         imageLoaded(activity, page)) {
+                        // Stopping continuous scrolling reattaches the pager. At the shared
+                        // edge, the center hit and the nearest snap target can disagree.
+                        if (menuId == R.id.menu_enable_auto_scroll) {
+                            val target = snapHelper.findSnapView(checkNotNull(recycler.layoutManager))
+                                ?: return@onActivity
+                            if (recycler.getChildAdapterPosition(target) != recycler.findCenterViewPosition()) {
+                                return@onActivity
+                            }
+                        }
                         advanced = page.chapterIndex to page.index
                         setAutomaticMenu(activity, menuId, false)
                     }

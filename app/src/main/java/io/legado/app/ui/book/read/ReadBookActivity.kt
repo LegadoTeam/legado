@@ -2947,8 +2947,10 @@ class ReadBookActivity : BaseReadBookActivity(),
     private fun beginReviewSummaryLoad(key: String): Long {
         reviewSummaryLoadingKey = key
         val requestToken = ++reviewSummaryRequestToken
+        // 清除段评列时同步撤销已显示标记，加载期间返回上一章才能重新应用缓存。
+        reviewSummaryAppliedKey = null
         // 清除旧列只会使绘制缓存失效。即使新统计为空，也要在应用时重绘一次。
-        if (reviewSummaryAppliedKey != key && ChapterProvider.clearReviewProviders()) {
+        if (ChapterProvider.clearReviewProviders()) {
             reviewColumnsCleared = true
         }
         return requestToken

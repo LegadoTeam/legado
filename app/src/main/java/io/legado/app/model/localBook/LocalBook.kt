@@ -213,8 +213,13 @@ object LocalBook {
         return list
     }
 
+    internal fun decodeEpubContent(content: String): String {
+        if ('&' !in content) return content
+        return StringEscapeUtils.unescapeHtml4(content.replace("&lt;img", "&lt; img", true))
+    }
+
     fun getContent(book: Book, chapter: BookChapter): String? {
-        var content = try {
+        val content = try {
             when {
                 book.isEpub -> {
                     EpubFile.getContent(book, chapter)
@@ -241,19 +246,11 @@ object LocalBook {
             AppLog.put("获取本地书籍内容失败\n${e.localizedMessage}", e)
             "获取本地书籍内容失败\n${e.localizedMessage}"
         }
-        if (book.isEpub) {
-            content ?: return null
-            if (content.indexOf('&') > -1) {
-                content = content.replace("&lt;img", "&lt; img", true)
-                return StringEscapeUtils.unescapeHtml4(content)
-            }
-        }
-
         if (content.isNullOrEmpty() && !chapter.isVolume) {
             return null
         }
 
-        return content
+        return if (book.isEpub && content != null) decodeEpubContent(content) else content
     }
 
     fun getCoverPath(book: Book): String {
