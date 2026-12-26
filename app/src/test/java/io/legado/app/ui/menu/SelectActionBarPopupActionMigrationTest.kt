@@ -120,7 +120,9 @@ class SelectActionBarPopupActionMigrationTest {
                 "@+id/menu_restore_source_covers",
                 "@+id/menu_check_selected_interval",
                 "@+id/menu_update_toc",
-                "@+id/menu_create_book_update_tasks"
+                "@+id/menu_create_book_update_tasks",
+                "@+id/menu_export_selected_book_list",
+                "@+id/menu_share_book_list"
             ),
             "book_source_sel.xml" to listOf(
                 "@+id/menu_enable_selection",

@@ -1,6 +1,7 @@
 package io.legado.app.api
 
 import com.google.gson.JsonParser
+import io.legado.app.ProjectSources
 import io.legado.app.api.controller.rewriteLegacyReviewImages
 import io.legado.app.api.controller.rewriteLegacyReviewResult
 import io.legado.app.utils.GSON
@@ -8,7 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class ReviewWebApiContractTest {
 
@@ -100,14 +100,11 @@ class ReviewWebApiContractTest {
         assertFalse(server.contains("script-src https: 'unsafe-inline'"))
         assertFalse(server.contains("style-src http: https: 'unsafe-inline'"))
         assertTrue(server.contains("frame-src 'self' http: https:"))
-        val vueHtmlHeaders = server.substringAfter(
-            "if (uri.startsWith(\"/vue/\") && uri.endsWith(\".html\"))"
-        ).substringBefore("}")
-        assertTrue(vueHtmlHeaders.contains("addHeader(\"Cache-Control\", \"no-cache\")"))
-        assertTrue(server.contains("if (uri == \"/legacyReviewPage\") \"<redacted>\""))
-        assertTrue(axios.contains("'openLegacyReview'"))
+        assertTrue(server.contains("addHeader(\"Cache-Control\", \"no-store\")"))
+        assertFalse(server.contains("session.queryParameterString"))
+        assertTrue(server.indexOf("access.check(session)") in 0 until server.indexOf("ReviewController.openLegacyReview"))
         assertFalse(axios.contains("'legacyReviewPage'"))
-        assertTrue(axios.contains("'runLegacyReview'"))
+        assertTrue(server.indexOf("access.check(session)") in 0 until server.indexOf("ReviewController.runLegacyReview"))
         assertTrue(api.contains("new URL('legacyReviewPage', legado_http_entry_point)"))
         assertTrue(api.contains("url.searchParams.set('id', session.id)"))
         assertTrue(api.contains("url.searchParams.set('nonce', session.nonce)"))
@@ -191,11 +188,5 @@ class ReviewWebApiContractTest {
         assertEquals("<span>3</span>", resultJson["refferContent"].asString)
     }
 
-    private fun readProjectFile(path: String): String {
-        val userDirectory = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
-        val repositoryRoot = generateSequence(userDirectory) { it.parentFile }
-            .firstOrNull { File(it, "app/src/main").isDirectory }
-        requireNotNull(repositoryRoot) { "Repository root not found from $userDirectory" }
-        return File(repositoryRoot, path).readText().replace("\r\n", "\n")
-    }
+    private fun readProjectFile(path: String) = ProjectSources.repo(path).replace("\r\n", "\n")
 }

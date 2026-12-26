@@ -25,9 +25,13 @@ internal fun Map<String, String>?.toWebViewRequestConfig(
 
     val additionalHeaders = LinkedHashMap<String, String>()
     this?.forEach { (name, value) ->
-        if (!name.equals(AppConst.UA_NAME, ignoreCase = true)
-            && !name.equals(cookieJarHeader, ignoreCase = true)
-            && !name.equals("proxy", ignoreCase = true)
+        // Apply the same whitespace handling as AnalyzeUrl for internal options.
+        // Proxy authentication belongs to the transport, never to a page.
+        val key = name.trim()
+        if (!key.equals(AppConst.UA_NAME, ignoreCase = true)
+            && !key.equals(cookieJarHeader, ignoreCase = true)
+            && !key.equals("proxy", ignoreCase = true)
+            && !key.startsWith("proxy-", ignoreCase = true)
         ) {
             additionalHeaders[name] = value
         }

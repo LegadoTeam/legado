@@ -56,16 +56,16 @@ const startDebug = async () => {
     } else {
       await API.saveSource(source)
     }
+    await API.debug(
+      store.currentSourceUrl,
+      searchKey.value || store.searchKey,
+      appendDebugMsg,
+      store.debugFinish,
+    )
   } catch (e) {
     store.debugFinish()
-    throw e
+    if (e !== 'cancel' && e !== 'close') appendDebugMsg(String(e))
   }
-  await API.debug(
-    store.currentSourceUrl,
-    searchKey.value || store.searchKey,
-    appendDebugMsg,
-    store.debugFinish,
-  )
 }
 
 const isBookSource = computed(() => {

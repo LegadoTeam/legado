@@ -15,6 +15,11 @@
         android:title="@string/read_aloud_controls_pause"
         app:iconSpaceReserved="false" />
     <io.legado.app.lib.prefs.SwitchPreference
+        android:key="readAloudControlsImmersive"
+        android:defaultValue="true"
+        android:title="@string/read_aloud_controls_immersive"
+        app:iconSpaceReserved="false" />
+    <io.legado.app.lib.prefs.SwitchPreference
         android:key="readAloudControlsPosition"
         android:defaultValue="true"
         android:title="@string/read_aloud_controls_position"
@@ -36,11 +41,11 @@
         app:iconSpaceReserved="false" />
     <androidx.preference.SeekBarPreference
         android:key="readAloudControlsWidth"
-        android:defaultValue="288"
+        android:defaultValue="213"
         android:title="@string/read_aloud_controls_size"
         android:summary="@string/read_aloud_controls_size_summary"
         android:max="432"
-        app:min="85"
+        app:min="120"
         app:seekBarIncrement="1"
         app:showSeekBarValue="true"
         app:iconSpaceReserved="false" />

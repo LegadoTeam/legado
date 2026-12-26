@@ -30,6 +30,7 @@ abstract class BaseService : LifecycleService() {
     }
 
     private val simpleName = this::class.simpleName.toString()
+    @Volatile
     private var isForeground = false
 
     fun <T> execute(
@@ -127,6 +128,11 @@ abstract class BaseService : LifecycleService() {
                 }
                 .request()
         }
+    }
+
+    // 服务首次启动由 onStartCommand / 权限回调统一提到前台，网络变化只刷新已有通知。
+    protected fun refreshForegroundNotification() {
+        if (isForeground && !tryStartForegroundNotification()) stopSelf()
     }
 
     private fun tryStartForegroundNotification(): Boolean {

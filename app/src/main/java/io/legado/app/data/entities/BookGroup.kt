@@ -38,6 +38,8 @@ data class BookGroup(
         const val IdLocalNone = -5L
         const val IdVideo = -6L
         const val IdError = -11L
+        const val IdImporting = -12L
+        const val IdImportFailed = -13L
     }
 
     fun getManageName(context: Context): String {
@@ -49,6 +51,8 @@ data class BookGroup(
             IdLocalNone -> "$groupName(${context.getString(R.string.local_no_group)})"
             IdVideo -> "$groupName(${context.getString(R.string.video)})"
             IdError -> "$groupName(${context.getString(R.string.update_book_fail)})"
+            IdImporting -> "$groupName(${context.getString(R.string.importing)})"
+            IdImportFailed -> "$groupName(${context.getString(R.string.import_failed)})"
             else -> groupName
         }
     }

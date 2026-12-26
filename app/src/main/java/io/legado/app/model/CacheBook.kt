@@ -16,6 +16,7 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.source.SuppressSourceNavigation
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.CacheBookService
 import io.legado.app.utils.onEachParallel
@@ -41,6 +42,14 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
+
+// Keep the reader's error page separate from normal chapter text, including empty volumes.
+internal class ChapterLoadResult(val text: String, val failed: Boolean = false) {
+    companion object {
+        fun downloadFailure(error: Throwable) =
+            ChapterLoadResult("获取正文失败\n${error.localizedMessage}", failed = true)
+    }
+}
 
 object CacheBook {
 
@@ -225,11 +234,16 @@ object CacheBook {
             onFinally()
         }
 
-        fun addDownload(start: Int, end: Int, refreshResources: Boolean = false) {
+        fun addDownload(
+            start: Int,
+            end: Int,
+            refreshResources: Boolean = false,
+            shelfPreload: Boolean = false,
+        ) {
             synchronized(CacheBook) {
                 val model = cacheBookMap.getOrPut(book.bookUrl) { this }
                 model.isStopped = false
-                model.downloads.enqueue(start..end, refreshResources)
+                model.downloads.enqueue(start..end, refreshResources, shelfPreload)
                 model.isLoading = false
             }
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
@@ -265,7 +279,7 @@ object CacheBook {
                 if (ReadBook.book?.bookUrl == requestBook.bookUrl && BookHelp.isContentSaveCurrent(contentToken)) {
                     ReadBook.downloadedChapters.add(chapter.index)
                     ReadBook.downloadFailChapters.remove(chapter.index)
-                    if (notifyReader) downloadFinish(requestBook, chapter, content,
+                    if (notifyReader) downloadFinish(requestBook, chapter, ChapterLoadResult(content),
                         contentToken = contentToken)
                 }
             }
@@ -360,7 +374,7 @@ object CacheBook {
                 } catch (e: Exception) {
                     delay(1000)
                     if (onError(ticket, requestBook, chapter, e, contentToken) && !refreshingResources) {
-                        downloadFinish(requestBook, chapter, "获取正文失败\n${e.localizedMessage}",
+                        downloadFinish(requestBook, chapter, ChapterLoadResult.downloadFailure(e),
                             contentToken = contentToken)
                     }
                 }
@@ -373,7 +387,8 @@ object CacheBook {
             tickets: List<ChapterDownloadState.Ticket>,
             block: suspend () -> Unit,
         ) {
-            Coroutine.async(scope, context, start = CoroutineStart.LAZY, executeContext = context) {
+            val requestContext = if (tickets.first().suppressNavigation) context + SuppressSourceNavigation else context
+            Coroutine.async(scope, requestContext, start = CoroutineStart.LAZY, executeContext = requestContext) {
                 block()
             }.apply {
                 tasks.add(this)
@@ -451,14 +466,16 @@ object CacheBook {
             return chapters.filter { BookHelp.getContent(requestBook, it).isNullOrBlank() }
         }
 
-        suspend fun downloadAwait(chapter: BookChapter): String {
+        suspend fun downloadAwait(chapter: BookChapter): String = downloadResultAwait(chapter).text
+
+        internal suspend fun downloadResultAwait(chapter: BookChapter): ChapterLoadResult {
             while (true) {
                 currentCoroutineContext().ensureActive()
                 var contentToken = BookHelp.contentSaveToken(book, chapter)
                 BookHelp.getContent(book, chapter)?.takeUnless { needsResourceRefresh(book, chapter) }?.let {
                     if (!BookHelp.isContentSaveCurrent(contentToken)) return@let
                     onFinally()
-                    return it
+                    return ChapterLoadResult(it)
                 }
                 val (model, claim) = synchronized(CacheBook) {
                     val current = cacheBookMap.getOrPut(book.bookUrl) { this }
@@ -471,10 +488,8 @@ object CacheBook {
                     val result = ticket.result.await() ?: continue
                     if (!BookHelp.isContentSaveCurrent(contentToken)) continue
                     if (model.needsResourceRefresh(requestBook, chapter)) continue
-                    return result.fold(
-                        { BookHelp.getContent(requestBook, chapter) ?: it },
-                        { BookHelp.getContent(requestBook, chapter) ?: "获取正文失败\n${it.localizedMessage}" },
-                    )
+                    BookHelp.getContent(requestBook, chapter)?.let { return ChapterLoadResult(it) }
+                    return result.fold({ ChapterLoadResult(it) }, { ChapterLoadResult.downloadFailure(it) })
                 }
                 val refreshingResources = model.needsResourceRefresh(requestBook, chapter)
                 var published = false
@@ -498,13 +513,15 @@ object CacheBook {
                         if (!published) continue
                     } else if (!model.onSuccess(ticket, requestBook, chapter, currentContent,
                             notifyReader = false, contentToken = contentToken)) continue
-                    return currentContent
+                    return ChapterLoadResult(currentContent)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     if (!model.onError(ticket, requestBook, chapter, e, contentToken)) continue
-                    if (refreshingResources) BookHelp.getContent(requestBook, chapter)?.let { return it }
-                    return "获取正文失败\n${e.localizedMessage}"
+                    if (refreshingResources) {
+                        BookHelp.getContent(requestBook, chapter)?.let { return ChapterLoadResult(it) }
+                    }
+                    return ChapterLoadResult.downloadFailure(e)
                 } finally {
                     model.downloads.finish(ticket)
                     model.onFinally()
@@ -523,15 +540,15 @@ object CacheBook {
             val requestBook = book
             val contentToken = BookHelp.contentSaveToken(requestBook, chapter)
             Coroutine.async(scope, IO, start = CoroutineStart.LAZY, executeContext = IO, semaphore = semaphore) {
-                downloadAwait(chapter)
+                downloadResultAwait(chapter)
             }.onSuccess { content ->
                 downloadFinish(requestBook, chapter, content, resetPageOffset,
                     readPositionVersion = readPositionVersion, contentToken = contentToken, success = success)
             }.onCancel {
-                downloadFinish(requestBook, chapter, "download canceled", resetPageOffset,
+                downloadFinish(requestBook, chapter, ChapterLoadResult("download canceled"), resetPageOffset,
                     canceled = true, readPositionVersion = readPositionVersion, contentToken = contentToken)
             }.onError {
-                downloadFinish(requestBook, chapter, "获取正文失败\n${it.localizedMessage}",
+                downloadFinish(requestBook, chapter, ChapterLoadResult.downloadFailure(it),
                     resetPageOffset, readPositionVersion = readPositionVersion, contentToken = contentToken)
             }.start()
         }
@@ -539,7 +556,7 @@ object CacheBook {
         private fun downloadFinish(
             requestBook: Book,
             chapter: BookChapter,
-            content: String,
+            content: ChapterLoadResult,
             resetPageOffset: Boolean = false,
             canceled: Boolean = false,
             readPositionVersion: Long? = null,

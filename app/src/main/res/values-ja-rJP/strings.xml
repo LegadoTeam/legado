@@ -710,7 +710,7 @@
     <string name="contributors">Contributors</string>
     <string name="contact">Contact</string>
     <string name="license">License</string>
-    <string name="other">Other</string>
+    <string name="other">その他</string>
     <string name="official_account">开源阅读</string>
     <string name="follow_official_account">Follow WeChat Official Accounts</string>
     <string name="wechat">WeChat</string>
@@ -746,7 +746,7 @@
     <string name="auto_page_speed">Auto scroll speed</string>
     <string name="sort_by_url">Sort by URL</string>
     <string name="backup_summary">Backup the local and WebDav simultaneously</string>
-    <string name="restore_summary">Restore from WebDAV first, Restore form the local backup on long click</string>
+    <string name="restore_summary">Choose to restore from WebDAV or local backup</string>
     <string name="import_old_summary">Select a legacy backup folder</string>
     <string name="enabled">Enabled</string>
     <string name="disabled">Disabled</string>
@@ -1114,7 +1114,7 @@
     <string name="keep_group">保留分组</string>
     <string name="server_config">服务器配置</string>
     <string name="sure_upload">Remote webDav url exists, Continue?</string>
-    <string name="unsupport_archivefile_entry">Cannot find supported files in archive</string>
+    <string name="unsupport_archivefile_entry">対応するファイルがありません</string>
     <string name="no_books_dir">没有设置书籍保存位置!</string>
     <string name="delete_alert">删除提醒</string>
     <string name="no_book_found_bookshelf">No book found in bookshelf, import again ?</string>

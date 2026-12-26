@@ -62,8 +62,8 @@ class KF8Book(
 
     fun parsePosURI(href: String): KF8Pos? {
         val match = kindlePosRegex.find(href) ?: return null
-        val fid = match.groupValues[1].toInt(32)
-        val off = match.groupValues[2].toInt(32)
+        val fid = match.groupValues[1].toIntOrNull(32) ?: return null
+        val off = match.groupValues[2].toIntOrNull(32) ?: return null
         return KF8Pos(fid, off)
     }
 
@@ -101,47 +101,36 @@ class KF8Book(
 
     fun getTextByHref(href: String, nextHref: String): String {
         val pos = parsePosURI(href) ?: return ""
-        val nextPos = parsePosURI(nextHref) ?: return ""
         val index = getIndexByFID(pos.fid)
-        val nextIndex = getIndexByFID(nextPos.fid)
+        val section = sections.getOrNull(index) ?: return ""
+        // The final chapter has no next TOC position. Read through the end of this section.
+        val sectionEnd = parsePosURI(nextHref)?.takeIf { getIndexByFID(it.fid) == index }
         val startFid = pos.fid
-        val endFid = if (index == nextIndex) nextPos.fid else Int.MAX_VALUE
-        val section = sections[index]
+        val endFid = sectionEnd?.fid ?: Int.MAX_VALUE
         val skel = section.skeleton
         val droppedFrags = section.frags.filter { it.index < startFid }
         var droppedFragsLength = droppedFrags.sumOf { it.length }
         val frags = section.frags.filter { it.index in startFid..endFid }
+        if (frags.isEmpty() || pos.offset !in 0..frags.first().length) return ""
+        if (sectionEnd != null && (sectionEnd.offset !in 0..frags.last().length ||
+                startFid == endFid && sectionEnd.offset < pos.offset)) return ""
         val length = skel.length + frags.sumOf { it.length }
         val raw = getRaw(skel.offset, section.length)
-        val lastFragDroppedLength =
-            if (index == nextIndex) frags.last().length - nextPos.offset else 0
+        val lastFragDroppedLength = sectionEnd?.let { frags.last().length - it.offset } ?: 0
         val skeleton = ByteArray(length - pos.offset - lastFragDroppedLength)
         var leftBytes = skeleton.size
         raw.copyInto(skeleton, 0, 0, skel.length)
         leftBytes -= skel.length
         for ((i, frag) in frags.withIndex()) {
-            val isFirstFrag = i == 0
-            val isLastFrag = i == frags.lastIndex
             val insertOffset = frag.insertOffset - skel.offset - droppedFragsLength
             val offset = skel.length + frag.offset
-            skeleton.copyInto(
-                skeleton,
-                insertOffset + frag.length -
-                        (if (isFirstFrag) pos.offset else 0) -
-                        (if (isLastFrag) lastFragDroppedLength else 0),
-                insertOffset,
-                skeleton.size - leftBytes
-            )
-            raw.copyInto(
-                skeleton,
-                insertOffset,
-                offset + if (isFirstFrag) pos.offset else 0,
-                offset + frag.length - if (isLastFrag) lastFragDroppedLength else 0
-            )
-            leftBytes -= frag.length -
-                    (if (isFirstFrag) pos.offset else 0) -
-                    (if (isLastFrag && index == nextIndex) nextPos.offset else 0)
-            if (isFirstFrag) {
+            val start = if (i == 0) pos.offset else 0
+            val end = frag.length - if (i == frags.lastIndex) lastFragDroppedLength else 0
+            val insertLength = end - start
+            skeleton.copyInto(skeleton, insertOffset + insertLength, insertOffset, skeleton.size - leftBytes)
+            raw.copyInto(skeleton, insertOffset, offset + start, offset + end)
+            leftBytes -= insertLength
+            if (i == 0) {
                 droppedFragsLength += pos.offset
             }
         }

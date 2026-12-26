@@ -92,8 +92,18 @@ data class TextLine(
     var highlightLeadingSpace: Float = 0f,
     var highlightTrailingSpace: Float = 0f,
     var hasHighlightSpacing: Boolean = false,
+    val isTableRow: Boolean = false,
 ) {
 
+    internal class TableCell(
+        val left: Float,
+        val right: Float,
+        val header: Boolean,
+        // Only the first line of a cell draws its frame.
+        val frameHeight: Float
+    )
+
+    internal var tableCell: TableCell? = null
     val columns: List<BaseColumn> get() = textColumns
     val charSize: Int get() = text.length
     val lineStart: Float get() = textColumns.firstOrNull()?.start ?: 0f
@@ -189,9 +199,12 @@ data class TextLine(
     fun isTouch(x: Float, y: Float, relativeOffset: Float): Boolean {
         return y > lineTop + relativeOffset
                 && y < lineBottom + relativeOffset
+                && isInCell(x)
                 && x >= lineStart
                 && x <= lineEnd + 20.dpToPx()
     }
+
+    internal fun isInCell(x: Float): Boolean = tableCell?.let { x >= it.left && x < it.right } ?: true
 
     fun isTouchY(y: Float, relativeOffset: Float): Boolean {
         return y > lineTop + relativeOffset
@@ -233,7 +246,25 @@ data class TextLine(
     }
 
     fun draw(view: ContentTextView, canvas: Canvas) {
-        if (AppConfig.optimizeRender && !hasOverflowTextStyle) {
+        tableCell?.let { cell ->
+            if (cell.frameHeight > 0f) {
+                val paint = PaintPool.obtain()
+                paint.color = textColor
+                if (cell.header) {
+                    paint.style = Paint.Style.FILL
+                    paint.alpha = 24
+                    canvas.drawRect(cell.left, 0f, cell.right, cell.frameHeight, paint)
+                }
+                paint.alpha = 152
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.dpToPx().toFloat()
+                canvas.drawRect(cell.left, 0f, cell.right, cell.frameHeight, paint)
+                PaintPool.recycle(paint)
+            }
+        }
+        // The page recorder already caches the whole grid. A full-width recording per
+        // cell would multiply bitmap memory by the column count on software renderers.
+        if (tableCell == null && AppConfig.optimizeRender && !hasOverflowTextStyle) {
             canvasRecorder.recordIfNeededThenDraw(canvas, view.width, renderedHeight()) {
                 drawTextLine(view, this)
             }
@@ -305,6 +336,7 @@ data class TextLine(
             fastDrawTextLine(view, canvas)
         } else {
             for (i in columns.indices) {
+                if (tableCell != null && columns[i].start == columns[i].end) continue
                 columns[i].draw(view, canvas)
             }
             if (styledColumnCount > 0) {
@@ -680,6 +712,7 @@ data class TextLine(
     }
 
     fun checkFastDraw(): Boolean {
+        if (tableCell != null) return false
         if (!FastDrawRule.canDrawWholeLine(
                 AppConfig.optimizeRender, exceed, hangingPunctuation, compressedPunctuation,
                 onlyTextColumn, textPage.isMsgPage

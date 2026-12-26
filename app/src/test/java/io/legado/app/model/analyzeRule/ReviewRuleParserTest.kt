@@ -87,7 +87,7 @@ class ReviewRuleParserTest {
                           "avatar": "/reply.png",
                           "name": "Bob",
                           "badges": "reader|top",
-                          "content": "{\"text\":\"Reply\",\"replyToName\":\"Alice\",\"likeCount\":3}"
+                          "content": "{\"text\":\"Reply\",\"replyToId\":\" m1 \",\"replyToName\":\"Alice\",\"likeCount\":3}"
                         }
                       ]
                     },
@@ -141,6 +141,7 @@ class ReviewRuleParserTest {
                 assertEquals("r1", id)
                 assertEquals("https://example.com/reply.png", avatar)
                 assertEquals("Bob", name)
+                assertEquals("m1", replyToId)
                 assertEquals("Alice", replyToName)
                 assertEquals(listOf("reader", "top"), badges)
                 assertEquals("Reply", content)
@@ -149,6 +150,16 @@ class ReviewRuleParserTest {
             }
         }
         assertEquals("{\"other\":\"kept\"}", result.items[1].content)
+    }
+
+    @Test
+    fun `reply target metadata stays out of the displayed body and blanks are ignored`() {
+        val target = ReviewRuleParser.parseContentProtocol("""{"replyToId":"parent"}""", chapter.url)
+        assertEquals("parent", target?.replyToId)
+        assertEquals(null, target?.text)
+        val blank = ReviewRuleParser.parseContentProtocol("""{"text":"Hello","replyToId":"  "}""", chapter.url)
+        assertEquals("Hello", blank?.text)
+        assertEquals(null, blank?.replyToId)
     }
 
     @Test
@@ -186,7 +197,7 @@ class ReviewRuleParserTest {
                         "avatar": "/reply.png",
                         "name": "Bob",
                         "badges": ["reader", "top"],
-                        "content": "{\"text\":\"Reply\",\"replyToName\":\"Alice\",\"img\":\"/reply.jpg\",\"time\":\"now\",\"likeCount\":4}"
+                        "content": "{\"text\":\"Reply\",\"replyToId\":1051979893439332353,\"replyToName\":\"Alice\",\"img\":\"/reply.jpg\",\"time\":\"now\",\"likeCount\":4}"
                       }
                     ]
                   }
@@ -214,6 +225,7 @@ class ReviewRuleParserTest {
             assertEquals("r1", id)
             assertEquals("https://example.com/reply.png", avatar)
             assertEquals("Bob", name)
+            assertEquals("1051979893439332353", replyToId)
             assertEquals("Alice", replyToName)
             assertEquals(listOf("reader", "top"), badges)
             assertEquals("Reply", content)

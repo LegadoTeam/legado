@@ -10,8 +10,13 @@ object CodeTextTransfer {
 
     fun write(context: Context, text: String): String {
         val file = File(context.cacheDir, "$PREFIX${UUID.randomUUID()}.txt")
-        file.outputStream().bufferedWriter(Charsets.UTF_8).use { it.write(text) }
-        return file.absolutePath
+        try {
+            file.outputStream().bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+            return file.absolutePath
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
     }
 
     fun read(context: Context, path: String): String? = runCatching {

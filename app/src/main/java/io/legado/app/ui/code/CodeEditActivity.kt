@@ -48,6 +48,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.association.ImportSourceEditor
 import io.legado.app.ui.code.config.ChangeThemeDialog
 import io.legado.app.ui.code.config.SettingsDialog
 import io.legado.app.ui.widget.code.EditSafety
@@ -653,9 +654,18 @@ class CodeEditActivity :
                 }
             }
             else -> {
-                val result = Intent().apply {
-                    putEditorText(this, text)
-                    putExtra("cursorPosition", cursorPos)
+                if (!ImportSourceEditor.isValidResult(intent, text)) {
+                    restoreSafeEditorEditing()
+                    toastOnUi(R.string.wrong_format)
+                    return
+                }
+                val result = Intent().putExtra("cursorPosition", cursorPos)
+                try {
+                    putEditorText(result, text)
+                } catch (error: Exception) {
+                    restoreSafeEditorEditing()
+                    toastOnUi(error.localizedMessage ?: getString(R.string.code_editor_result_error))
+                    return
                 }
                 setResult(RESULT_OK, result)
                 super.finish()

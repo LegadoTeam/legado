@@ -1,10 +1,13 @@
 package io.legado.app.ui.main.my
 
+import android.app.Activity
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceGroup
 import androidx.preference.Preference
@@ -23,7 +26,6 @@ import io.legado.app.lib.theme.primaryColor
 import io.legado.app.service.McpService
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.service.WebService
-import io.legado.app.ui.about.checkAppUpdate
 import io.legado.app.ui.about.AboutActivity
 import io.legado.app.ui.about.ReadRecordActivity
 import io.legado.app.ui.autoTask.AutoTaskActivity
@@ -46,6 +48,9 @@ import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+
+private const val RESULT_EXIT_MAIN = Activity.RESULT_FIRST_USER
+private val retiredUpdateItems = setOf("check_update", "check_beta_update")
 
 class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInterface {
 
@@ -88,9 +93,21 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
 
         private val isMore: Boolean
             get() = activity?.intent?.getStringExtra("configTag") == ConfigTag.MY_MORE
+        private val openMore = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (it.resultCode == RESULT_EXIT_MAIN) activity?.finish()
+        }
         private lateinit var customization: MultiSelectListPreference
 
         fun showCustomization() = onDisplayPreferenceDialog(customization)
+
+        private fun refreshCustomization(preferences: SharedPreferences?) {
+            val stored = preferences?.getStringSet(PreferKey.myMoreItems, emptySet()).orEmpty()
+            val selected = stored - retiredUpdateItems
+            if (selected != stored || selected != customization.values) {
+                customization.values = selected
+            }
+            applyVisibility()
+        }
 
         private fun applyVisibility(group: PreferenceGroup = preferenceScreen) {
             val moreItems = customization.values
@@ -103,7 +120,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 } else {
                     preference.isVisible = when (preference.key) {
                         PreferKey.myMoreItems -> false
-                        "myMore", "exit" -> !isMore
+                        "myMore" -> !isMore && customization.entryValues.any { it.toString() in moreItems }
                         else -> (preference.key in moreItems) == isMore
                     }
                 }
@@ -120,7 +137,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 repeat(group.preferenceCount) { index ->
                     val preference = group.getPreference(index)
                     if (preference is PreferenceGroup) collect(preference)
-                    else if (preference.key !in setOf("exit", "myMore")) available.add(preference)
+                    else if (preference.key != "myMore") available.add(preference)
                 }
             }
             collect(preferenceScreen)
@@ -130,22 +147,28 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 dialogTitle = getString(R.string.my_more_items)
                 entries = available.map { it.title }.toTypedArray()
                 entryValues = available.map { it.key }.toTypedArray()
-                setDefaultValue(setOf("check_update", "check_beta_update"))
+                setDefaultValue(emptySet<String>())
                 isVisible = false
             }
             preferenceScreen.addPreference(customization)
-            applyVisibility()
-            findPreference<SwitchPreference>("webService")?.onLongClick {
-                if (!WebService.isRun) {
-                    return@onLongClick false
+            refreshCustomization(preferenceManager.sharedPreferences)
+            // 仅用户操作发送指令，服务状态回写不能触发第二次启动。
+            findPreference<SwitchPreference>(PreferKey.webService)?.let { web ->
+                web.setOnPreferenceChangeListener { _, enabled ->
+                    val context = requireContext()
+                    if (enabled == true) WebService.start(context) else WebService.stop(context)
+                    true
                 }
-                context?.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
-                    when (i) {
-                        0 -> context?.sendToClip(it.summary.toString())
-                        1 -> context?.openUrl(it.summary.toString())
+                web.onLongClick {
+                    if (!WebService.isRun) return@onLongClick false
+                    context?.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
+                        when (i) {
+                            0 -> context?.sendToClip(it.summary.toString())
+                            1 -> context?.openUrl(it.summary.toString())
+                        }
                     }
+                    true
                 }
-                true
             }
             observeEventSticky<String>(EventBus.WEB_SERVICE) {
                 findPreference<SwitchPreference>(PreferKey.webService)?.let {
@@ -158,6 +181,11 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 }
             }
             findPreference<SwitchPreference>(PreferKey.mcpService)?.let {
+                it.setOnPreferenceChangeListener { _, enabled ->
+                    val context = requireContext()
+                    if (enabled == true) McpService.start(context) else McpService.stop(context)
+                    true
+                }
                 it.isChecked = McpService.isRun
                 it.summary = if (McpService.isRun) {
                     McpService.hostAddress
@@ -196,9 +224,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
         override fun onResume() {
             super.onResume()
             preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
-            customization.values = preferenceManager.sharedPreferences?.getStringSet(PreferKey.myMoreItems,
-                setOf("check_update", "check_beta_update")).orEmpty()
-            applyVisibility()
+            refreshCustomization(preferenceManager.sharedPreferences)
         }
 
         override fun onPause() {
@@ -211,27 +237,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
             key: String?
         ) {
             when (key) {
-                PreferKey.myMoreItems -> {
-                    customization.values = sharedPreferences?.getStringSet(key,
-                        setOf("check_update", "check_beta_update")).orEmpty()
-                    applyVisibility()
-                }
-                PreferKey.webService -> {
-                    if (requireContext().getPrefBoolean("webService")) {
-                        WebService.start(requireContext())
-                    } else {
-                        WebService.stop(requireContext())
-                    }
-                }
-
-                PreferKey.mcpService -> {
-                    if (requireContext().getPrefBoolean(PreferKey.mcpService)) {
-                        McpService.start(requireContext())
-                    } else {
-                        McpService.stop(requireContext())
-                    }
-                }
-
+                PreferKey.myMoreItems -> refreshCustomization(sharedPreferences)
                 PreferKey.autoTaskService -> {
                     val appContext = requireContext().applicationContext
                     if (appContext.getPrefBoolean(PreferKey.autoTaskService)) {
@@ -247,9 +253,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
 
         override fun onPreferenceTreeClick(preference: Preference): Boolean {
             when (preference.key) {
-                "myMore" -> startActivity<ConfigActivity> { putExtra("configTag", ConfigTag.MY_MORE) }
-                "check_update" -> checkAppUpdate()
-                "check_beta_update" -> checkAppUpdate(beta = true)
+                "myMore" -> openMore.launch(
+                    Intent(requireContext(), ConfigActivity::class.java).putExtra("configTag", ConfigTag.MY_MORE)
+                )
                 "bookSourceManage" -> startActivity<BookSourceActivity>()
                 "autoTaskManage" -> startActivity<AutoTaskActivity>()
                 "replaceManage" -> startActivity<ReplaceRuleActivity>()
@@ -271,7 +277,10 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 "fileManage" -> startActivity<FileManageActivity>()
                 "readRecord" -> startActivity<ReadRecordActivity>()
                 "about" -> startActivity<AboutActivity>()
-                "exit" -> activity?.finish()
+                "exit" -> requireActivity().run {
+                    if (isMore) setResult(RESULT_EXIT_MAIN)
+                    finish()
+                }
             }
             return super.onPreferenceTreeClick(preference)
         }

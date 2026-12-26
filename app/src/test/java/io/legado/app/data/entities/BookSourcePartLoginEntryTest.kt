@@ -1,16 +1,16 @@
 package io.legado.app.data.entities
 
+import io.legado.app.ProjectSources
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class BookSourcePartLoginEntryTest {
 
     private val partSource =
-        File("src/main/java/io/legado/app/data/entities/BookSourcePart.kt").readText()
+        ProjectSources.app("src/main/java/io/legado/app/data/entities/BookSourcePart.kt")
     private val normalizedPartSource = partSource.replace(Regex("\\s+"), " ")
     private val databaseSource =
-        File("src/main/java/io/legado/app/data/AppDatabase.kt").readText()
+        ProjectSources.app("src/main/java/io/legado/app/data/AppDatabase.kt")
 
     @Test
     fun `login entry covers js form sources`() {

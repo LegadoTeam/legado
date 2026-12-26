@@ -12,6 +12,58 @@ import org.junit.Test
 
 class ChapterDownloadStateTest {
     @Test
+    fun `terminal shelf failure cannot consume an explicit request that joined in flight`() {
+        val state = ChapterDownloadState()
+        state.enqueue(1..2, shelfPreload = true)
+        val batch = state.claimBatch(listOf(1, 2), manual = true)
+        assertEquals(2, batch.size)
+        state.enqueue(1..1)
+        val error = Result.failure<String>(IllegalStateException("blocked"))
+        batch.forEach { state.finish(it, error, retryManual = false) }
+        assertEquals(listOf(1), state.waitingIndexes())
+        val explicit = state.claimManual(1)!!
+        assertFalse(explicit.suppressNavigation)
+        state.finish(explicit, error, retryManual = false)
+        assertTrue(state.isIdle)
+    }
+
+    @Test
+    fun `mixed cache batches split at claim and explicit downloads take priority in either order`() {
+        val state = ChapterDownloadState()
+        state.enqueue(2..2)
+        state.enqueue(1..4, shelfPreload = true)
+        state.enqueue(3..3)
+        val background = state.claimBatch(listOf(1, 2, 3, 4), manual = true)
+        assertEquals(listOf(1, 4), background.map { it.index })
+        assertTrue(background.all { it.suppressNavigation })
+        val explicit = state.claimBatch(state.waitingIndexes(), manual = true)
+        assertEquals(listOf(2, 3), explicit.map { it.index })
+        assertTrue(explicit.none { it.suppressNavigation })
+    }
+
+    @Test
+    fun `borrowed work restores its origin and a late explicit request applies on retry`() {
+        val state = ChapterDownloadState()
+        state.enqueue(1..3, shelfPreload = true)
+        val borrowed = state.claimBatch(listOf(1, 2), manual = false)
+        assertEquals(2, borrowed.size)
+        assertTrue(borrowed.none { it.suppressNavigation })
+        borrowed.forEach { state.finish(it) }
+        val owner = state.claimManual(1)!!
+        assertTrue(owner.suppressNavigation)
+        state.enqueue(1..1)
+        state.finish(owner, fallback = true)
+        assertFalse(state.claimManual(1)!!.suppressNavigation)
+        val reader = state.claimRead(2).first
+        assertFalse(reader.suppressNavigation)
+        state.invalidate(listOf(2))
+        assertTrue(state.claimManual(2)!!.suppressNavigation)
+        state.stopManual()
+        state.enqueue(3..3)
+        assertFalse(state.claimManual(3)!!.suppressNavigation)
+    }
+
+    @Test
     fun `shelf resource intent survives borrowing failure and replacement but stays in range`() {
         val state = ChapterDownloadState()
         state.enqueue(2..4, refreshResources = true)

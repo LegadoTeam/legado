@@ -35,6 +35,9 @@ import kotlinx.coroutines.runBlocking
 import splitties.init.appCtx
 import java.io.File
 
+internal fun webDavExportUrl(directory: String, fileName: String): String =
+    directory + UrlUtil.replaceReservedChar(fileName)
+
 /**
  * webDav初始化会访问网络,不要放到主线程
  */
@@ -44,6 +47,9 @@ object AppWebDav {
     private val exportsWebDavUrl get() = "${rootWebDavUrl}books/"
     private val bgWebDavUrl get() = "${rootWebDavUrl}background/"
 
+    private var authorizedProgressUrl: String? = null
+
+    @Volatile
     var authorization: Authorization? = null
         private set
 
@@ -80,6 +86,7 @@ object AppWebDav {
             val password = appCtx.getPrefString(PreferKey.webDavPassword)
             if (!account.isNullOrEmpty() && !password.isNullOrEmpty()) {
                 val mAuthorization = Authorization(account, password)
+                val progressUrl = bookProgressUrl
                 checkAuthorization(mAuthorization)
                 WebDav(rootWebDavUrl, mAuthorization).makeAsDir()
                 WebDav(bookProgressUrl, mAuthorization).makeAsDir()
@@ -87,6 +94,7 @@ object AppWebDav {
                 WebDav(bgWebDavUrl, mAuthorization).makeAsDir()
                 val rootBooksUrl = "${rootWebDavUrl}books/"
                 defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, mAuthorization)
+                authorizedProgressUrl = progressUrl
                 authorization = mAuthorization
             }
         }
@@ -169,6 +177,48 @@ object AppWebDav {
         if (!NetworkUtils.isAvailable()) throw NoStackTraceException("网络未连接")
         val putUrl = "$rootWebDavUrl$fileName"
         WebDav(putUrl, authorization).upload(Backup.zipFilePath)
+        // 上传成功后清理同一设备的历史备份，只保留刚上传的这份
+        kotlin.runCatching {
+            pruneOldBackups(authorization, fileName)
+        }.onFailure {
+            currentCoroutineContext().ensureActive()
+            AppLog.put("清理旧备份失败\n${it.localizedMessage}", it)
+        }
+    }
+
+    /**
+     * 清理 WebDAV 上的历史备份，只保留最近 [AppConfig.webDavBackupKeepCount] 份。
+     *
+     * 阅读的备份名是 `backup<yyyy-MM-dd>-<deviceName>.zip`，每备份一次就新建一个文件，
+     * 不同日期的不会互相覆盖，于是长期使用会不断累积（实测 4 个多月攒了 17 个）。
+     *
+     * 保留份数由「WebDAV 备份保留数量」设置控制，**默认 0 表示不自动清理**，
+     * 需要用户显式填正整数才生效（填 1 即只保留最新一份）。
+     * 默认不清理是为了避免存量用户升级后，历史备份在下一次备份时被一次性删掉。
+     *
+     * 顺序上先上传成功再清理，最坏情况只是多留一份（下次备份会再清），不会丢数据。
+     * 失败只记日志，不影响备份本身。
+     */
+    private suspend fun pruneOldBackups(authorization: Authorization, currentFileName: String) {
+        val keep = AppConfig.webDavBackupKeepCount
+        if (keep <= 0) return
+        val all = WebDav(rootWebDavUrl, authorization).listFiles()
+            .filter { !it.isDir && it.displayName.startsWith("backup") && it.displayName.endsWith(".zip") }
+            .sortedByDescending { it.displayName }
+        // 先把本次刚上传的文件排除，再决定要删哪些。
+        //
+        // 不能直接 `all.drop(keep)`：服务器 PROPFIND 可能尚未列出刚上传的文件
+        // （缓存/最终一致性），此时 all 里根本没有 currentFileName，
+        // drop(keep) 会把旧备份当成「最新 N 份」保留下来，一份都不删，
+        // 表现就是「设置填了 1，却还是两份」。
+        // 排除 currentFileName 后，本次上传的文件无论如何都不会被删，
+        // 剩余名额固定为 keep - 1 份历史备份。
+        val others = all.filter { it.displayName != currentFileName }
+        others.drop((keep - 1).coerceAtLeast(0)).forEach { file ->
+            kotlin.runCatching {
+                WebDav(file.path, authorization).delete()
+            }
+        }
     }
 
     /**
@@ -219,7 +269,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存在,开始上传
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = webDavExportUrl(exportsWebDavUrl, fileName)
                 WebDav(putUrl, it).upload(byteArray, FileUtils.getMimeType(fileName))
             }
         } catch (e: Exception) {
@@ -233,7 +283,7 @@ object AppWebDav {
         try {
             authorization?.let {
                 // 如果导出的本地文件存在,开始上传
-                val putUrl = exportsWebDavUrl + fileName
+                val putUrl = webDavExportUrl(exportsWebDavUrl, fileName)
                 WebDav(putUrl, it).upload(uri, FileUtils.getMimeType(fileName))
             }
         } catch (e: Exception) {
@@ -286,6 +336,35 @@ object AppWebDav {
         return UrlUtil.replaceReservedChar("${name}_${author}".normalizeFileName()) + ".json"
     }
 
+    internal suspend fun syncEnhancedProgress(
+        local: BookProgress, pendingTime: Long?, current: () -> Boolean
+    ): ProgressResult? {
+        val auth = authorization ?: return null
+        if (!NetworkUtils.isAvailable() || !current()) return null
+        val url = getProgressUrl(local.name, local.author)
+        fun valid() = auth === authorization && current() && authorizedProgressUrl == bookProgressUrl &&
+            url == getProgressUrl(local.name, local.author) &&
+            auth.username == appCtx.getPrefString(PreferKey.webDavAccount) &&
+            auth.password == appCtx.getPrefString(PreferKey.webDavPassword)
+        if (!valid()) return null
+        val file = WebDav(url, auth)
+        val remote = try {
+            file.downloadForUpdate()
+        } catch (e: WebDavException) {
+            if (e.responseCode != 404) throw e
+            null
+        }
+        if (!valid()) return null
+        val cloud = remote?.let { parseEnhancedProgress(it.bytes, local.name, local.author) }
+        val decision = progressDecision(local, cloud, pendingTime, System.currentTimeMillis(), remote?.modifiedAt)
+        if (decision == ProgressResult.Uploaded) {
+            val condition = if (remote == null) "If-None-Match" to "*" else remote.condition
+            if (!valid()) return null
+            file.upload(GSON.toJson(local).toByteArray(), "application/json", condition)
+        }
+        return decision.takeIf { valid() }
+    }
+
     /**
      * 获取书籍进度
      */
@@ -309,30 +388,59 @@ object AppWebDav {
     suspend fun downloadAllBookProgress() {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
-        val bookProgressFiles = WebDav(bookProgressUrl, authorization).listFiles()
+        val enhanced = AppConfig.syncBookProgressPlus
+        val progressUrl = bookProgressUrl
+        fun current() = this.authorization === authorization &&
+            progressUrl == authorizedProgressUrl && progressUrl == bookProgressUrl &&
+            AppConfig.syncBookProgress && AppConfig.syncBookProgressPlus == enhanced &&
+            authorization.username == appCtx.getPrefString(PreferKey.webDavAccount) &&
+            authorization.password == appCtx.getPrefString(PreferKey.webDavPassword)
+        if (!current()) return
+        val bookProgressFiles = WebDav(progressUrl, authorization).listFiles()
         val map = hashMapOf<String, WebDavFile>()
         bookProgressFiles.forEach {
             map[it.displayName] = it
         }
         appDb.bookDao.all.forEach { book ->
+            if (!current()) return
             val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName] ?: return@forEach
+            // WebDav.listFiles decodes display names. Only the request URL is escaped.
+            val webDavFile = if (enhanced) {
+                map["${book.name}_${book.author}".normalizeFileName() + ".json"]
+            } else map[progressFileName]
+            if (webDavFile == null) return@forEach
             if (webDavFile.lastModify <= book.syncTime) {
                 //本地同步时间大于上传时间不用同步
                 return@forEach
             }
-            getBookProgress(book)?.let { bookProgress ->
-                if (bookProgress.durChapterIndex > book.durChapterIndex
-                    || (bookProgress.durChapterIndex == book.durChapterIndex
-                            && bookProgress.durChapterPos > book.durChapterPos)
-                ) {
-                    book.durChapterIndex = bookProgress.durChapterIndex
-                    book.durChapterPos = bookProgress.durChapterPos
-                    book.durChapterTitle = bookProgress.durChapterTitle
-                    book.durChapterTime = bookProgress.durChapterTime
-                    book.syncTime = System.currentTimeMillis()
-                    book.update()
-                }
+            val progress = if (enhanced) {
+                if (EnhancedProgressSync.hasPendingChange(book)) return@forEach
+                runCatchingCancellable {
+                    val bytes = WebDav(progressUrl + progressFileName, authorization).download()
+                    parseEnhancedProgress(bytes, book.name, book.author)
+                }.onFailure {
+                    AppLog.put("获取书籍进度失败\n${it.localizedMessage}", it)
+                }.getOrNull() ?: return@forEach
+            } else getBookProgress(book) ?: return@forEach
+            // A later chapter alone cannot establish freshness after a backward turn.
+            val now = System.currentTimeMillis()
+            if (enhanced && (progress.durChapterTime <= book.durChapterTime ||
+                    progress.durChapterTime > now)) return@forEach
+            if (progress.durChapterIndex < book.durChapterIndex ||
+                (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos <= book.durChapterPos)
+            ) return@forEach
+            // The reader can change position or switch sync modes while the GET is in flight.
+            appDb.runInTransaction {
+                val latest = appDb.bookDao.getBook(book.bookUrl) ?: return@runInTransaction
+                if (!current() || latest.syncTime != book.syncTime ||
+                    BookProgress(latest) != BookProgress(book) || EnhancedProgressSync.hasPendingChange(latest)
+                ) return@runInTransaction
+                latest.durChapterIndex = progress.durChapterIndex
+                latest.durChapterPos = progress.durChapterPos
+                latest.durChapterTitle = progress.durChapterTitle
+                latest.durChapterTime = progress.durChapterTime
+                latest.syncTime = now
+                latest.update()
             }
         }
     }

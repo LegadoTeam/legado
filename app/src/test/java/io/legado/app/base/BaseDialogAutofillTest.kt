@@ -1,19 +1,15 @@
 package io.legado.app.base
 
+import io.legado.app.ProjectSources
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class BaseDialogAutofillTest {
 
     @Test
     fun `dialog windows disable autofill like activity windows`() {
-        val source = projectFile("src/main/java/io/legado/app/base/BaseDialogFragment.kt")
-            .readText()
+        val source = ProjectSources.app("src/main/java/io/legado/app/base/BaseDialogFragment.kt")
 
         assertTrue(source.contains("dialog?.window?.decorView?.disableAutoFill()"))
     }
-
-    private fun projectFile(pathInApp: String): File =
-        listOf(File(pathInApp), File("app/$pathInApp")).first { it.isFile }
 }

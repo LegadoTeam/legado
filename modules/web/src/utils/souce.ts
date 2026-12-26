@@ -1,5 +1,6 @@
 import type { BookSoure, RssSource, Source } from '../source'
 import { isNullOrBlank } from './utils'
+import { handleUnauthorized } from '../api/session'
 
 const isBookSource = (source: Source): source is BookSoure =>
   'bookSourceName' in source
@@ -10,6 +11,7 @@ export const isJsBookSource = (source: Source): source is BookSoure =>
 
 export const fetchJsSourceTemplate = async (): Promise<string> => {
   const response = await fetch('js_source_template.js')
+  handleUnauthorized(response.status)
   if (!response.ok) throw new Error(`模板加载失败: HTTP ${response.status}`)
   const template = await response.text()
   if (!template.trim()) throw new Error('模板加载失败: 内容为空')

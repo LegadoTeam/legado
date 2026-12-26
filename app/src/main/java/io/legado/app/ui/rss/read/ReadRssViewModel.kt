@@ -79,6 +79,12 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
             val origin = intent.getStringExtra("origin") ?: return@execute
             this@ReadRssViewModel.origin = origin
             val link = intent.getStringExtra("link")
+            val sort = intent.getStringExtra("sort")
+            fun cachedArticle(url: String): RssArticle? = if (sort == null) {
+                appDb.rssArticleDao.getByLink(origin, url)
+            } else {
+                appDb.rssArticleDao.get(origin, url, sort)
+            }
             rssSource = appDb.rssSourceDao.getByKey(origin)?.also {
                 hasPreloadJs = !it.preloadJs.isNullOrBlank()
             }
@@ -93,13 +99,7 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
             }
             if (link != null) {
                 rssStar = appDb.rssStarDao.get(origin, link)
-                val sort = intent.getStringExtra("sort")
-                rssArticle = rssStar?.toRssArticle()
-                    ?: if (sort == null) {
-                        appDb.rssArticleDao.getByLink(origin, link)
-                    } else {
-                        appDb.rssArticleDao.get(origin, link, sort)
-                    }
+                rssArticle = rssStar?.toRssArticle() ?: cachedArticle(link)
                 when (val target = resolveRssReadLoadTarget(
                     article = rssArticle,
                     historyLink = link,
@@ -127,8 +127,10 @@ class ReadRssViewModel(application: Application) : BaseViewModel(application) {
                 } else if (ruleContent.isNullOrBlank() || rssSource?.singleUrl == true) {
                     loadUrl(openUrl, origin)
                 } else if (openUrl != null) {
-                    val rssArticle = appDb.rssArticleDao.getByLink(origin, openUrl) ?: RssArticle(
-                        origin, title, title, link = openUrl)
+                    // 刷新要重新执行正文规则，并沿用打开时的分类和变量。
+                    val rssArticle = cachedArticle(openUrl) ?: RssArticle(
+                        origin = origin, sort = sort ?: title, title = title, link = openUrl
+                    )
                     loadContent(rssArticle, ruleContent)
                 }
             }

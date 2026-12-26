@@ -8,16 +8,17 @@ import android.os.Looper
 import android.util.AndroidRuntimeException
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.Keep
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.help.CacheManager
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -28,8 +29,10 @@ import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.webView.WebJsExtensions.Companion.getInjectionString
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
+import io.legado.app.help.webView.WebJsExtensions.Companion.nameRuleResult
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
+import io.legado.app.help.webView.TaskWebCookies
 import io.legado.app.help.webView.toWebViewRequestConfig
 import io.legado.app.model.Debug
 import io.legado.app.utils.runOnUI
@@ -64,12 +67,14 @@ class BackstageWebView(
     private val cacheFirst: Boolean = false,
     private val timeout: Long? = null,
     private val result: String? = null,
-    private val isRule: Boolean = false
+    private val isRule: Boolean = false,
+    private val source: BaseSource? = null
 ) {
 
     private val mHandler = Handler(Looper.getMainLooper())
     private var callback: Callback? = null
     private var pooledWebView: PooledWebView? = null
+    private val pageCookies = TaskWebCookies()
 
     suspend fun getStrResponse(): StrResponse = withTimeout(timeout ?: 60000L) {
         suspendCancellableCoroutine { block ->
@@ -113,23 +118,37 @@ class BackstageWebView(
     private fun load(navigationContext: CoroutineContext) {
         val requestConfig = headerMap.toWebViewRequestConfig(AppConfig.userAgent)
         val webView = createWebView(requestConfig, navigationContext)
+        pageCookies.beforeLoad(source.taskCookies, webView, url) {
+            if (ownsWebView(webView, navigationContext)) {
+                loadPage(webView, requestConfig, navigationContext)
+            }
+        }
+    }
+
+    private fun loadPage(
+        webView: WebView,
+        requestConfig: WebViewRequestConfig,
+        navigationContext: CoroutineContext
+    ) {
         try {
             when {
                 !html.isNullOrEmpty() -> {
                     if (isRule) {
                         webView.addJavascriptInterface(WebCacheManager, nameCache)
                         tag?.let { key ->
-                           appDb.bookSourceDao.getBookSource(key)?.let {
-                               val source = (it as BaseSource).withSourceNavigationContext(navigationContext)
-                               webView.addJavascriptInterface(source, nameSource)
-                               val webJsExtensions = WebJsExtensions(it, null, webView,
-                                   navigationContext = navigationContext)
-                               webView.addJavascriptInterface(webJsExtensions, nameJava)
+                            val task = source?.takeIf { it.taskCookies != null }
+                            (task ?: appDb.bookSourceDao.getBookSource(key))?.let {
+                                val bridge = it.withSourceNavigationContext(navigationContext)
+                                webView.addJavascriptInterface(bridge, nameSource)
+                                val webJsExtensions = WebJsExtensions(it, null, webView,
+                                    navigationContext = navigationContext)
+                                webView.addJavascriptInterface(webJsExtensions, nameJava)
                             }
                         }
                     }
-                    result?.let {
-                        CacheManager.put("webview_result", it)
+                    if (isRule && result != null) {
+                        val bridge = RuleResultBridge(result, navigationContext)
+                        webView.addJavascriptInterface(bridge, nameRuleResult)
                     }
                     webView.loadDataWithBaseURL(url, html, "text/html", getEncoding(), url)
                 }
@@ -151,7 +170,7 @@ class BackstageWebView(
         requestConfig: WebViewRequestConfig,
         navigationContext: CoroutineContext
     ): WebView {
-        val pooledWebView = WebViewPool.acquire(appCtx)
+        val pooledWebView = WebViewPool.acquireForSource(appCtx, source, forBackground = true)
         this.pooledWebView = pooledWebView
         val webView = pooledWebView.realWebView
         webView.onResume() //缓存库拿的需要激活
@@ -198,12 +217,26 @@ class BackstageWebView(
     }
 
     private fun setCookie(url: String) {
+        source.taskCookies?.let { task ->
+            pooledWebView?.let { pageCookies.save(task, it.realWebView, url) }
+            return
+        }
         tag?.let {
             Coroutine.async(executeContext = IO) {
                 val cookie = CookieManager.getInstance().getCookie(url)
                 CookieStore.setCookie(it, cookie)
             }
         }
+    }
+
+    // Keep the original string with the page that owns it, including during redirects.
+    @Keep
+    private class RuleResultBridge(
+        private val result: String,
+        private val navigationContext: CoroutineContext
+    ) {
+        @JavascriptInterface
+        fun read(): String? = result.takeIf { navigationContext.isActive }
     }
 
     private inner class HtmlWebViewClient(
@@ -229,8 +262,8 @@ class BackstageWebView(
         override fun onPageFinished(view: WebView, url: String) {
             if (!ownsWebView(view, navigationContext)) return
             setCookie(url)
-            result?.let {
-                view.evaluateJavascript("window.result = $nameCache.getFromMemory('webview_result')", null)
+            if (isRule && !html.isNullOrEmpty() && result != null) {
+                view.evaluateJavascript("window.result = window.$nameRuleResult.read(); void 0;", null)
             }
             val runnable = runnable ?: EvalJsRunnable(view, url, getJs()).also {
                 runnable = it
@@ -281,6 +314,7 @@ class BackstageWebView(
                         buildStrResponse(content)
                     }.onSuccess {
                         if (ownsWebView(webView, navigationContext)) {
+                            pageCookies.save(source.taskCookies, webView, url)
                             callback?.onResult(it)
                             destroy()
                         }

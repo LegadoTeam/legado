@@ -9,6 +9,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.DialogBookGroupEditBinding
+import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.primaryColor
@@ -132,6 +133,11 @@ class GroupEditDialog() : BaseDialogFragment(R.layout.dialog_book_group_edit) {
                         it.bookSort = bookSort
                         it.enableRefresh = enableRefresh
                         it.onlyUpdateRead = onlyUpdateRead
+                        if (it.groupId == BookGroup.IdImporting) {
+                            AppConfig.importingGroupName = groupName
+                        } else if (it.groupId == BookGroup.IdImportFailed) {
+                            AppConfig.importFailedGroupName = groupName
+                        }
                         viewModel.upGroup(it) {
                             dismiss()
                         }

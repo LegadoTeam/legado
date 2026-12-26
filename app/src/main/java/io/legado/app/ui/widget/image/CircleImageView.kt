@@ -45,6 +45,7 @@ class CircleImageView @JvmOverloads constructor(
 
     private var mBorderColor = DEFAULT_BORDER_COLOR
     private var mBorderWidth = DEFAULT_BORDER_WIDTH
+    private var mBorderAlpha = 255
     private var mCircleBackgroundColor = DEFAULT_CIRCLE_BACKGROUND_COLOR
 
     private var mBitmap: Bitmap? = null
@@ -103,6 +104,17 @@ class CircleImageView @JvmOverloads constructor(
             setup()
         }
 
+    /** 描边透明度：共享元素缩回时用它把描边平滑淡出，避免落定瞬间边框突然消失。 */
+    var borderAlpha: Float
+        get() = mBorderAlpha / 255f
+        set(value) {
+            val alpha = (value.coerceIn(0f, 1f) * 255).toInt()
+            if (alpha == mBorderAlpha) return
+            mBorderAlpha = alpha
+            mBorderPaint.alpha = alpha
+            invalidate()
+        }
+
     var isBorderOverlay: Boolean
         get() = mBorderOverlay
         set(borderOverlay) {
@@ -115,6 +127,19 @@ class CircleImageView @JvmOverloads constructor(
         }
 
     private var text: String? = null
+
+    /**
+     * 只旋转圆内图像，不旋转整个 View：View 旋转会改变屏幕包围盒（45° 时最大），
+     * 共享元素按包围盒采样，角度一动过渡目标就变，落定时就会"多走一点再弹回"。
+     */
+    var contentRotation = 0f
+        set(value) {
+            if (!value.isFinite() || value == field) return
+            field = value
+            // 图还没到时只记角度，等 setup() 建好 shader 后再按这个角度应用一次
+            updateShaderMatrix()
+            invalidate()
+        }
 
     private var textColor = context.getCompatColor(R.color.primaryText)
     private var textBold = false
@@ -341,7 +366,8 @@ class CircleImageView @JvmOverloads constructor(
             return
         }
 
-        mBitmapShader = BitmapShader(mBitmap!!, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val bitmap = mBitmap ?: return
+        mBitmapShader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
 
         mBitmapPaint.isAntiAlias = true
         mBitmapPaint.shader = mBitmapShader
@@ -349,14 +375,15 @@ class CircleImageView @JvmOverloads constructor(
         mBorderPaint.style = Paint.Style.STROKE
         mBorderPaint.isAntiAlias = true
         mBorderPaint.color = mBorderColor
+        mBorderPaint.alpha = mBorderAlpha
         mBorderPaint.strokeWidth = mBorderWidth.toFloat()
 
         mCircleBackgroundPaint.style = Paint.Style.FILL
         mCircleBackgroundPaint.isAntiAlias = true
         mCircleBackgroundPaint.color = mCircleBackgroundColor
 
-        mBitmapHeight = mBitmap!!.height
-        mBitmapWidth = mBitmap!!.width
+        mBitmapHeight = bitmap.height
+        mBitmapWidth = bitmap.width
 
         mBorderRect.set(calculateBounds())
         mBorderRadius =
@@ -389,6 +416,12 @@ class CircleImageView @JvmOverloads constructor(
     }
 
     private fun updateShaderMatrix() {
+        // 没有图（还没 setImageDrawable / 尺寸为 0）时任何调用都必须安全，
+        // 角度先记着，setup() 里重新算完矩阵会带着当前角度再应用一次
+        val shader = mBitmapShader ?: return
+        if (mBitmapWidth <= 0 || mBitmapHeight <= 0) return
+        if (mDrawableRect.width() <= 0f || mDrawableRect.height() <= 0f) return
+
         val scale: Float
         var dx = 0f
         var dy = 0f
@@ -409,7 +442,14 @@ class CircleImageView @JvmOverloads constructor(
             (dy + 0.5f).toInt() + mDrawableRect.top
         )
 
-        mBitmapShader!!.setLocalMatrix(mShaderMatrix)
+        if (contentRotation != 0f) {
+            mShaderMatrix.postRotate(
+                contentRotation,
+                mDrawableRect.centerX(),
+                mDrawableRect.centerY()
+            )
+        }
+        shader.setLocalMatrix(mShaderMatrix)
     }
 
     @SuppressLint("ClickableViewAccessibility")

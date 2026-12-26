@@ -259,13 +259,8 @@ class ThemeConfigFragment : PreferenceFragment(),
             "saveDayTheme",
             "saveNightTheme" -> alertSaveTheme(key)
 
-            "coverConfig" -> startActivity<ConfigActivity> {
-                putExtra("configTag", ConfigTag.COVER_CONFIG)
-            }
-
-            "welcomeStyle" -> startActivity<ConfigActivity> {
-                putExtra("configTag", ConfigTag.WELCOME_CONFIG)
-            }
+            ConfigTag.COVER_CONFIG -> openSettingsPage(ConfigTag.COVER_CONFIG)
+            "welcomeStyle" -> openSettingsPage(ConfigTag.WELCOME_CONFIG)
         }
         return super.onPreferenceTreeClick(preference)
     }

@@ -30,7 +30,7 @@ import kotlinx.coroutines.sync.Semaphore
 
 class AudioPlayViewModel(application: Application) : BaseViewModel(application) {
     val titleData = MutableLiveData<String>()
-    val coverData = MutableLiveData<String>()
+    val coverData = MutableLiveData<String?>()
     val customBtnListData = MutableLiveData<Boolean>()
     private val initSemaphore = Semaphore(1)
     private var initTask: Coroutine<Boolean?>? = null
@@ -178,6 +178,7 @@ class AudioPlayViewModel(application: Application) : BaseViewModel(application) 
             AudioPlay.inBookshelf = !wasNotShelf
             AudioPlay.setBookSource(source)
             AudioPlay.upData(book, preserveProgress = false)
+            coverData.postValue(book.getDisplayCover())
             AudioPlayService.updateNotification(context)
         }.onSuccess {
             onSuccess()

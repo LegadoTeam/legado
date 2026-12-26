@@ -1,11 +1,18 @@
 package io.legado.app.ui.widget.dialog
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.graphics.Rect
 import android.view.View
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -20,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.filters.SdkSuppress
 import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.R as MaterialR
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.constant.PreferKey
@@ -41,6 +49,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,6 +81,306 @@ class BottomWebViewDialogShowTest {
             appDb.bookSourceDao.delete(source.bookSourceUrl)
         }
     }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun heicIllustrationKeepsNativeSizeAndReusesTheConvertedPng() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        val requests = AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri != "/stripes.HEIC") {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }
+                requests.incrementAndGet()
+                return newFixedLengthResponse(Response.Status.OK, "image/heic",
+                    heic.inputStream(), heic.size.toLong())
+            }
+        }
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val previousCronet = preferences.all[PreferKey.cronet] as Boolean?
+        server.start()
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val image = "$base/stripes.HEIC?v=${UUID.randomUUID()}"
+            val browser = BottomWebViewDialog(source.bookSourceUrl, 0, "$base/page",
+                """<html><head><title>stripes</title>
+                    <meta name="viewport" content="width=device-width,initial-scale=1">
+                    </head><body style="margin:0"></body></html>""")
+            scenario!!.onActivity { browser.show(it.supportFragmentManager, "heic") }
+            lateinit var web: WebView
+            lateinit var client: WebViewClient
+            assertTrue(awaitCondition {
+                val group = browser.view?.findViewById<android.view.ViewGroup>(
+                    io.legado.app.R.id.web_view_container) ?: return@awaitCondition false
+                web = group.getChildAt(0) as? WebView ?: return@awaitCondition false
+                client = web.webViewClient
+                web.title == "stripes" && web.progress == 100 && web.width > 0
+            })
+            val request = object : WebResourceRequest {
+                override fun getUrl(): Uri = Uri.parse(image)
+                override fun isForMainFrame() = false
+                override fun isRedirect() = false
+                override fun hasGesture() = false
+                override fun getMethod() = "GET"
+                override fun getRequestHeaders() = mutableMapOf<String, String>()
+            }
+            // Exercise the real client off the main thread, independent of Chromium's HTTP cache.
+            val timings = mutableListOf<Long>()
+            fun readPng(): ByteArray {
+                val start = SystemClock.elapsedRealtimeNanos()
+                val response = checkNotNull(client.shouldInterceptRequest(web, request))
+                assertEquals("image/png", response.mimeType)
+                val bytes = response.data.use { it.readBytes() }
+                timings += (SystemClock.elapsedRealtimeNanos() - start) / 1000
+                return bytes
+            }
+            val first = readPng()
+            repeat(3) { assertTrue(first.contentEquals(readPng())) }
+            val bitmap = checkNotNull(BitmapFactory.decodeByteArray(first, 0, first.size))
+            try {
+                assertEquals(1024, bitmap.width)
+                assertEquals(512, bitmap.height)
+                assertTrue(Color.red(bitmap.getPixel(170, 200)) > 160)
+                assertTrue(Color.green(bitmap.getPixel(512, 200)) > 130)
+                assertTrue(Color.blue(bitmap.getPixel(850, 200)) > 160)
+            } finally {
+                bitmap.recycle()
+            }
+            scenario!!.onActivity {
+                web.evaluateJavascript("""
+                    var img = new Image();
+                    img.style.width = '100%';
+                    img.onload = function() { document.title = img.naturalWidth + 'x' + img.naturalHeight; };
+                    document.body.appendChild(img);
+                    img.src = '$image';
+                """.trimIndent(), null)
+            }
+            assertTrue(awaitCondition { web.title == "1024x512" })
+            val drawn = CountDownLatch(1)
+            scenario!!.onActivity {
+                web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        web.postOnAnimation { web.postOnAnimation { drawn.countDown() } }
+                    }
+                })
+            }
+            assertTrue(drawn.await(5, TimeUnit.SECONDS))
+            assertEquals(1, requests.get())
+            val dir = instrumentation.targetContext.getExternalFilesDir("ui-regression")
+            File(dir, "dialog-heic.txt").writeText(
+                "1024x512 http=${requests.get()} pngBytes=${first.size} coldUs=${timings.first()} cachedUs=${timings.drop(1)}"
+            )
+            // A visual state callback can precede the compositor frame in a moving bottom sheet.
+            // Verify all three color bands on the device and save the very frame that passed.
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (true) {
+                val bounds = Rect()
+                scenario!!.onActivity {
+                    val xy = IntArray(2)
+                    web.getLocationOnScreen(xy)
+                    bounds.set(xy[0], xy[1], xy[0] + web.width, xy[1] + web.height)
+                }
+                val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    val visible = hasHeicStripes(frame, bounds)
+                    if (visible || SystemClock.uptimeMillis() >= deadline) {
+                        File(dir, "dialog-heic.png").outputStream().use {
+                            assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                        assertTrue("HEIC stripes not visible in $bounds", visible)
+                        break
+                    }
+                } finally {
+                    frame.recycle()
+                }
+                SystemClock.sleep(100)
+            }
+        } finally {
+            server.stop()
+            preferences.edit().apply {
+                if (previousCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, previousCronet)
+            }.commit()
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun heicFirstVisibleFrameAndSameUrlReopen() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        val httpArrivals = ConcurrentLinkedQueue<Long>()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri != "/visible-stripes.HEIC") {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }
+                httpArrivals.add(SystemClock.elapsedRealtimeNanos())
+                return newFixedLengthResponse(Response.Status.OK, "image/heic", heic.inputStream(), heic.size.toLong())
+            }
+        }
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val previousCronet = preferences.all[PreferKey.cronet] as Boolean?
+        val dir = instrumentation.targetContext.getExternalFilesDir("ui-regression")
+        val report = File(dir, "dialog-heic-frames.txt")
+        var previousWeb: WebView? = null
+        var previousClient: WebViewClient? = null
+        server.start()
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val image = "$base/visible-stripes.HEIC?v=${UUID.randomUUID()}"
+            report.writeText(
+                "fixtureBytes=${heic.size} transport=OkHttp-loopback expectedSize=1024x512\n" +
+                    "cold=first request for a new URL; the process and codec may already be warm\n" +
+                    "frame=first screenshot with all stripes after DOM onload and visual-state callback\n" +
+                    "bitmapWait includes Glide scheduling, retrieval and decode; serverArrival is not download time\n"
+            )
+
+            fun openAndMeasure(label: String) {
+                val arrivalsBefore = httpArrivals.size
+                val timings = ConcurrentLinkedQueue<BottomWebViewDialog.HeifLoadTiming>()
+                val prefix = "heic-$label:"
+                val browser = BottomWebViewDialog(source.bookSourceUrl, 0, "$base/page", """
+                    <html><head><title>$label</title>
+                    <meta name="viewport" content="width=device-width,initial-scale=1"></head>
+                    <body style="margin:0"><img style="display:block;width:100%;height:auto"
+                        onload="document.title='$prefix' + this.naturalWidth + 'x' + this.naturalHeight
+                            + ':' + Math.round(performance.now() * 1000)"
+                        onerror="document.title='${prefix}error'" src="$image"></body></html>
+                """.trimIndent()).apply { heifLoadObserver = { timings.add(it) } }
+                var openedAt = 0L
+                scenario!!.onActivity {
+                    openedAt = SystemClock.elapsedRealtimeNanos()
+                    browser.show(it.supportFragmentManager, "heic-frame-$label")
+                }
+                try {
+                    lateinit var web: WebView
+                    lateinit var title: String
+                    var reusedWebView = false
+                    assertTrue("The real img must finish loading in the $label popup", awaitCondition(15_000) {
+                        val group = browser.view?.findViewById<android.view.ViewGroup>(
+                            io.legado.app.R.id.web_view_container
+                        )
+                        val current = group?.getChildAt(0) as? WebView ?: return@awaitCondition false
+                        val currentTitle = current.title.orEmpty()
+                        if (!currentTitle.startsWith(prefix)) return@awaitCondition false
+                        web = current
+                        title = currentTitle
+                        reusedWebView = current === previousWeb
+                        assertTrue("A reopened popup needs a new WebView client",
+                            current.webViewClient !== previousClient)
+                        previousWeb = current
+                        previousClient = current.webViewClient
+                        true
+                    })
+                    val imageState = title.removePrefix(prefix)
+                    assertEquals("1024x512", imageState.substringBefore(':'))
+                    val domLoadUs = imageState.substringAfter(':').toLong()
+                    val frameAt = captureHeicFrame(web, File(dir, "dialog-heic-$label-frame.png"))
+                    val arrivals = httpArrivals.toList().drop(arrivalsBefore)
+                    val intercepted = timings.toList()
+                    val renderer = when {
+                        intercepted.isNotEmpty() -> "app_intercept_observed"
+                        arrivals.isEmpty() -> "chromium_reuse_without_intercept"
+                        else -> "chromium_http_without_intercept"
+                    }
+                    report.appendText(buildString {
+                        appendLine("$label imageSize=1024x512 sameWebViewAsPreviousOpen=$reusedWebView " +
+                            "domOnloadAfterNavigationUs=$domLoadUs visibleFrameAfterOpenUs=${micros(openedAt, frameAt)} " +
+                            "http=${arrivals.size} serverArrivalAfterOpenUs=${arrivals.map { micros(openedAt, it) }} " +
+                            "intercepted=${intercepted.size} renderer=$renderer")
+                        intercepted.forEach { timing ->
+                            val bitmapRequestedAt = timing.bitmapRequestedAtNanos
+                            val bitmapReadyAt = timing.bitmapReadyAtNanos
+                            val pngEncodedAt = timing.pngEncodedAtNanos
+                            val path = when {
+                                timing.pngBytes == null -> "fallback"
+                                pngEncodedAt != null -> "converted_png"
+                                else -> "client_png_hit_or_shared_conversion"
+                            }
+                            appendLine("  path=$path glide=${timing.glideDataSource} pngBytes=${timing.pngBytes} " +
+                                "interceptAfterOpenUs=${micros(openedAt, timing.interceptedAtNanos)} " +
+                                "bitmapWaitUs=${micros(bitmapRequestedAt, bitmapReadyAt)} " +
+                                "pngEncodeUs=${micros(timing.pngStartedAtNanos, pngEncodedAt)} " +
+                                "interceptTotalUs=${micros(timing.interceptedAtNanos, timing.responseReadyAtNanos)}")
+                        }
+                    })
+                    if (label == "cold") {
+                        assertEquals("The new URL must fetch the fixture once", 1, arrivals.size)
+                        val conversion = intercepted.single { it.pngEncodedAtNanos != null }
+                        assertTrue("Cold display must use the measured Glide to PNG path",
+                            conversion.glideDataSource != null && (conversion.pngBytes ?: 0) > 0)
+                    }
+                } finally {
+                    scenario!!.onActivity { browser.dismissNow() }
+                }
+            }
+
+            openAndMeasure("cold")
+            openAndMeasure("reopen")
+        } finally {
+            server.stop()
+            preferences.edit().apply {
+                if (previousCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, previousCronet)
+            }.commit()
+        }
+    }
+
+    private fun micros(start: Long?, end: Long?): Long? =
+        if (start != null && end != null) (end - start) / 1_000 else null
+
+    private fun captureHeicFrame(web: WebView, output: File): Long {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val visualStateReady = CountDownLatch(1)
+        scenario!!.onActivity {
+            web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    visualStateReady.countDown()
+                }
+            })
+        }
+        assertTrue("The image DOM state must reach the compositor", visualStateReady.await(5, TimeUnit.SECONDS))
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (true) {
+            val bounds = Rect()
+            scenario!!.onActivity {
+                val xy = IntArray(2)
+                web.getLocationOnScreen(xy)
+                bounds.set(xy[0], xy[1], xy[0] + web.width, xy[1] + web.height)
+            }
+            val frame = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            val capturedAt = SystemClock.elapsedRealtimeNanos()
+            try {
+                if (hasHeicStripes(frame, bounds)) {
+                    output.outputStream().use { assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    return capturedAt
+                }
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    val missing = output.resolveSibling("${output.nameWithoutExtension}-missing.png")
+                    missing.outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    throw AssertionError("HEIC stripes not visible in $bounds")
+                }
+            } finally {
+                frame.recycle()
+            }
+            SystemClock.sleep(50)
+        }
+    }
+
+    private fun hasHeicStripes(frame: Bitmap, bounds: Rect): Boolean =
+        bounds.intersect(0, 0, frame.width, frame.height) &&
+            (bounds.top until bounds.bottom step 8).any { y ->
+                fun pixel(part: Int) = frame.getPixel(bounds.left + bounds.width() * part / 6, y)
+                val red = pixel(1)
+                val green = pixel(3)
+                val blue = pixel(5)
+                Color.red(red) - Color.blue(red) > 60 &&
+                    Color.green(green) - Color.red(green) > 60 &&
+                    Color.blue(blue) - Color.green(blue) > 60
+            }
 
     @Test
     fun repeatedCustomCallbacksFetchOneDynamicPageAndCanReopen() {
@@ -519,18 +828,108 @@ class BottomWebViewDialogShowTest {
         }
     }
 
+    private fun backHistoryServer() = object : NanoHTTPD("127.0.0.1", 0) {
+        override fun serve(session: IHTTPSession): Response = newFixedLengthResponse(
+            Response.Status.OK, "text/html",
+            "<html><head><title>Second</title></head><body>${session.uri}</body></html>"
+        )
+    }
+
+    // Pause midway through a real dialog preview so the WebView can change its back target.
+    private fun OnBackPressedDispatcher.startPreview() {
+        dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT))
+        dispatchOnBackProgressed(BackEventCompat(240f, 300f, .75f, BackEventCompat.EDGE_LEFT))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 34)
+    fun predictiveBackRechecksFullscreenHistoryAndHideabilityBeforeDismissal() {
+        val server = backHistoryServer()
+        try {
+            server.start()
+            val firstUrl = "http://127.0.0.1:${server.listeningPort}/preview"
+            val browser = BottomWebViewDialog(source.bookSourceUrl, 0, firstUrl,
+                "<html><head><title>First</title></head><body>First</body></html>",
+                config = """{"heightPercentage":0.6,"isHideable":true}""")
+            lateinit var sheet: View
+            lateinit var web: WebView
+            lateinit var back: OnBackPressedDispatcher
+            scenario!!.onActivity { activity ->
+                browser.show(activity.supportFragmentManager, "preview")
+                val dialog = browser.requireDialog() as BottomSheetDialog
+                back = dialog.onBackPressedDispatcher
+                sheet = checkNotNull(dialog.findViewById<View>(MaterialR.id.design_bottom_sheet))
+                val container = checkNotNull(browser.requireView().findViewById<android.view.ViewGroup>(
+                    io.legado.app.R.id.web_view_container))
+                web = container.getChildAt(0) as WebView
+            }
+            assertTrue(awaitCondition {
+                web.url == firstUrl && web.title == "First" && web.progress == 100 &&
+                    web.copyBackForwardList().size == 1 && sheet.hasWindowFocus() &&
+                    sheet.height > 0 && sheet.width > 0
+            })
+            fun preview() = scenario!!.onActivity {
+                back.startPreview()
+                assertTrue("The actual sheet must shrink", sheet.scaleX < 1f && sheet.scaleY < 1f)
+            }
+            fun restored() = browser.dialog?.isShowing == true &&
+                sheet.scaleX == 1f && sheet.scaleY == 1f
+            fun capture(name: String) {
+                val frame = CountDownLatch(1)
+                scenario!!.onActivity {
+                    sheet.postOnAnimation { sheet.postOnAnimation { frame.countDown() } }
+                }
+                assertTrue(frame.await(5, TimeUnit.SECONDS))
+                screenshot(name)
+            }
+            preview()
+            capture("paragraph-back-preview")
+            scenario!!.onActivity { back.dispatchOnBackCancelled() }
+            assertTrue("Cancelling must restore the sheet", awaitCondition { restored() })
+            capture("paragraph-back-preview-cancelled")
+
+            preview()
+            var hidden = false
+            scenario!!.onActivity { activity ->
+                val chrome = browser.CustomWebChromeClient()
+                chrome.onShowCustomView(View(activity), object : WebChromeClient.CustomViewCallback {
+                    override fun onCustomViewHidden() {
+                        hidden = true
+                        chrome.onHideCustomView()
+                    }
+                })
+                back.onBackPressed()
+            }
+            assertTrue("New fullscreen content takes priority", awaitCondition { hidden && restored() })
+
+            preview()
+            scenario!!.onActivity { web.loadUrl("$firstUrl/second") }
+            assertTrue(awaitCondition { web.canGoBack() && web.title == "Second" && web.progress == 100 })
+            scenario!!.onActivity { back.onBackPressed() }
+            assertTrue("New history takes priority", awaitCondition {
+                restored() && !web.canGoBack() && web.url == firstUrl && web.title == "First"
+            })
+
+            preview()
+            applyConfig("""{"isHideable":false}""")
+            scenario!!.onActivity {
+                assertFalse(BottomSheetBehavior.from(sheet).isHideable)
+                back.onBackPressed()
+            }
+            assertTrue("Back still dismisses after hiding is disabled",
+                awaitCondition { browser.dialog?.isShowing != true })
+        } finally {
+            server.stop()
+        }
+    }
+
     @Test
     @SdkSuppress(minSdkVersion = 29)
     fun edgeBackExitsFullscreenThenHistoryThenOnlyTheTopBrowser() {
         val overlay = shell("cmd overlay list --user current").lineSequence()
             .map(String::trim).first { it.startsWith("[x] com.android.internal.systemui.navbar.") }
             .removePrefix("[x] ")
-        val server = object : NanoHTTPD("127.0.0.1", 0) {
-            override fun serve(session: IHTTPSession): Response = newFixedLengthResponse(
-                Response.Status.OK, "text/html",
-                "<html><head><title>Second</title></head><body>${session.uri}</body></html>"
-            )
-        }
+        val server = backHistoryServer()
         try {
             server.start()
             writeBackEvidence("paragraph-back-system-before-setup", systemBackState())
@@ -548,7 +947,7 @@ class BottomWebViewDialogShowTest {
                 lateinit var browser: BottomWebViewDialog
                 lateinit var web: WebView
                 scenario!!.onActivity { activity ->
-                    lower = newDialog("lower-$outside", """{"heightPercentage":0.5}""")
+                    lower = newDialog("lower-$outside", """{"heightPercentage":0.5,"isHideable":false}""")
                     lower.show(activity.supportFragmentManager, "lower")
                     browser = BottomWebViewDialog(source.bookSourceUrl, 0, firstUrl,
                         "<html><head><title>First</title></head><body>First</body></html>",
@@ -619,8 +1018,13 @@ class BottomWebViewDialogShowTest {
                     browser.dialog?.isShowing != true && lower.dialog?.isShowing == true
                 })
                 scenario!!.onActivity {
+                    assertFalse((lower.requireDialog() as BottomSheetDialog).behavior.isHideable)
+                }
+                edgeBack(lower)
+                assertTrue("Back must dismiss a non-hideable sheet, not just collapse it",
+                    awaitCondition { lower.dialog?.isShowing != true })
+                scenario!!.onActivity {
                     assertFalse("A dialog back gesture must not finish the host", it.isFinishing)
-                    lower.dismiss()
                 }
             }
         } finally {

@@ -29,4 +29,12 @@
         android:checkable="true"
         android:title="@string/open_book_info_by_click_title" />
 
+    <item
+        android:id="@+id/menu_import_book_list_local"
+        android:title="@string/import_book_list_local" />
+
+    <item
+        android:id="@+id/menu_import_book_list_network"
+        android:title="@string/import_book_list_network" />
+
 </menu>

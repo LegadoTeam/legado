@@ -4,7 +4,11 @@ import kotlinx.coroutines.CompletableDeferred
 
 /** One owner per chapter; a manual cache request survives a reader borrowing its work. */
 internal class ChapterDownloadState {
-    class Ticket internal constructor(val index: Int, internal var manualRequested: Boolean) {
+    class Ticket internal constructor(
+        val index: Int,
+        internal var manualRequested: Boolean,
+        val suppressNavigation: Boolean,
+    ) {
         // null means that the owner stopped or a batch missed this chapter: callers may retry.
         val result = CompletableDeferred<Result<String>?>()
     }
@@ -13,6 +17,8 @@ internal class ChapterDownloadState {
     private val running = linkedMapOf<Int, Ticket>()
     private val batchFallback = hashSetOf<Int>()
     private val resourceRefresh = hashSetOf<Int>()
+    // Keep the queue origin while a reader owns the chapter, including across retries.
+    private val shelfOnly = hashSetOf<Int>()
 
     val waitCount get() = synchronized(this) { waiting.size }
     val runningCount get() = synchronized(this) { running.size }
@@ -22,10 +28,13 @@ internal class ChapterDownloadState {
     }
 
     @Synchronized
-    fun enqueue(indexes: Iterable<Int>, refreshResources: Boolean = false) {
+    fun enqueue(indexes: Iterable<Int>, refreshResources: Boolean = false, shelfPreload: Boolean = false) {
         indexes.forEach { index ->
             if (refreshResources) resourceRefresh.add(index)
             val ticket = running[index]
+            // A user request takes priority regardless of enqueue order.
+            if (!shelfPreload) shelfOnly.remove(index)
+            else if (index !in waiting && ticket?.manualRequested != true) shelfOnly.add(index)
             if (ticket == null) waiting.add(index) else ticket.manualRequested = true
         }
     }
@@ -35,6 +44,7 @@ internal class ChapterDownloadState {
         waiting.clear()
         batchFallback.clear()
         resourceRefresh.clear()
+        shelfOnly.clear()
         running.values.forEach { it.manualRequested = false }
     }
 
@@ -55,6 +65,7 @@ internal class ChapterDownloadState {
     @Synchronized
     fun discardWaiting(index: Int) {
         waiting.remove(index)
+        shelfOnly.remove(index)
         resourceRefresh.remove(index)
     }
 
@@ -70,7 +81,7 @@ internal class ChapterDownloadState {
     @Synchronized
     fun claimManual(index: Int): Ticket? {
         if (index !in waiting || index in running) return null
-        return begin(index)
+        return begin(index, index in shelfOnly)
     }
 
     /** Atomic join-or-create, shared by ordinary reading and read-aloud. */
@@ -81,14 +92,20 @@ internal class ChapterDownloadState {
     }
 
     @Synchronized
-    fun claimBatch(indexes: List<Int>, manual: Boolean): List<Ticket> =
-        indexes.mapNotNull { index ->
-            if (index in running || index in batchFallback || (manual && index !in waiting)) null else begin(index)
+    fun claimBatch(indexes: List<Int>, manual: Boolean): List<Ticket> {
+        val tickets = mutableListOf<Ticket>()
+        for (index in indexes) {
+            if (index in running || index in batchFallback || (manual && index !in waiting)) continue
+            // A batch runs one script with a single navigation policy.
+            val suppress = manual && index in shelfOnly
+            if (tickets.isNotEmpty() && tickets.first().suppressNavigation != suppress) continue
+            tickets.add(begin(index, suppress))
         }
-
-    private fun begin(index: Int): Ticket = Ticket(index, waiting.remove(index)).also {
-        running[index] = it
+        return tickets
     }
+
+    private fun begin(index: Int, suppressNavigation: Boolean = false): Ticket =
+        Ticket(index, waiting.remove(index), suppressNavigation).also { running[index] = it }
 
     /** A late callback cannot release a newer owner or restore a stopped manual request. */
     fun finish(
@@ -110,10 +127,14 @@ internal class ChapterDownloadState {
                 if (ticket.manualRequested && !manualComplete()) waiting.add(ticket.index)
                 else resourceRefresh.remove(ticket.index)
             } else {
-                if (retryManual && ticket.manualRequested) waiting.add(ticket.index)
+                // An explicit request that arrived during the last shelf attempt still
+                // needs its first attempt with interactive navigation allowed.
+                val promoted = ticket.suppressNavigation && ticket.index !in shelfOnly
+                if (ticket.manualRequested && (retryManual || promoted)) waiting.add(ticket.index)
                 else resourceRefresh.remove(ticket.index)
                 if (fallback) batchFallback.add(ticket.index)
             }
+            if (ticket.index !in waiting) shelfOnly.remove(ticket.index)
         }
         ticket.result.complete(result)
         return true

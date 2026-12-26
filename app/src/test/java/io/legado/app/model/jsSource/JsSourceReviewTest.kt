@@ -149,7 +149,7 @@ class JsSourceReviewTest {
                     },
                     replies: [{
                         badge: ["读者"],
-                        content: { replyToName: "用户", img: "/reply.png" }
+                        content: { replyToId: "1051979893439332353", replyToName: "用户", img: "/reply.png" }
                     }]
                 }] };
             }
@@ -169,6 +169,7 @@ class JsSourceReviewTest {
         assertEquals(3, item.replyCount)
         val reply = item.replies.single()
         assertEquals(listOf("读者"), reply.badges)
+        assertEquals("1051979893439332353", reply.replyToId)
         assertEquals("用户", reply.replyToName)
         assertEquals("", reply.content)
         assertEquals("https://example.com/reply.png", reply.imageUrl)
@@ -266,7 +267,7 @@ class JsSourceReviewTest {
                     id: "r1",
                     content: paraData + ":" + reviewId + ":" + page,
                     avatar: "/reply.png",
-                    replies: [{ id: "r2", content: book.name + ":" + paraIndex }]
+                    replies: [{ id: "r2", content: { text: book.name + ":" + paraIndex, replyToId: "r1" } }]
                 }] };
             }
             """.trimIndent(),
@@ -280,6 +281,7 @@ class JsSourceReviewTest {
         assertEquals("token:comment-1:3", replies[0].content)
         assertEquals("https://example.com/reply.png", replies[0].avatar)
         assertEquals("测试书:2", replies[1].content)
+        assertEquals("r1", replies[1].replyToId)
         assertTrue(replies.all { it.replies.isEmpty() })
     }
 

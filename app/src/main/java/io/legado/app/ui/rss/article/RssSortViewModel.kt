@@ -3,10 +3,13 @@ package io.legado.app.ui.rss.article
 import android.app.Application
 import android.content.Intent
 import io.legado.app.base.BaseViewModel
+import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.source.removeSortCache
+import kotlinx.coroutines.CompletableDeferred
 
 
 class RssSortViewModel(application: Application) : BaseViewModel(application) {
@@ -17,22 +20,27 @@ class RssSortViewModel(application: Application) : BaseViewModel(application) {
     val articleStyle get() = rssSource?.articleStyle
     var searchKey: String? = null
     var sourceName: String? = null
+    private var initJob: Coroutine<*>? = null
+    internal val sourceReady = CompletableDeferred<Unit>()
 
-    fun initData(intent: Intent, finally: () -> Unit) {
-        execute {
-            url = intent.getStringExtra("sourceUrl")
-            url?.let { url ->
-                rssSource = appDb.rssSourceDao.getByKey(url)
-                rssSource?.let {
-                    sourceName = it.sourceName
-                } ?: let {
-                    rssSource = RssSource(sourceUrl = url)
-                }
-            }
-            sortUrl = intent.getStringExtra("sortUrl") ?: sortUrl
-            searchKey = intent.getStringExtra("key")
-        }.onFinally {
-            finally()
+    fun initData(intent: Intent, onLoaded: () -> Unit) {
+        initJob?.cancel()
+        val sourceUrl = intent.getStringExtra("sourceUrl") ?: return
+        initJob = execute {
+            appDb.rssSourceDao.getByKey(sourceUrl) ?: RssSource(sourceUrl = sourceUrl)
+        }.onSuccess { source ->
+            initJob = null
+            url = sourceUrl
+            rssSource = source
+            sourceName = source.sourceName
+            sortUrl = intent.getStringExtra("sortUrl")
+            searchKey = intent.getStringExtra("key")?.trim()
+                ?.takeIf { it.isNotEmpty() && !source.searchUrl.isNullOrBlank() }
+            sourceReady.complete(Unit)
+            onLoaded()
+        }.onError {
+            initJob = null
+            AppLog.put("加载订阅源失败", it, true)
         }
     }
 

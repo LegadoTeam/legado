@@ -12,6 +12,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.sync
 import io.legado.app.help.book.update
 import io.legado.app.model.jsSource.JsSourceEngine
 import io.legado.app.model.localBook.LocalBook
@@ -104,26 +105,47 @@ object AutoTaskProtocol {
         }
     }
 
+    private val tocGuard = AutoTaskTocGuard()
+
+    private data class TocUpdate(
+        val book: Book,
+        val summary: String,
+        val chaptersToCache: List<BookChapter> = emptyList()
+    )
+
     private suspend fun handleRefreshToc(
         action: Map<String, Any?>,
         context: Context
     ): String {
         val bookUrl = string(action, "bookUrl")?.trim().orEmpty()
         require(bookUrl.isNotBlank()) { "refreshToc requires bookUrl" }
-        val book = appDb.bookDao.getBook(bookUrl)
-            ?: findMovedBook(action)
-            ?: error("refreshToc book was not found")
+        val update = tocGuard.withBook(
+            resolve = { appDb.bookDao.getBook(bookUrl) ?: findMovedBook(action) }
+        ) { book ->
+            refreshAndNotify(book, action, context)
+        }
+        // A slow download or retry should not hold up another directory refresh.
+        if (update.chaptersToCache.isEmpty()) return update.summary
+        val cached = cacheNewChapters(update.book, update.chaptersToCache)
+        return if (cached > 0) "${update.summary}, cached $cached" else update.summary
+    }
+
+    private suspend fun refreshAndNotify(
+        book: Book,
+        action: Map<String, Any?>,
+        context: Context
+    ): TocUpdate {
         val respectCanUpdate = boolean(action, "respectCanUpdate", false)
         if (!canRefreshBookToc(book.canUpdate, respectCanUpdate)) {
-            return context.getString(
+            val message = context.getString(
                 R.string.auto_task_book_update_disabled,
                 book.name.ifBlank { book.bookUrl }
             )
+            return TocUpdate(book, message)
         }
         val chaptersBefore = appDb.bookChapterDao.getChapterList(book.bookUrl)
         val chapters = refreshBookToc(book)
         val newCount = countNewChapters(chaptersBefore, chapters)
-        val newChapters = newContentChapters(chaptersBefore, chapters)
 
         val notify = map(action, "notify")
         val notifyEnabled = notify?.let { boolean(it, "enable", true) } ?: false
@@ -142,14 +164,13 @@ object AutoTaskProtocol {
 
         val cache = map(action, "cache")
         val cacheEnabled = cache?.let { boolean(it, "enable", false) } ?: false
-        val cached = if (cacheEnabled) cacheNewChapters(book, newChapters) else 0
-
-        return buildString {
+        val summary = buildString {
             append(book.name.ifBlank { book.bookUrl })
             append(": +").append(newCount)
             if (notified) append(", notified")
-            if (cached > 0) append(", cached ").append(cached)
         }
+        val toCache = if (cacheEnabled) newContentChapters(chaptersBefore, chapters) else emptyList()
+        return TocUpdate(book, summary, toCache)
     }
 
     private suspend fun cacheNewChapters(book: Book, chapters: List<BookChapter>): Int {
@@ -214,9 +235,12 @@ object AutoTaskProtocol {
         return appDb.bookDao.getBook(name, author)
     }
 
-    private suspend fun refreshBookToc(book: Book): List<BookChapter> {
+    internal suspend fun refreshBookToc(book: Book): List<BookChapter> {
         val coroutineContext = currentCoroutineContext()
         coroutineContext.ensureActive()
+        val bookUrl = book.bookUrl
+        val origin = book.origin
+        val initialTocUrl = book.tocUrl
         val chapters = if (book.isLocal) {
             LocalBook.getChapterList(book)
         } else {
@@ -231,6 +255,20 @@ object AutoTaskProtocol {
         }
         coroutineContext.ensureActive()
         appDb.runInTransaction {
+            val current = appDb.bookDao.getBook(bookUrl)
+            // A concurrent lookup may have filled the same previously blank TOC URL.
+            check(
+                current != null && current.origin == origin &&
+                    book.bookUrl == bookUrl && book.origin == origin &&
+                    (current.tocUrl == initialTocUrl ||
+                        (initialTocUrl.isBlank() && current.tocUrl == book.tocUrl))
+            ) {
+                "refreshToc book source changed"
+            }
+            coroutineContext.ensureActive()
+            // Merge the latest reader state before replacing the old chapter list.
+            book.sync(current, chapters)
+            coroutineContext.ensureActive()
             appDb.bookChapterDao.delByBook(book.bookUrl)
             appDb.bookChapterDao.insert(*chapters.toTypedArray())
             book.update()

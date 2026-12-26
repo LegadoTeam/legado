@@ -1,5 +1,5 @@
 <template>
-  <div v-if="authorized" class="source-editor">
+  <div class="source-editor">
     <div v-if="isBookSource" class="source-mode">
       <el-segmented v-model="sourceMode" :options="sourceModeOptions" />
     </div>
@@ -19,16 +19,6 @@
       :active="sourceMode === 'javascript'"
     />
   </div>
-  <div v-else class="authorization">
-    <el-button
-      type="primary"
-      :icon="Key"
-      :loading="authorizing"
-      @click="authorize"
-    >
-      输入访问令牌
-    </el-button>
-  </div>
 </template>
 <script setup lang="ts">
 import bookSourceConfig from '@/config/bookSourceEditConfig'
@@ -36,31 +26,14 @@ import rssSourceConfig from '@/config/rssSourceEditConfig'
 import '@/assets/sourceeditor.css'
 import { useDark } from '@vueuse/core'
 import type { SourceConfig } from '@/config/sourceConfig'
-import { Key } from '@element-plus/icons-vue'
 import { ElSegmented } from 'element-plus'
 import 'element-plus/es/components/segmented/style/css'
-import { requestSourceApiToken } from '@/api/sourceToken'
 import JsSourceEditor from '@/components/JsSourceEditor.vue'
 
 useDark()
 
 const store = useSourceStore()
 let config: SourceConfig
-const authorized = ref(false)
-const authorizing = ref(false)
-
-const authorize = async () => {
-  if (authorizing.value) return
-  authorizing.value = true
-  try {
-    await requestSourceApiToken()
-    authorized.value = true
-  } catch (error) {
-    if (error !== 'cancel' && error !== 'close') throw error
-  } finally {
-    authorizing.value = false
-  }
-}
 const isBookSource = ref<boolean>(/bookSource/i.test(location.href))
 const sourceMode = computed<'json' | 'javascript'>({
   get: () => store.sourceMode,
@@ -79,7 +52,6 @@ if (isBookSource.value) {
   document.title = '订阅源管理'
 }
 
-onMounted(authorize)
 </script>
 <style lang="scss" scoped>
 .source-editor {
@@ -162,10 +134,4 @@ onMounted(authorize)
   height: calc(100% - 48px);
 }
 
-.authorization {
-  height: 100vh;
-  height: 100dvh;
-  display: grid;
-  place-items: center;
-}
 </style>

@@ -7,6 +7,9 @@ import android.content.Context
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.model.AutoTask
+import io.legado.app.model.AutoTaskCheckpoint
+import io.legado.app.model.AutoTaskDiagnostics
+import io.legado.app.model.AutoTaskDiagnostics.Schedule
 import io.legado.app.model.AutoTaskSchedulePolicy
 import io.legado.app.utils.getPrefBoolean
 import splitties.init.appCtx
@@ -27,32 +30,46 @@ object AutoTaskScheduler {
     ): Boolean {
         if (!context.getPrefBoolean(PreferKey.autoTaskService)) {
             cancelAll(context)
+            AutoTaskDiagnostics.scheduled(Schedule.DISABLED)
             return false
         }
         val rules = AutoTask.enabled()
         val runAt = if (afterBatch) {
             AutoTaskSchedulePolicy.nextAfterBatchAt(rules, now)
         } else {
-            AutoTaskSchedulePolicy.nextDueAt(rules, now)
+            AutoTaskSchedulePolicy.nextDueAt(rules, now)?.let { next ->
+                // A first run can be outside its grace period after a process restart.
+                if (AutoTaskCheckpoint.hasUnstarted(context)) now else next
+            }
         }
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
-        if (runAt == null) {
-            cancelPendingJobs(scheduler)
+        val scheduler = context.getSystemService(JobScheduler::class.java) ?: run {
+            AutoTaskDiagnostics.scheduled(Schedule.UNAVAILABLE)
             return false
         }
-        val jobId = jobIds.firstOrNull { it !in runningJobIds } ?: return false
+        if (runAt == null) {
+            AutoTaskCheckpoint.discardUnstarted(context)
+            cancelPendingJobs(scheduler)
+            AutoTaskDiagnostics.scheduled(Schedule.NO_NEXT_RUN)
+            return false
+        }
+        val jobId = jobIds.firstOrNull { it !in runningJobIds } ?: run {
+            AutoTaskDiagnostics.scheduled(Schedule.BUSY)
+            return false
+        }
         cancelPendingJobs(scheduler)
         val info = JobInfo.Builder(jobId, ComponentName(context, AutoTaskJobService::class.java))
             .setMinimumLatency((runAt - now).coerceAtLeast(0L))
             .setBackoffCriteria(RETRY_BACKOFF_MS, JobInfo.BACKOFF_POLICY_LINEAR)
             .setPersisted(true)
             .build()
-        return try {
+        val scheduled = try {
             scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS
         } catch (error: RuntimeException) {
             AppLog.put("Unable to schedule automatic tasks", error)
             false
         }
+        AutoTaskDiagnostics.scheduled(if (scheduled) Schedule.ACCEPTED else Schedule.REJECTED)
+        return scheduled
     }
 
     @Synchronized
@@ -79,6 +96,7 @@ object AutoTaskScheduler {
 
     @Synchronized
     fun cancelAll(context: Context = appCtx) {
+        AutoTaskCheckpoint.discardUnstarted(context)
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
         jobIds.forEach(scheduler::cancel)
     }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View
 import android.view.MenuItem
 import android.widget.TextView
@@ -20,15 +21,20 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
+import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import io.github.rosemoe.sora.widget.CodeEditor
 import io.legado.app.R
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
@@ -37,9 +43,14 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.code.CodeEditActivity
+import io.legado.app.ui.code.CodeTextTransfer
+import io.legado.app.ui.widget.code.EditSafety
 import io.legado.app.ui.widget.dialog.CodeDialog
+import io.legado.app.ui.widget.text.AutoCompleteTextView
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
+import org.hamcrest.Matchers.equalTo
 import org.hamcrest.Matchers.not
 import org.hamcrest.Description
 import org.hamcrest.TypeSafeMatcher
@@ -52,6 +63,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class SourceImportFilterUiTest {
@@ -59,7 +71,10 @@ class SourceImportFilterUiTest {
     private val context = instrumentation.targetContext
     private val prefs = context.defaultSharedPreferences
     private val prefKeys = listOf(PreferKey.importReplaceSource, PreferKey.importRememberGroup,
-        PreferKey.importLastGroup, PreferKey.importLastGroupAdd, PreferKey.autoBackup)
+        PreferKey.importLastGroup, PreferKey.importLastGroupAdd,
+        PreferKey.importLastGroupBookSource, PreferKey.importLastGroupBookSourceAdd,
+        PreferKey.importLastGroupRssSource, PreferKey.importLastGroupRssSourceAdd,
+        PreferKey.autoBackup)
     private val savedPrefs = prefKeys.associateWith { prefs.all[it] }
     private val savedRules = appDb.replaceRuleDao.findEnabledBySourceScope()
     private val id = UUID.randomUUID().toString()
@@ -70,7 +85,12 @@ class SourceImportFilterUiTest {
 
     @Before fun setUp() {
         prefs.edit().remove(PreferKey.importRememberGroup).remove(PreferKey.importLastGroup)
-            .remove(PreferKey.importLastGroupAdd).putBoolean(PreferKey.importReplaceSource, false)
+            .remove(PreferKey.importLastGroupAdd)
+            .remove(PreferKey.importLastGroupBookSource)
+            .remove(PreferKey.importLastGroupBookSourceAdd)
+            .remove(PreferKey.importLastGroupRssSource)
+            .remove(PreferKey.importLastGroupRssSourceAdd)
+            .putBoolean(PreferKey.importReplaceSource, false)
             .putBoolean(PreferKey.autoBackup, false).commit()
         savedRules.forEach { appDb.replaceRuleDao.insert(it.copy(isEnabled = false)) }
         appDb.replaceRuleDao.insert(rule)
@@ -95,6 +115,78 @@ class SourceImportFilterUiTest {
     @Test fun bookFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(false)
 
     @Test fun rssFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(true)
+
+    @Test fun longPressEditsOnlyTheFilteredBookSourceAfterRecreation() = longPressEdit(false)
+
+    @Test fun longPressEditsOnlyTheFilteredRssSourceAfterRecreation() = longPressEdit(true)
+
+    private fun longPressEdit(rss: Boolean) {
+        val otherUrl = url("other")
+        val targetUrl = url("long-press-target")
+        val script = "// 多行导入预览 long draft\n".repeat(700)
+        val target = source(rss, targetUrl, "Twin")
+        if (target is RssSource) target.jsLib = script else (target as BookSource).jsLib = script
+        withImport(rss, listOf(source(rss, otherUrl, "Twin"), target)) { host ->
+            host.query("Twin", 0, 1)
+            host.rowClick(0, R.id.cb_source_name)
+            host.query("long-press-target", 1)
+            host.selection(false, true)
+            val other = host.original(0)
+            val original = host.original(1)
+            val edited = original.replace("Twin", "Saved target")
+            assertTrue(EditSafety.isTooLongForInline(original) && !EditSafety.requiresSafeEditor(original))
+            val previousHost = main { host.parent.requireActivity() }
+            host.editFirstVisibleRow(original) { activity, editor ->
+                // A syntactically valid object without a source URL must remain editable.
+                main { editor.text.replace(0, editor.text.length, "{}") }
+                onView(withId(R.id.menu_save)).perform(click())
+                main {
+                    assertFalse(activity.isFinishing)
+                    assertTrue(editor.hasWindowFocus())
+                    assertEquals("{}", editor.text.toString())
+                }
+                assertEquals(original, host.original(1))
+                main { editor.text.replace(0, editor.text.length, edited) }
+                // Recreate the caller, leaving the real editor and its pending result intact.
+                main { previousHost.recreate() }
+                await("Import host was not recreated behind the editor") { main { previousHost.isDestroyed } }
+                onView(withId(R.id.menu_save)).perform(click())
+                await("Import host did not resume") { host.scenario.state == Lifecycle.State.RESUMED }
+                host.findParent()
+                assertNotSame(previousHost, main { host.parent.requireActivity() })
+            }
+            host.assertQuery("long-press-target", 1)
+            host.selection(false, true)
+            assertEquals(other, host.original(0))
+            assertEquals(edited, host.original(1))
+            assertNull(storedGroup(rss, targetUrl))
+            screenshot("source-long-press-saved-$rss")
+
+            host.editFirstVisibleRow(edited) { activity, editor ->
+                main {
+                    editor.text.replace(0, editor.text.length, edited.replace("Saved target", "Discarded"))
+                    editor.setSelection(0, 1)
+                    activity.finish()
+                }
+                onView(withText(R.string.no)).inRoot(isDialog()).perform(click())
+            }
+            host.selection(false, true)
+            assertEquals(other, host.original(0))
+            assertEquals(edited, host.original(1))
+            host.click(R.id.tv_ok)
+            host.awaitFinished()
+        }
+        assertNull(storedGroup(rss, otherUrl))
+        if (rss) {
+            val saved = checkNotNull(appDb.rssSourceDao.getByKey(targetUrl))
+            assertEquals("Saved target", saved.sourceName)
+            assertEquals(script, saved.jsLib)
+        } else {
+            val saved = checkNotNull(appDb.bookSourceDao.getBookSource(targetUrl))
+            assertEquals("Saved target", saved.bookSourceName)
+            assertEquals(script, saved.jsLib)
+        }
+    }
 
     @Test fun onlineAutoImportKeepsOnePreviewAndItsStateAfterRecreation() {
         for (rss in listOf(false, true)) {
@@ -287,13 +379,75 @@ class SourceImportFilterUiTest {
         }
     }
 
-    @Test fun groupMemoryIsOptInSharedBetweenBookAndRssAndDisablingClearsIt() {
+    @Test fun customGroupInputFitsLargeTextAndImportsTheFullSingleLine() {
+        val suggestion = "Group-${id.take(8)}"
+        appDb.rssSourceDao.insert(source(true, url("group/seed"), group = suggestion) as RssSource)
+        val target = url("group/long")
+        val longName = "长分组名称".repeat(24)
+        withImport(true, listOf(source(true, target))) { host ->
+            host.menu(R.id.menu_remember_source_group)
+            host.inspectGroupDialog(null, false)
+            val editor = onView(withId(R.id.edit_view)).inRoot(isDialog())
+            val evidence = File(context.getExternalFilesDir("ui-regression"), "source-group-input.txt")
+            lateinit var input: AutoCompleteTextView
+            editor.check { view, error ->
+                if (error != null) throw error
+                input = view as AutoCompleteTextView
+            }
+            screenshot("source-group-input")
+            val dimensions = main {
+                // Recreate the former wrap_content input with the dialog's theme and width.
+                val previous = AutoCompleteTextView(input.context)
+                previous.measure(View.MeasureSpec.makeMeasureSpec(input.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val density = input.resources.displayMetrics.density
+                val report = "density=$density width=${input.width}px " +
+                    "previousWrapContent=${previous.measuredHeight}px current=${input.height}px"
+                assertTrue(report, previous.measuredHeight > 0)
+                assertTrue(report, input.height >= (48 * density).roundToInt())
+                assertEquals((12 * density).roundToInt(), input.paddingStart)
+                assertEquals(input.paddingStart, input.paddingEnd)
+                assertEquals((6 * density).roundToInt(), input.paddingTop)
+                assertEquals(input.paddingTop, input.paddingBottom)
+                report
+            }
+            evidence.writeText("$dimensions\n")
+            editor.check(matches(isCompletelyDisplayed())).perform(click())
+            await("Group suggestions did not open") { main { input.isPopupShowing } }
+            screenshot("source-group-dropdown")
+            onData(equalTo<Any>(suggestion)).inRoot(isPlatformPopup()).perform(click())
+            editor.check(matches(withText(suggestion)))
+
+            main { input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f) }
+            editor.perform(replaceText(longName), closeSoftKeyboard())
+                .check(matches(isCompletelyDisplayed()))
+            screenshot("source-group-large-text")
+            evidence.appendText(main {
+                val layout = checkNotNull(input.layout)
+                val available = input.height - input.compoundPaddingTop - input.compoundPaddingBottom
+                val report = "36sp height=${input.height}px text=${layout.height}px available=${available}px"
+                assertEquals(1, layout.lineCount)
+                assertTrue(report, layout.getLineWidth(0) > input.width)
+                assertTrue(report, layout.height <= available)
+                report
+            })
+            onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+            host.group(longName, false)
+            assertEquals(longName, AppConfig.importLastGroup(AppConfig.ImportGroupType.RSS_SOURCE))
+            host.click(R.id.tv_ok)
+            await("Long group name was not imported intact") { storedGroup(true, target) == longName }
+        }
+    }
+
+    @Test fun groupMemoryIsOptInPerSourceTypeAndDisablingClearsIt() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
         assertFalse("The unset preference must default to OFF", AppConfig.importRememberGroup)
         val first = url("group/default-off")
         withImport(false, listOf(source(false, first))) { host ->
             host.group(null, false)
             host.setGroup("Once", false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("One-time replacement group was not imported") { storedGroup(false, first) == "Once" }
         }
@@ -302,37 +456,41 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             assertTrue(AppConfig.importRememberGroup)
-            host.setGroup("Remember add", true)
-            assertEquals("Remember add", AppConfig.importLastGroup)
-            assertTrue(AppConfig.importLastGroupAdd)
+            host.setGroup("Rss add", true)
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            assertNull(AppConfig.importLastGroup(bookType))
             host.click(R.id.tv_ok)
             await("Remembered add group was not applied") {
-                storedGroup(true, second) == "Original,Remember add"
+                storedGroup(true, second) == "Original,Rss add"
             }
         }
-        val third = url("group/remember-replace")
+        val third = url("group/book-separate")
         withImport(false, listOf(source(false, third))) { host ->
-            host.group("Remember add", true)
-            host.inspectGroupDialog("Remember add", true)
-            screenshot("source-remembered-group-book")
-            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
-            host.setGroup("Remember replace", false)
+            host.group(null, false)
+            host.setGroup("Book replace", false)
+            assertEquals("Book replace", AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertEquals("Rss add", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
-            await("Remembered replacement group was not applied") {
-                storedGroup(false, third) == "Remember replace"
+            await("Book group was not applied") {
+                storedGroup(false, third) == "Book replace"
             }
         }
-        val fourth = url("group/disable")
+        val fourth = url("group/rss-keeps-own")
         withImport(true, listOf(source(true, fourth))) { host ->
-            host.group("Remember replace", false)
-            host.inspectGroupDialog("Remember replace", false)
+            host.group("Rss add", true)
+            host.inspectGroupDialog("Rss add", true)
             screenshot("source-remembered-group-rss")
             onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
             assertFalse(AppConfig.importRememberGroup)
-            assertNull(AppConfig.importLastGroup)
-            assertFalse(AppConfig.importLastGroupAdd)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertNull(AppConfig.importLastGroup(rssType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(rssType))
             host.click(R.id.tv_ok)
             await("Disabling memory must preserve the source's own group") {
                 storedGroup(true, fourth) == "Original"
@@ -342,7 +500,77 @@ class SourceImportFilterUiTest {
             host.group(null, false)
             host.menu(R.id.menu_remember_source_group)
             host.group(null, false)
-            assertNull(AppConfig.importLastGroup)
+            assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun legacyGlobalGroupIsMigratedToPerTypeKeysOnFirstImport() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        val rssType = AppConfig.ImportGroupType.RSS_SOURCE
+        // 模拟旧版全局分组记忆：仅存旧全局键，新类型键缺失
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-book")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
+            // 迁移完成后旧全局键应被移除
+            assertNull(prefs.getString(PreferKey.importLastGroup, null))
+            assertNull(prefs.getString(PreferKey.importLastGroupAdd, null))
+            host.click(R.id.tv_cancel)
+        }
+        val rssUrl = url("group/legacy-rss")
+        withImport(true, listOf(source(true, rssUrl))) { host ->
+            host.group("Legacy", true)
+            assertEquals("Legacy", AppConfig.importLastGroup(rssType))
+            assertTrue(AppConfig.importLastGroupAdd(rssType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun clearedGroupDoesNotResurrectFromLegacyKeyAfterReopen() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-clear")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            host.group("Legacy", true)
+            host.setGroup("", false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            host.click(R.id.tv_cancel)
+        }
+        // 重新打开导入弹窗，分组不应再从旧全局键恢复
+        withImport(false, listOf(source(false, url("group/legacy-clear-2")))) { host ->
+            host.group(null, false)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertFalse(AppConfig.importLastGroupAdd(bookType))
+            host.click(R.id.tv_cancel)
+        }
+    }
+
+    @Test fun legacyGroupDoesNotOverwriteTypeThatKeptOnlyAddFlag() {
+        val bookType = AppConfig.ImportGroupType.BOOK_SOURCE
+        // 书源类型：组名键已清空、仅保留添加方式键；旧全局分组仍在
+        prefs.edit()
+            .putBoolean(PreferKey.importRememberGroup, true)
+            .putString(PreferKey.importLastGroup, "Legacy")
+            .putBoolean(PreferKey.importLastGroupAdd, true)
+            .putBoolean(PreferKey.importLastGroupBookSourceAdd, true)
+            .commit()
+        val bookUrl = url("group/legacy-mixed")
+        withImport(false, listOf(source(false, bookUrl))) { host ->
+            // 组名不被旧分组覆盖，保留下来的添加方式标志不被改写
+            host.group(null, true)
+            assertNull(AppConfig.importLastGroup(bookType))
+            assertTrue(AppConfig.importLastGroupAdd(bookType))
             host.click(R.id.tv_cancel)
         }
     }
@@ -429,14 +657,55 @@ class SourceImportFilterUiTest {
 
         fun click(id: Int) { main { assertTrue(view<View>(id).performClick()) } }
 
-        fun rowClick(position: Int, id: Int) {
+        fun rowClick(position: Int, id: Int, longPress: Boolean = false) {
             await("Filtered row $position is not laid out: rss=$rss") {
                 main { view<RecyclerView>(R.id.recycler_view).let {
                     !it.hasPendingAdapterUpdates() && it.findViewHolderForAdapterPosition(position) != null
                 } }
             }
-            main { view<RecyclerView>(R.id.recycler_view)
-                .findViewHolderForAdapterPosition(position)!!.itemView.findViewById<View>(id).performClick() }
+            main {
+                val row = view<RecyclerView>(R.id.recycler_view)
+                    .findViewHolderForAdapterPosition(position)!!.itemView.findViewById<View>(id)
+                if (longPress) assertTrue(row.performLongClick()) else row.performClick()
+            }
+        }
+
+        fun original(index: Int) = main {
+            checkNotNull(if (rss) feed.originalSourceJson(index) else book.originalSourceJson(index))
+        }
+
+        fun editFirstVisibleRow(expected: String, action: (CodeEditActivity, CodeEditor) -> Unit) {
+            rowClick(0, R.id.cb_source_name, longPress = true)
+            var resumed: CodeEditActivity? = null
+            await("Long press did not open the source editor: rss=$rss") {
+                main {
+                    resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<CodeEditActivity>().firstOrNull()
+                    val editor = resumed?.findViewById<CodeEditor>(R.id.editText)
+                    editor != null && editor.isEditable && editor.hasWindowFocus() && editor.text.isNotEmpty()
+                }
+            }
+            val activity = checkNotNull(resumed)
+            val editor = main { activity.findViewById<CodeEditor>(R.id.editText) }
+            try {
+                val path = main {
+                    assertEquals(expected, editor.text.toString())
+                    assertFalse(activity.intent.hasExtra("text"))
+                    assertTrue(activity.intent.getBooleanExtra("useTextFile", false))
+                    checkNotNull(activity.intent.getStringExtra("textFile"))
+                }
+                assertEquals(expected, CodeTextTransfer.read(context, path))
+                action(activity, editor)
+                awaitReady()
+                assertFalse("Editor input file leaked: rss=$rss", File(path).exists())
+            } finally {
+                main {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        editor.text.replace(0, editor.text.length, expected)
+                        activity.finish()
+                    }
+                }
+            }
         }
 
         fun rejectStaleRowAfterQuery(query: String, originalIndex: Int) {
@@ -494,8 +763,10 @@ class SourceImportFilterUiTest {
         fun group(expected: String?, add: Boolean) = main {
             assertEquals(expected, if (rss) feed.groupName else book.groupName)
             assertEquals(add, if (rss) feed.isAddGroup else book.isAddGroup)
-            val title = expected?.let { context.getString(R.string.diy_edit_source_group_title, it) }
-                ?.let { if (add) "+$it" else it } ?: context.getString(R.string.diy_source_group)
+            val title = expected?.takeIf { it.isNotBlank() }?.let {
+                val t = context.getString(R.string.diy_edit_source_group_title, it)
+                if (add) "+$t" else t
+            } ?: context.getString(R.string.diy_source_group)
             assertEquals(title, toolbar().menu.findItem(R.id.menu_new_group).title.toString())
             assertEquals(AppConfig.importRememberGroup, toolbar().menu.findItem(R.id.menu_remember_source_group).isChecked)
             assertNull(toolbar().menu.findItem(R.id.menu_remember_source_group).icon)

@@ -15,6 +15,7 @@ import io.legado.app.data.entities.saveReadRecordSnapshot
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.installPersistentCover
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.networkCoverForPersistence
 import io.legado.app.help.book.networkCoverSourceOrigin
@@ -30,9 +31,12 @@ import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.mergeFilteredOrder
+import io.legado.app.utils.runCatchingCancellable
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.writeToOutputStream
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
+import io.legado.app.ui.main.bookshelf.writeBookListJson
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -95,6 +99,7 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
     }
 
     fun deleteBook(books: List<Book>, deleteOriginal: Boolean = false) {
+        BookListImportCoordinator.cancelImport(books.map { it.bookUrl })
         execute {
             books.forEach { it.saveReadRecordSnapshot() }
             appDb.bookDao.delete(*books.toTypedArray())
@@ -106,6 +111,16 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                     SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, source, it)
                 }
             }
+        }
+    }
+
+    fun exportBookList(books: List<Book>, success: (file: File) -> Unit) {
+        execute {
+            writeBookListJson(context, books)
+        }.onSuccess {
+            success(it)
+        }.onError {
+            context.toastOnUi("导出书单出错\n${it.localizedMessage}")
         }
     }
 
@@ -134,6 +149,14 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                 batchChangeSourceProcessLiveData.postValue("${index + 1} / ${books.size}")
                 if (book.isLocal) return@forEachIndexed
                 if (book.origin == source.bookSourceUrl) return@forEachIndexed
+                if (book.isImportPending) {
+                    runCatchingCancellable {
+                        BookListImportCoordinator.prepareManualSourceChange(book.bookUrl)
+                    }.onFailure {
+                        AppLog.put("换源时书籍状态已变更", it)
+                        return@forEachIndexed
+                    }
+                }
                 val newBook = WebBook.preciseSearchAwait(source, book.name, book.author)
                     .onFailure {
                         AppLog.put("搜索书籍出错\n${it.localizedMessage}", it, true)
@@ -150,9 +173,17 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                     .onFailure {
                         AppLog.put("获取目录出错\n${it.localizedMessage}", it, true)
                     }.getOrNull()?.let { toc ->
+                        val canUpdate = newBook.canUpdate
                         book.migrateTo(newBook, toc)
                         newBook.removeType(BookType.updateError)
-                        replaceBookAfterSourceChange(book, newBook, toc, clearActiveReader = false)
+                        if (book.isImportPending) {
+                            newBook.canUpdate = canUpdate
+                            runCatchingCancellable {
+                                BookListImportCoordinator.completeManualImport(book.bookUrl, newBook, toc)
+                            }.onFailure { AppLog.put("保存换源结果失败", it, true) }
+                        } else {
+                            replaceBookAfterSourceChange(book, newBook, toc, clearActiveReader = false)
+                        }
                     }
                 delay(changeSourceDelay)
             }

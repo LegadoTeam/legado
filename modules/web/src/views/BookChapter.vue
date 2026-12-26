@@ -123,6 +123,7 @@ import { useLoading } from '@/hooks/loading'
 import { useThrottleFn } from '@vueuse/shared'
 import { isNullOrBlank } from '@/utils/utils'
 import { trimChapterWindowBeforeAppend } from '@/utils/chapterWindow'
+import { leaveTrialBook } from '@/utils/leaveTrialBook'
 import ReviewDialog from '@/components/ReviewDialog.vue'
 import LegacyReviewDialog from '@/components/LegacyReviewDialog.vue'
 import type { LegacyReviewClick } from '@/utils/reviewClick'
@@ -152,10 +153,6 @@ const chapterPos = computed({
 const chapterIndex = computed({
   get: () => store.readingBook.chapterIndex,
   set: value => (store.readingBook.chapterIndex = value),
-})
-const isSeachBook = computed({
-  get: () => store.readingBook.isSeachBook,
-  set: value => (store.readingBook.isSeachBook = value),
 })
 
 // 当前阅读书籍readingBook持久化
@@ -561,9 +558,10 @@ const toPreChapter = () => {
 }
 
 let canJump = true
+let pendingExit: Promise<boolean> | undefined
 // 监听方向键
 const handleKeyPress = (event: KeyboardEvent) => {
-  if (!canJump || reviewVisible.value) return
+  if (!canJump || reviewVisible.value || pendingExit) return
   switch (event.key) {
     case 'ArrowLeft':
       event.stopPropagation()
@@ -688,38 +686,19 @@ onUnmounted(() => {
   scrollObserver = null
 })
 
-const addToBookShelfConfirm = async () => {
+onBeforeRouteLeave(() => {
+  if (pendingExit) return pendingExit
   const book = store.readingBook
-  // 阅读的是搜索的书籍 并未在书架
-  if (book.isSeachBook === true) {
-    await ElMessageBox.confirm(`是否将《${book.name}》放入书架？`, '放入书架', {
-      confirmButtonText: '确认',
-      cancelButtonText: '否',
-      type: 'info',
-      /*
-        ElMessageBox.confirm默认在触发hashChange事件时自动关闭
-        按下物理返回键时触发hashChange事件
-        使用router.push("/")则不会触发hashChange事件
-        */
-      closeOnHashChange: false,
-    })
-      .then(() => {
-        //选择是，无动作
-        isSeachBook.value = false
-      })
-      .catch(async () => {
-        //选择否，删除书籍
-        await API.deleteBook(book)
-      })
-      .finally(() => sessionStorage.removeItem('isSeachBook'))
-  }
-}
-onBeforeRouteLeave(async (to, from, next) => {
-  console.log('onBeforeRouteLeave')
-  // 弹窗时停止响应按键翻页
-  window.removeEventListener('keyup', handleKeyPress)
-  await addToBookShelfConfirm()
-  next()
+  if (!book.isSeachBook) return true
+  pendingExit = leaveTrialBook(
+    book,
+    ElMessageBox.confirm,
+    API.deleteBook,
+    sessionStorage,
+  ).finally(() => {
+    pendingExit = undefined
+  })
+  return pendingExit
 })
 </script>
 

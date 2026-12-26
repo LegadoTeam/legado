@@ -36,6 +36,11 @@ class EpubFile(var book: Book) : AutoCloseable {
 
     companion object : BaseLocalBookParse {
         private val cache = CloseableCache<EpubFile>()
+        private val cssRuleRegex = "([^{}]+)\\{([^{}]*)\\}".toRegex()
+        private val bgImageRegex =
+            "background-image\\s*:\\s*url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)".toRegex(
+                RegexOption.IGNORE_CASE
+            )
 
         @Synchronized
         private fun getEFile(book: Book): EpubFile {
@@ -57,6 +62,12 @@ class EpubFile(var book: Book) : AutoCloseable {
         @Synchronized
         override fun getContent(book: Book, chapter: BookChapter): String? {
             return getEFile(book).getContent(chapter)
+        }
+
+        @Synchronized
+        internal fun tableRows(book: Book, chapter: BookChapter): List<String> {
+            val file = getEFile(book)
+            return file.tableSources.rows(chapter.url) { file.getContent(chapter) }
         }
 
         @Synchronized
@@ -98,6 +109,8 @@ class EpubFile(var book: Book) : AutoCloseable {
     private var zipFile: AndroidZipFile? = null
     private var readingBoundaries: Map<String, BookChapter>? = null
     private val checkedContentCaches = HashSet<String>()
+    private val tableHints = HashMap<String, Boolean>()
+    private val tableSources = LocalBookTable.Sources()
     private var epubBook: EpubBook? = null
         get() {
             if (field == null || fileDescriptor == null) {
@@ -154,13 +167,21 @@ class EpubFile(var book: Book) : AutoCloseable {
             boundary.getVariable("nextUrl") != chapter.getVariable("nextUrl")
         val crossResourceFragment = !chapter.endFragmentId.isNullOrBlank() &&
             chapter.url.substringBeforeLast("#") != chapter.getVariable("nextUrl").substringBeforeLast("#")
-        if (!changedBoundary && !crossResourceFragment) return content
-        // Only replace an unchanged output of the old reader. A user's edited text wins.
-        if (content != getContent(chapter, legacyBoundary = true)) return content
-        return getContent(chapter) ?: content
+        if (changedBoundary || crossResourceFragment) {
+            val legacy = getContent(chapter, legacyBoundary = true)
+            if (legacy != null && content == LocalBook.decodeEpubContent(legacy)) {
+                return getContent(chapter)?.let(LocalBook::decodeEpubContent) ?: content
+            }
+        }
+        // A cache made after the boundary fix can still predate table support.
+        return getContent(chapter, cachedText = content)?.let(LocalBook::decodeEpubContent) ?: content
     }
 
-    private fun getContent(chapter: BookChapter, legacyBoundary: Boolean = false): String? {
+    private fun getContent(
+        chapter: BookChapter,
+        legacyBoundary: Boolean = false,
+        cachedText: String? = null,
+    ): String? {
         /*获取当前章节文本*/
         val contents = epubBookContents ?: return null
         val boundary = if (legacyBoundary) chapter else readingBoundary(chapter)
@@ -169,7 +190,7 @@ class EpubFile(var book: Book) : AutoCloseable {
         val isLastChapter = nextChapterFirstResourceHref.isBlank()
         val startFragmentId = boundary.startFragmentId
         val endFragmentId = boundary.endFragmentId
-        val elements = Elements()
+        val resources = ArrayList<Resource>()
         var findChapterFirstSource = false
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
         /*一些书籍依靠href索引的resource会包含多个章节，需要依靠fragmentId来截取到当前章节的内容*/
@@ -179,25 +200,31 @@ class EpubFile(var book: Book) : AutoCloseable {
                 if (currentChapterFirstResourceHref != res.href) continue
                 findChapterFirstSource = true
                 // 第一个xhtml文件
-                elements.add(
-                    getBody(res, startFragmentId,
-                        endFragmentId.takeIf { legacyBoundary || currentChapterFirstResourceHref == nextChapterFirstResourceHref })
-                )
+                resources.add(res)
                 // 不是最后章节 且 已经遍历到下一章节的内容时停止
                 if (!isLastChapter && res.href == nextChapterFirstResourceHref) break
                 continue
             }
             if (nextChapterFirstResourceHref != res.href) {
                 // 其余部分
-                elements.add(getBody(res, null, null))
+                resources.add(res)
             } else {
                 // 下一章节的第一个xhtml
                 if (includeNextChapterResource) {
                     //有Fragment 则添加到上一章节
-                    elements.add(getBody(res, null, endFragmentId))
+                    resources.add(res)
                 }
                 break
             }
+        }
+        if (cachedText != null && resources.none(::mayContainTable)) return null
+        val elements = Elements()
+        resources.forEachIndexed { index, res ->
+            val start = startFragmentId.takeIf { index == 0 }
+            val end = endFragmentId.takeIf {
+                res.href == nextChapterFirstResourceHref || (index == 0 && legacyBoundary)
+            }
+            elements.add(getBody(res, start, end))
         }
         //title标签中的内容不需要显示在正文中，去除
         elements.select("title").remove()
@@ -217,8 +244,27 @@ class EpubFile(var book: Book) : AutoCloseable {
         if (book.getDelTag(tag)) {
             elements.select("rp, rt").remove()
         }
+        if (!legacyBoundary) {
+            val candidates = elements.select(LocalBookTable.CANDIDATES)
+            // preserve() mutates the DOM. Compare the complete pre-table output exactly,
+            // including the entity decoding applied before BookHelp wrote the cache.
+            val original = if (cachedText != null && candidates.isNotEmpty()) {
+                LocalBook.decodeEpubContent(HtmlFormatter.formatKeepImg(elements.outerHtml()))
+            } else null
+            val rows = LocalBookTable.preserve(candidates)
+            tableSources.remember(chapter.url, rows)
+            if (cachedText != null && (rows.isEmpty() || original != cachedText)) return null
+        }
         val html = elements.outerHtml()
         return HtmlFormatter.formatKeepImg(html)
+    }
+
+    // Several chapters may share one XHTML file. Probe it once without retaining
+    // a lazy resource's full contents just to rule out table markup.
+    private fun mayContainTable(res: Resource): Boolean = tableHints.getOrPut(res.href) {
+        res.inputStream.bufferedReader(mCharset).useLines { lines ->
+            lines.any { it.contains("table", ignoreCase = true) }
+        }
     }
 
     private fun getBody(res: Resource, startFragmentId: String?, endFragmentId: String?): Element {
@@ -288,8 +334,70 @@ class EpubFile(var book: Book) : AutoCloseable {
             val resolvedHref = URLDecoder.decode(URI(href).resolve(src).toString(), "UTF-8")
             it.attr("src", resolvedHref)
         }
+        recoverBackgroundImage(res, bodyElement)
         return bodyElement
     }
+
+    /**
+     * 部分扉页/占位章没有内联文字与图片，整幅插图写在外部样式表的 body 类选择器
+     * `background-image` 上。清洗后正文既无可视文字又无内联图时，从关联样式表恢复
+     * 背景图并合成内联 `<img>`，避免被当成空章节返回“加载正文失败”。
+     */
+    private fun recoverBackgroundImage(res: Resource, body: Element) {
+        val classes = body.classNames().filter { it.isNotBlank() }
+        if (classes.isEmpty()) return
+        if (body.select("img").isNotEmpty()) return
+        val probe = body.clone()
+        probe.select("title,[style*=display:none]").remove()
+        val visibleText = probe.text().replace("\u00A0", "").trim()
+        if (visibleText.isNotBlank()) return
+        val backgroundHref = linkedStylesheets(res).firstNotNullOfOrNull { (cssHref, css) ->
+            classes.firstNotNullOfOrNull { cls ->
+                runCatching {
+                    backgroundImageUrl(css, cls)?.let { url ->
+                        val encoded = url.trim().replace(" ", "%20")
+                        val resolved = URI(cssHref).resolve(encoded).toString()
+                        URLDecoder.decode(resolved, "UTF-8")
+                    }
+                }.getOrNull()?.takeIf { epubBook?.resources?.getByHref(it) != null }
+            }
+        } ?: return
+        val img = Jsoup.parseBodyFragment("<img src=\"$backgroundHref\" />").body().child(0)
+        body.appendChild(img)
+    }
+
+    private fun linkedStylesheets(res: Resource): List<Pair<String, String>> {
+        val resources = epubBook?.resources ?: return emptyList()
+        return runCatching {
+            val doc = Jsoup.parse(String(res.data, mCharset))
+            doc.getElementsByTag("link")
+                .filter { it.attr("rel").contains("stylesheet", ignoreCase = true) }
+                .mapNotNull { link ->
+                    runCatching {
+                        val href = link.attr("href")
+                        if (href.isBlank()) return@runCatching null
+                        val resolvedHref = URLDecoder.decode(
+                            URI(res.href).resolve(href).toString(), "UTF-8"
+                        )
+                        val css = resources.getByHref(resolvedHref) ?: return@runCatching null
+                        resolvedHref to String(css.data, mCharset)
+                    }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun backgroundImageUrl(css: String, cls: String): String? {
+        cssRuleRegex.findAll(css).forEach { match ->
+            if (!selectorMatchesBody(match.groupValues[1].trim(), cls)) return@forEach
+            // 规则体里已注释停用的背景图不能参与匹配，先剥掉块注释
+            val declaration = cssCommentRegex.replace(match.groupValues[2], "")
+            bgImageRegex.find(declaration)?.let { return it.groupValues[1] }
+        }
+        return null
+    }
+
+    private fun selectorMatchesBody(selector: String, cls: String): Boolean =
+        bodySelectorClass(selector) == cls
 
     private fun getImage(href: String): InputStream? {
         if (href == "cover.jpeg") return epubBook?.coverImage?.inputStream
@@ -477,6 +585,8 @@ class EpubFile(var book: Book) : AutoCloseable {
     override fun close() {
         readingBoundaries = null
         checkedContentCaches.clear()
+        tableHints.clear()
+        tableSources.clear()
         epubBookContents = null
         epubBook = null
         val openedZip = zipFile
@@ -511,4 +621,25 @@ class EpubFile(var book: Book) : AutoCloseable {
         }
     }
 
+}
+
+private val cssClassTokenRegex = "[^a-zA-Z0-9_-]".toRegex()
+private val cssCommentRegex = "/\\*.*?\\*/".toRegex(RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * 解析 CSS 选择器，返回 body 选择器上的单个类名；非 body、组合/后代/子/相邻/伪类、ID、属性选择器返回 null。
+ * 先剥掉块注释，避免注释和换行被并入选择器分组导致规则被跳过。
+ */
+internal fun bodySelectorClass(selector: String): String? {
+    val s = cssCommentRegex.replace(selector, "").trim()
+    if (s.isBlank()) return null
+    if (Regex("\\s").containsMatchIn(s)) return null
+    if (s.contains('#') || s.contains('[')) return null
+    // 子/相邻/兄弟组合器、伪类与通配选择器都不作用在 body 的单个类名上
+    if (s.contains('>') || s.contains('+') || s.contains('~') ||
+        s.contains(':') || s.contains('*') || s.contains(',')) return null
+    val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
+    if (element.isNotEmpty() && element != "body") return null
+    val classes = s.split(cssClassTokenRegex).filter { it.isNotBlank() && it != element }
+    return classes.singleOrNull()
 }

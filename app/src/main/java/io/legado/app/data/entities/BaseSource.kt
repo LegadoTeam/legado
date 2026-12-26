@@ -15,7 +15,8 @@ import io.legado.app.help.ConcurrentRateLimiter.Companion.updateConcurrentRate
 import io.legado.app.help.JsExtensions
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.crypto.SymmetricCryptoAndroid
-import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.cookieStore
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.getShareScope
 import io.legado.app.help.source.getSharedGlobalStateKey
@@ -28,6 +29,7 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.has
 import io.legado.app.utils.isMainThread
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.intellij.lang.annotations.Language
 
@@ -202,6 +204,10 @@ interface BaseSource : JsExtensions {
                 GSON.fromJsonObject<Map<String, String>>(json).getOrNull()?.let { map ->
                     putAll(map)
                 }
+            } catch (e: CancellationException) {
+                // Leaving the reader cancels the in-flight source request. Do not turn
+                // that normal lifecycle cancellation into a user-visible header error.
+                throw e
             } catch (e: Exception) {
                 AppLog.put("执行请求头规则出错\n$e", e)
             }
@@ -221,6 +227,7 @@ interface BaseSource : JsExtensions {
      */
     @JavascriptInterface
     fun getLoginHeader(): String? {
+        taskCookies?.let { return it.loginHeader }
         return CacheManager.get("loginHeader_${getKey()}")
     }
 
@@ -236,14 +243,23 @@ interface BaseSource : JsExtensions {
         val headerMap = GSON.fromJsonObject<Map<String, String>>(header).getOrNull()
         val cookie = headerMap?.get("Cookie") ?: headerMap?.get("cookie")
         cookie?.let {
-            CookieStore.replaceCookie(getKey(), it)
+            cookieStore.replaceCookie(getKey(), it)
+        }
+        taskCookies?.let {
+            it.loginHeader = header
+            return
         }
         CacheManager.put("loginHeader_${getKey()}", header)
     }
 
     fun removeLoginHeader() {
+        // A task's key identifies the task, not the hosts used by its login script.
+        taskCookies?.let {
+            it.clear()
+            return
+        }
         CacheManager.delete("loginHeader_${getKey()}")
-        CookieStore.removeCookie(getKey())
+        cookieStore.removeCookie(getKey())
     }
 
     /**
@@ -391,7 +407,7 @@ interface BaseSource : JsExtensions {
             error("refreshJSLib must be called on a background thread")
         }
         runBlocking {
-            remove(jsLib)
+            remove(jsLib, taskCookies)
         }
     }
 
@@ -412,7 +428,7 @@ interface BaseSource : JsExtensions {
             bindings["source"] = this
             bindings["sourceApi"] = this
             bindings["baseUrl"] = getKey()
-            bindings["cookie"] = CookieStore
+            bindings["cookie"] = cookieStore
             bindings["cache"] = CacheManager
             bindings.apply(bindingsConfig)
         }

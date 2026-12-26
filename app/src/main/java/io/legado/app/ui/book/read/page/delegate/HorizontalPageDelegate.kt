@@ -102,30 +102,30 @@ abstract class HorizontalPageDelegate(readView: ReadView) : PageDelegate(readVie
                 readView.setStartPoint(focusX, focusY, false)
             }
         }
-        if (isMoved) {
-            // Allow switching direction while keeping finger down: if user reverses
-            // across the start point we switch mDirection so the UI follows the finger.
-            val delta = focusX - startX
-            if (mDirection == PageDirection.NEXT && delta > 0) {
-                if (!hasPrev()) {
-                    noNext = true
-                    return
-                }
-                setDirection(PageDirection.PREV)
-                readView.setStartPoint(focusX, focusY, false)
-            } else if (mDirection == PageDirection.PREV && delta < 0) {
-                if (!hasNext()) {
-                    noNext = true
-                    return
-                }
-                setDirection(PageDirection.NEXT)
-                readView.setStartPoint(focusX, focusY, false)
+        if (isMoved) onPageDrag(focusX, focusY)
+    }
+
+    protected open fun onPageDrag(focusX: Float, focusY: Float) {
+        // Switching across the start point also changes the target page.
+        val delta = focusX - startX
+        if (mDirection == PageDirection.NEXT && delta > 0) {
+            if (!hasPrev()) {
+                noNext = true
+                return
             }
-            isCancel = if (mDirection == PageDirection.NEXT) focusX > lastX else focusX < lastX
-            isRunning = true
-            //设置触摸点
-            readView.setTouchPoint(focusX, focusY)
+            setDirection(PageDirection.PREV)
+            readView.setStartPoint(focusX, focusY, false)
+        } else if (mDirection == PageDirection.PREV && delta < 0) {
+            if (!hasNext()) {
+                noNext = true
+                return
+            }
+            setDirection(PageDirection.NEXT)
+            readView.setStartPoint(focusX, focusY, false)
         }
+        isCancel = if (mDirection == PageDirection.NEXT) focusX > lastX else focusX < lastX
+        isRunning = true
+        readView.setTouchPoint(focusX, focusY)
     }
 
     override fun abortAnim() {

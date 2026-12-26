@@ -28,6 +28,7 @@ object BackupConfig {
     private const val runtimeSourceCacheIgnoreKey = "ignoreSourceVariables"
 
     internal const val bookshelfContentKey = "backupBookshelf"
+    internal const val localBookContentKey = "backupLocalBooks"
     internal const val annotationContentKey = "backupAnnotations"
     internal const val sourceContentKey = "backupSources"
     internal const val ruleContentKey = "backupRules"
@@ -37,13 +38,17 @@ object BackupConfig {
     internal const val persistedCoverContentKey = "backupPersistedCovers"
     internal const val otherCoverContentKey = "backupOtherCovers"
     internal const val backgroundContentKey = "backupBackgrounds"
+    internal const val readingFontContentKey = "backupReadingFonts"
     internal const val cookieContentKey = "backupCookies"
     internal const val cookieFileName = "cookies.json"
     internal const val runtimeSourceCacheContentKey = "backupSourceVariables"
     internal const val runtimeSourceCacheFileName = "runtimeSourceCache.json"
+    /** 随备份一起保存的「备份-忽略内容」勾选状态 */
+    internal const val ignoreConfigBackupKey = "backupIgnoreConfig"
 
     val contentKeys = arrayOf(
         bookshelfContentKey,
+        localBookContentKey,
         annotationContentKey,
         sourceContentKey,
         ruleContentKey,
@@ -53,12 +58,21 @@ object BackupConfig {
         persistedCoverContentKey,
         otherCoverContentKey,
         backgroundContentKey,
+        readingFontContentKey,
         cookieContentKey,
         runtimeSourceCacheContentKey,
     )
 
+    // Local files, cookies and source variables can only be enabled on this device.
+    private const val selectionPrefix = "${PreferKey.backupContent}."
+    internal val contentSelectionPrefKeys = contentKeys
+        .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey ||
+            it == readingFontContentKey || it == localBookContentKey }
+        .associateWith { "$selectionPrefix$it" }
+
     val contentTitles = arrayOf(
         appCtx.getString(R.string.backup_content_bookshelf),
+        appCtx.getString(R.string.backup_content_local_books),
         appCtx.getString(R.string.backup_content_annotations),
         appCtx.getString(R.string.backup_content_sources),
         appCtx.getString(R.string.backup_content_rules),
@@ -68,6 +82,7 @@ object BackupConfig {
         appCtx.getString(R.string.backup_content_persisted_covers),
         appCtx.getString(R.string.backup_content_other_covers),
         appCtx.getString(R.string.backup_content_backgrounds),
+        appCtx.getString(R.string.backup_content_reading_fonts),
         appCtx.getString(R.string.backup_content_cookies),
         appCtx.getString(R.string.backup_content_source_variables),
     )
@@ -105,12 +120,25 @@ object BackupConfig {
         PreferKey.defaultCover,
         PreferKey.defaultCoverDark,
         PreferKey.backupPath,
+        ignoreConfigBackupKey,
         PreferKey.defaultBookTreeUri,
         PreferKey.webDavDeviceName,
         PreferKey.webDavBookAutoRestore,
+        // Only the user on this device can change Web service access and token export.
         PreferKey.jsSourceApiToken,
+        PreferKey.jsSourceApiTokenManual,
+        PreferKey.jsSourceApiTokenRequired,
+        PreferKey.webDangerousOps,
+        PreferKey.webLanAccess,
+        PreferKey.webAuthEnabled,
+        PreferKey.webSessionMinutes,
+        PreferKey.webTokenMirror,
         PreferKey.launcherIcon,
         PreferKey.bitmapCacheSize,
+        PreferKey.webService,
+        PreferKey.mcpService,
+        PreferKey.webServiceAutoStart,
+        PreferKey.mcpServiceAutoStart,
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock
@@ -126,8 +154,14 @@ object BackupConfig {
         PreferKey.hideStatusBar,
         PreferKey.hideNavigationBar,
         PreferKey.autoReadSpeed,
+        PreferKey.iReaderPageTurnEffect,
+        PreferKey.iReaderPageTurnSpeed,
+        PreferKey.iReaderPageTurnRefreshInterval,
+        PreferKey.iReaderPageTurnReverse,
+        PreferKey.iReaderPageTurnReverseLandscape,
         PreferKey.readerMenuConfig,
         PreferKey.showReadTitleChapterNameOnly,
+        PreferKey.readPaddingLargeControls,
         PreferKey.clickActionTL,
         PreferKey.clickActionTC,
         PreferKey.clickActionTR,
@@ -178,6 +212,7 @@ object BackupConfig {
 
     fun keyIsNotIgnore(key: String): Boolean {
         return when {
+            key.startsWith(selectionPrefix) -> false
             ignorePrefKeys.contains(key) -> false
             ignoreReadConfig && readPrefKeys.contains(key) -> false
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
@@ -219,15 +254,47 @@ object BackupConfig {
         if (key == runtimeSourceCacheContentKey) {
             return ignoreConfig[key] == false
         }
-        if (key == readRecordCoverContentKey) {
+        if (key == readRecordCoverContentKey || key == readingFontContentKey || key == localBookContentKey) {
             return ignoreConfig[key] == false
         }
         return ignoreConfig[key] != true
     }
 
+    internal fun restoreContentSelection(preferences: Map<String, *>) {
+        var changed = false
+        for ((key, prefKey) in contentSelectionPrefKeys) {
+            val enabled = preferences[prefKey] as? Boolean ?: continue
+            if (enabled == contentIsEnabled(key)) continue
+            ignoreConfig[key] = !enabled
+            changed = true
+        }
+        if (changed) saveIgnoreConfig()
+    }
+
     fun saveIgnoreConfig() {
         val json = GSON.toJson(ignoreConfig)
         FileUtils.createFileIfNotExist(ignoreConfigPath).writeText(json)
+    }
+
+    // ignoreConfig also stores backup opt-ins. Never import these or the local data guards.
+    private val portableIgnoreKeys = ignoreKeys.filterNot {
+        it == localBookKey || it == cookieIgnoreKey || it == runtimeSourceCacheIgnoreKey
+    }
+
+    internal fun ignoreSelectionJson(): String =
+        GSON.toJson(ignoreConfig.filterKeys { it in portableIgnoreKeys })
+
+    internal fun restoreIgnoreConfig(json: String?) {
+        if (json.isNullOrBlank()) return
+        val parsed = GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull() ?: return
+        var changed = false
+        for (key in portableIgnoreKeys) {
+            // A backup may initialize a new device, but must not change an explicit local choice.
+            if (key in ignoreConfig) continue
+            ignoreConfig[key] = parsed[key] as? Boolean ?: continue
+            changed = true
+        }
+        if (changed) saveIgnoreConfig()
     }
 
 }

@@ -15,6 +15,9 @@ interface RssReadRecordDao {
     @Query("select * from rssReadRecords where origin = :origin order by readTime desc")
     fun getRecordsByOrigin(origin: String): List<RssReadRecord>
 
+    @Query("select record from rssReadRecords where record in (:links) and read = 1")
+    suspend fun getReadLinks(links: List<String>): List<String>
+
     @Query("select * from rssReadRecords where record = :record and origin = :origin")
     fun getRecord( record: String, origin: String): RssReadRecord?
 

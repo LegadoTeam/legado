@@ -18,6 +18,7 @@ import io.legado.app.exception.NoBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.addType
@@ -28,6 +29,7 @@ import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.getRemoteUrl
 import io.legado.app.help.book.isArchive
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isMobi
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isUmd
@@ -211,8 +213,13 @@ object LocalBook {
         return list
     }
 
+    internal fun decodeEpubContent(content: String): String {
+        if ('&' !in content) return content
+        return StringEscapeUtils.unescapeHtml4(content.replace("&lt;img", "&lt; img", true))
+    }
+
     fun getContent(book: Book, chapter: BookChapter): String? {
-        var content = try {
+        val content = try {
             when {
                 book.isEpub -> {
                     EpubFile.getContent(book, chapter)
@@ -239,19 +246,11 @@ object LocalBook {
             AppLog.put("获取本地书籍内容失败\n${e.localizedMessage}", e)
             "获取本地书籍内容失败\n${e.localizedMessage}"
         }
-        if (book.isEpub) {
-            content ?: return null
-            if (content.indexOf('&') > -1) {
-                content = content.replace("&lt;img", "&lt; img", true)
-                return StringEscapeUtils.unescapeHtml4(content)
-            }
-        }
-
         if (content.isNullOrEmpty() && !chapter.isVolume) {
             return null
         }
 
-        return content
+        return if (book.isEpub && content != null) decodeEpubContent(content) else content
     }
 
     fun getCoverPath(book: Book): String {
@@ -290,6 +289,7 @@ object LocalBook {
         }
         var book = appDb.bookDao.getBook(bookUrl)
         if (book == null) {
+            LocalBookStorage.movedBookAt(bookUrl)?.let { return it }
             book = preview?.copy(bookUrl = bookUrl, originName = fileName,
                 latestChapterTime = updateTime, order = appDb.bookDao.minOrder - 1)
                 ?: previewImportFile(uri)
@@ -304,13 +304,14 @@ object LocalBook {
         } else {
             withParserCacheInvalidated(book) {
                 deleteBook(book, false)
-                upBookInfo(book)
+                RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) }
                 // 触发 isLocalModified
                 book.latestChapterTime = 0
                 //已有书籍说明是更新,删除原有目录
                 appDb.bookChapterDao.delByBook(bookUrl)
             }
         }
+        RestoredLocalBooks.imported(book, uri)
         return book
     }
 
@@ -322,7 +323,7 @@ object LocalBook {
         return Book(type = BookType.text or BookType.local, bookUrl = file.toString(),
             name = name, author = author, originName = file.name,
             latestChapterTime = file.lastModified, order = appDb.bookDao.minOrder - 1)
-            .also(::upBookInfo)
+            .also { book -> RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) } }
     }
 
     fun upBookInfo(book: Book) {
@@ -419,6 +420,7 @@ object LocalBook {
         } else {
             books.add(importFile(uri))
         }
+        autoUploadToWebDav(books)
         return books
     }
 
@@ -447,7 +449,38 @@ object LocalBook {
             throw firstError
                 ?: NoStackTraceException("ImportFiles Error:\nAll input files occur error")
         }
+        autoUploadToWebDav(importedBooks)
         return importedUris to importedBooks
+    }
+
+    /**
+     * 导入完成后自动把书籍文件补传到 WebDAV 的 books 目录。
+     *
+     * 官方只提供「书详情 → ⁝ → 上传 WebDav」这个**手动**入口，而「备份」只打包
+     * bookshelf.json 等 16 个 json/xml 元数据、**完全不含书文件本身**。
+     * 结果是 A 机新加的书，B 机通过备份同步后只有书架条目没有文件，
+     * 打开时只能提示「选择文件」。
+     *
+     * 这里在本地导入成功后自动补传一次。约束：
+     * - 受「导入后自动上传本地书」开关控制（AppConfig.webDavBookAutoUpload），**默认关闭**
+     * - 未配置 WebDAV 时直接跳过（defaultBookWebDav 为 null）
+     * - 只处理本地书（isLocal 对 localTag 与 webDavTag 都返回 true，
+     *   所以 upload 把 origin 改成 webDavTag 之后依然认作本地书，阅读不受影响）
+     * - 任何失败只记日志，绝不向上抛，不能影响导入本身
+     */
+    private fun autoUploadToWebDav(books: List<Book>) {
+        if (books.isEmpty()) return
+        if (!AppConfig.webDavBookAutoUpload) return
+        val bookWebDav = AppWebDav.defaultBookWebDav ?: return
+        Coroutine.async {
+            books.forEach { book ->
+                if (book.isLocal) {
+                    bookWebDav.upload(book)
+                }
+            }
+        }.onError {
+            AppLog.put("自动上传书籍到 WebDav 失败\n${it.localizedMessage}", it)
+        }
     }
 
     /**
@@ -500,6 +533,8 @@ object LocalBook {
                 FileUtils.delete(book.coverUrl!!)
             }
             if (deleteOriginal) {
+                if (RestoredLocalBooks.delete(book)) return
+                if (LocalBookStorage.handleLegacyDeletion(book)) return
                 FileDoc.fromUri(book.getLocalUri(), false).delete()
             }
         }

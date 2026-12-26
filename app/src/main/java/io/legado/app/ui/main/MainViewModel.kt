@@ -24,6 +24,7 @@ import io.legado.app.help.book.sync
 import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.source.SuppressSourceNavigation
 import io.legado.app.model.CacheBook
 import io.legado.app.model.ReadBook
 import io.legado.app.model.webBook.WebBook
@@ -39,11 +40,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.collections.forEach
@@ -150,6 +151,8 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         }
         if (upTocJob == null && tocUpdateRequests.hasQueued()) {
             startUpTocJob()
+        } else if (upTocJob != null) {
+            postUpBooksLiveData()
         }
     }
 
@@ -160,14 +163,10 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         postUpBooksLiveData()
         val generation = ++upTocJobGeneration
         val job = viewModelScope.launch(
-            context = upTocPool,
+            context = upTocPool + SuppressSourceNavigation,
             start = CoroutineStart.LAZY,
         ) {
-            flow {
-                while (true) {
-                    emit(tocUpdateRequests.poll() ?: break)
-                }
-            }.onEachParallel(threadCount) { request ->
+            tocUpdateRequests.updates().onEachParallel(threadCount) { request ->
                 postEvent(EventBus.UP_BOOKSHELF, request.bookUrl)
                 updateToc(request)
             }.onEach { request ->
@@ -197,7 +196,9 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             startUpTocJob()
             return
         }
-        if (tocUpdateRequests.isIdle() && !CacheBookService.isRun) {
+        if (tocUpdateRequests.isIdle()) {
+            finishShelfRefreshCallbacks()
+            if (CacheBookService.isRun) return
             //所有目录更新完再开始缓存章节
             // A finished/finishing worker may still have a Job reference. Restart through
             // cacheBook(), which cancels it and lets the shared download queue resume.
@@ -223,7 +224,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 if (eventListenerSource.putIfAbsent(source, true) == null) {
                     // 通知监听事件的书源，书架刷新开始
                     SourceCallBack.callBackSource(
-                        viewModelScope,
+                        viewModelScope + SuppressSourceNavigation,
                         SourceCallBack.START_SHELF_REFRESH,
                         source,
                     )
@@ -308,14 +309,13 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             book.durChapterIndex.plus(AppConfig.preDownloadNum)
         )
         val cacheBook = CacheBook.getOrCreate(source, book)
-        cacheBook.addDownload(book.durChapterIndex, endIndex, refreshResources = true)
+        cacheBook.addDownload(book.durChapterIndex, endIndex, refreshResources = true, shelfPreload = true)
     }
 
     /**
      * 缓存书籍
      */
     private fun cacheBook() {
-        finishShelfRefreshCallbacks()
         if (AppConfig.preDownloadNum == 0) return
         cacheBookJob?.cancel()
         cacheBookJob = viewModelScope.launch(upTocPool) {
@@ -334,7 +334,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         eventListenerSource.keys.toList().forEach { source ->
             if (eventListenerSource.remove(source) != null) {
                 SourceCallBack.callBackSource(
-                    viewModelScope,
+                    viewModelScope + SuppressSourceNavigation,
                     SourceCallBack.END_SHELF_REFRESH,
                     source,
                 )

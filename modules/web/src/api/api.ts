@@ -3,12 +3,8 @@
 
 import type { webReadConfig } from '@/web'
 import ajax from './axios'
-import {
-  bindSourceApiTokenEndpoint,
-  getSourceApiToken,
-  requestSourceApiToken,
-  sourceApiTokenWebSocketProtocols,
-} from './sourceToken'
+import { assertServiceSocket, socketProtocols } from './pageAccess'
+import { checkSession, pageAccess } from './session'
 import type {
   BaseBook,
   Book,
@@ -49,7 +45,6 @@ export const setApiEntryPoint = (
   webSocket_entry_point: string,
 ) => {
   const nextHttpEntryPoint = new URL(http_entry_point).toString()
-  bindSourceApiTokenEndpoint(nextHttpEntryPoint)
   legado_http_entry_point = nextHttpEntryPoint
   legado_webSocket_entry_point = new URL(webSocket_entry_point).toString()
   ajax.defaults.baseURL = legado_http_entry_point
@@ -168,28 +163,32 @@ const getLegacyReviewPageUrl = (session: LegacyReviewSession) => {
 }
 
 // webSocket
-const search = (
-  searchKey: string,
-  token: string | undefined,
-  onReceive: (data: SeachBook[]) => void,
-  onFinish: () => void,
-  onAuthFailure?: () => void,
-) => {
-  let handshakeFailureReported = false
-  const reportHandshakeFailure = () => {
-    if (handshakeFailureReported) return
-    handshakeFailureReported = true
-    onAuthFailure?.()
-  }
-  const socket = new WebSocket(
-    new URL('searchBook', legado_webSocket_entry_point),
-    sourceApiTokenWebSocketProtocols(token),
-  )
+const openSocket = async (path: string, onFinish: () => void) => {
+  const url = new URL(path, legado_webSocket_entry_point)
+  assertServiceSocket(url, location)
+  const token = await pageAccess.getToken()
+  const socket = new WebSocket(url, socketProtocols(token))
+  let opened = false
+  socket.addEventListener('open', () => { opened = true })
   socket.onerror = event => {
-    reportHandshakeFailure()
     wsOnError?.call(socket, event)
   }
+  socket.onclose = event => {
+    if (event.code === 1008 || event.code === 1006) {
+      pageAccess.invalidate(!opened || event.code === 1008 ? token : undefined)
+      void checkSession()
+    }
+    onFinish()
+  }
+  return socket
+}
 
+const search = async (
+  searchKey: string,
+  onReceive: (data: SeachBook[]) => void,
+  onFinish: () => void,
+) => {
+  const socket = await openSocket('searchBook', onFinish)
   socket.onopen = () => {
     socket.send(
       JSON.stringify({
@@ -204,11 +203,6 @@ const search = (
     } catch {
       onFinish()
     }
-  }
-
-  socket.onclose = event => {
-    if (event.code === 1008) reportHandshakeFailure()
-    onFinish()
   }
 }
 
@@ -290,16 +284,10 @@ const debug = async (
   /** @type {(data: string) => void} */ onReceive: (data: string) => void,
   /** @type {() => void} */ onFinish: () => void,
 ) => {
-  const token = getSourceApiToken() || (await requestSourceApiToken())
-  const url = new URL(
-    `${isBookSource ? 'bookSource' : 'rssSource'}Debug`,
-    legado_webSocket_entry_point,
+  const socket = await openSocket(
+    isBookSource ? 'bookSourceDebug' : 'rssSourceDebug',
+    onFinish,
   )
-
-  const socket = new WebSocket(url, sourceApiTokenWebSocketProtocols(token))
-  socket.onerror = event => {
-    wsOnError?.call(socket, event)
-  }
   socket.onopen = () => {
     socket.send(
       JSON.stringify({
@@ -311,10 +299,6 @@ const debug = async (
   socket.onmessage = event => {
     onReceive(event.data)
     wsOnMessage?.call(socket, event)
-  }
-
-  socket.onclose = () => {
-    onFinish()
   }
 }
 

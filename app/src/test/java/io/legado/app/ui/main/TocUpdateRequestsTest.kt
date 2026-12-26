@@ -3,6 +3,13 @@ package io.legado.app.ui.main
 import io.legado.app.constant.BookType
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.updateTo
+import io.legado.app.utils.onEachParallel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -12,6 +19,82 @@ import org.junit.Test
 import java.io.File
 
 class TocUpdateRequestsTest {
+
+    @Test
+    fun `another pull uses the free slot without repeating the slow book`() = runBlocking {
+        withTimeout(5_000) {
+            val requests = TocUpdateRequests()
+            val started = mutableListOf<String>()
+            val slow = CompletableDeferred<Unit>()
+            val firstDone = CompletableDeferred<Unit>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val releaseSecond = CompletableDeferred<Unit>()
+            val thirdDone = CompletableDeferred<Unit>()
+            var active = 0
+            fun pull() {
+                requests.enqueue("slow", TocUpdatePolicy.ALLOW_PRE_DOWNLOAD)
+                requests.enqueue("fast", TocUpdatePolicy.ALLOW_PRE_DOWNLOAD)
+            }
+            pull()
+            val worker = launch {
+                requests.updates().onEachParallel(2) { token ->
+                    started.add(token.bookUrl)
+                    active++
+                    try {
+                        assertTrue(active <= 2)
+                        if (token.bookUrl == "slow") slow.await()
+                        if (token.bookUrl == "fast" && firstDone.isCompleted) {
+                            secondStarted.complete(Unit)
+                            releaseSecond.await()
+                        }
+                    } finally {
+                        active--
+                        requests.finish(token)
+                    }
+                }.collect { token ->
+                    if (token.bookUrl == "fast") firstDone.complete(Unit)
+                    if (token.bookUrl == "third") thirdDone.complete(Unit)
+                }
+            }
+            firstDone.await()
+            pull()
+            requests.enqueue("third", TocUpdatePolicy.ALLOW_PRE_DOWNLOAD)
+            secondStarted.await()
+            assertTrue(requests.isRunning("slow"))
+            releaseSecond.complete(Unit)
+            thirdDone.await()
+            assertEquals(1, requests.pendingCount())
+            assertTrue(worker.isActive)
+            slow.complete(Unit)
+            worker.join()
+            assertEquals(listOf("slow", "fast", "fast", "third"), started)
+            assertTrue(requests.isIdle())
+        }
+    }
+
+    @Test
+    fun `clearing or cancelling a waiting producer leaves the next pull usable`() = runBlocking {
+        withTimeout(5_000) {
+            val requests = TocUpdateRequests()
+            for (cancelWorker in listOf(false, true)) {
+                requests.enqueue("book", TocUpdatePolicy.ALLOW_PRE_DOWNLOAD)
+                val started = CompletableDeferred<TocUpdateRequestToken>()
+                val worker = launch { requests.updates().collect { started.complete(it) } }
+                val running = started.await()
+                if (cancelWorker) worker.cancelAndJoin()
+                requests.cancelAll()
+                worker.join()
+                requests.enqueue("book", TocUpdatePolicy.SKIP_PRE_DOWNLOAD)
+                requests.finish(running)
+                requests.updates().collect { next ->
+                    assertNotEquals(running.generation, next.generation)
+                    assertEquals(TocUpdatePolicy.SKIP_PRE_DOWNLOAD, requests.close(next))
+                    requests.finish(next)
+                }
+                assertTrue(requests.isIdle())
+            }
+        }
+    }
 
     @Test
     fun `book state merge preserves video and sync progress`() {

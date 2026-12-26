@@ -30,7 +30,7 @@ class WebViewPoolJavascriptInterfaceContractTest {
         val removedNames = removalPattern.findAll(release).map { it.groupValues[1] }.toList()
 
         assertEquals(
-            setOf("nameBasic", "nameJava", "nameSource", "nameCache"),
+            setOf("nameBasic", "nameJava", "nameSource", "nameCache", "nameRuleResult"),
             registeredNames
         )
         assertEquals(registeredNames, removedNames.toSet())
@@ -45,7 +45,7 @@ class WebViewPoolJavascriptInterfaceContractTest {
 
         assertTrue(stopLoading >= 0)
         assertTrue(loadBlank > stopLoading)
-        listOf("nameBasic", "nameJava", "nameSource", "nameCache").forEach { name ->
+        listOf("nameBasic", "nameJava", "nameSource", "nameCache", "nameRuleResult").forEach { name ->
             val removal = release.indexOf(
                 "removeJavascriptInterface(WebJsExtensions.$name)"
             )

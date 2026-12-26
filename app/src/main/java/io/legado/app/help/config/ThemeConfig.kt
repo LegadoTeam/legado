@@ -84,12 +84,11 @@ object ThemeConfig {
     }
 
     private fun initNightMode() {
-        val targetMode =
-            if (AppConfig.isNightTheme) {
-                AppCompatDelegate.MODE_NIGHT_YES
-            } else {
-                AppCompatDelegate.MODE_NIGHT_NO
-            }
+        val targetMode = when (AppConfig.nightModeOverride) {
+            false -> AppCompatDelegate.MODE_NIGHT_NO
+            true -> AppCompatDelegate.MODE_NIGHT_YES
+            null -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
         AppCompatDelegate.setDefaultNightMode(targetMode)
     }
 

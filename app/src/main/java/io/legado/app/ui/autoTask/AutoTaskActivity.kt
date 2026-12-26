@@ -29,6 +29,8 @@ import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.CronSchedule
 import io.legado.app.utils.applyTint
 import io.legado.app.utils.setEdgeEffectColor
+import io.legado.app.utils.share
+import java.io.File
 import io.legado.app.utils.ACache
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.sendToClip
@@ -334,7 +336,20 @@ class AutoTaskActivity : BaseActivity<ActivityAutoTaskBinding>(), AutoTaskAdapte
                     }
                 }
             }
+            R.id.menu_share_selection -> shareSelection()
         }
         return true
+    }
+
+    private fun shareSelection() {
+        val rules = adapter.selection.toList()
+        if (rules.isEmpty()) return
+        lifecycleScope.launch {
+            val json = withContext(Dispatchers.IO) { AutoTask.exportJson(rules) }
+            val file = File.createTempFile("autoTask_", ".json", cacheDir).apply {
+                writeText(json)
+            }
+            share(file, "text/*")
+        }
     }
 }

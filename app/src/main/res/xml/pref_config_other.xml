@@ -9,6 +9,14 @@
         app:entries="@array/language"
         app:entryValues="@array/language_value" />
 
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="never"
+        android:key="bookMetadataSync"
+        android:title="@string/book_metadata_sync"
+        android:summary="@string/book_metadata_sync_summary"
+        app:entries="@array/book_metadata_sync_options"
+        app:entryValues="@array/book_metadata_sync_values" />
+
     <io.legado.app.lib.prefs.PreferenceCategory
         android:title="@string/main_activity"
         app:allowDividerAbove="false"
@@ -87,10 +95,20 @@
             android:summary="@string/web_service_wake_lock_summary"
             android:title="@string/web_service_wake_lock" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webDangerousOps"
+            android:summary="@string/web_dangerous_ops_summary"
+            android:title="@string/web_dangerous_ops" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="defaultBookTreeUri"
             android:summary="@string/book_tree_uri_s"
             android:title="@string/book_tree_uri_t" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="moveLegacyBooks"
+            android:title="@string/move_legacy_books" />
 
         <io.legado.app.lib.prefs.Preference
             android:key="sourceEditMaxLine"
@@ -204,6 +222,44 @@
             android:summary="@string/video_setting_summary"
             android:title="@string/video_setting" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/web_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="mcpServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/mcp_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webLanAccess"
+            android:persistent="false"
+            android:summary="@string/web_lan_summary"
+            android:title="@string/web_lan_access"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webAuthEnabled"
+            android:persistent="false"
+            android:summary="@string/web_auth_summary"
+            android:title="@string/web_auth_enabled"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="webSessionMinutes"
+            app:isPreferenceVisible="false"
+            android:title="@string/web_session_minutes"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="webPort"
             android:title="@string/web_port_title"
@@ -222,9 +278,22 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.EditTextPreference
-            android:key="jsSourceApiToken"
+            android:key="jsSourceApiTokenManual"
             android:summary="@string/js_source_api_token_summary"
             android:title="@string/js_source_api_token_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webTokenMirror"
+            android:summary="@string/web_token_mirror_summary"
+            android:title="@string/web_token_mirror_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="jsSourceApiTokenCopy"
+            android:summary="@string/js_source_api_token_copy_summary"
+            android:title="@string/js_source_api_token_copy_title"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference

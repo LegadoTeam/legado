@@ -35,22 +35,28 @@ import io.legado.app.constant.NotificationId
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
 import io.legado.app.help.MediaHelp
 import io.legado.app.help.book.BookHelp
-import io.legado.app.help.book.ContentProcessor
-import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
+import io.legado.app.model.AudioPlay
 import io.legado.app.model.CacheBook
+import io.legado.app.model.ChapterLoadResult
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.model.ParagraphTtsStart
+import io.legado.app.model.ParagraphTtsStopped
 import io.legado.app.receiver.MediaButtonReceiver
+import io.legado.app.ui.book.audio.ImmersiveListenState
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.ui.book.read.paragraph.ParagraphAloudHighlight
+import io.legado.app.ui.book.read.paragraph.ParagraphPosition
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.broadcastPendingIntent
@@ -65,6 +71,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -82,6 +90,18 @@ internal fun shouldRewindReadAloudToSentenceStart(
     toLast: Boolean
 ): Boolean = rewindToSentenceStart && !toLast
 
+internal fun shouldPlayParagraphCommand(
+    requestedPlay: Boolean,
+    preservePlaybackState: Boolean,
+    paused: Boolean,
+): Boolean = requestedPlay && (!preservePlaybackState || !paused)
+
+internal fun shouldLoadDetachedParagraphChapter(
+    waiting: Boolean,
+    following: Boolean,
+    alreadyLoading: Boolean,
+): Boolean = waiting && !following && !alreadyLoading
+
 internal fun findReadAloudSentenceStart(text: String, visibleOffset: Int): Int {
     if (text.isEmpty()) return 0
     val limit = visibleOffset.coerceIn(0, text.length)
@@ -96,7 +116,43 @@ internal fun findReadAloudSentenceStart(text: String, visibleOffset: Int): Int {
 abstract class BaseReadAloudService : BaseService(),
     AudioManager.OnAudioFocusChangeListener {
 
+    data class ParagraphProgress(
+        val bookUrl: String,
+        val chapterIndex: Int,
+        val chapterPosition: Int,
+        val anchor: Book.ParagraphAnchor
+    )
+
     companion object {
+        @Volatile private var currentService: BaseReadAloudService? = null
+
+        fun currentParagraphProgress(): ParagraphProgress? = currentService?.let { service ->
+            if (isRun && service.paragraphMode) service.lastStartedParagraphProgress else null
+        }
+
+        /** Resolve visible speech from the active service, never from the browsing position. */
+        internal fun currentParagraphHighlight(): ParagraphAloudHighlight? {
+            val service = currentService ?: return null
+            if (!isPlay() || !service.isParagraphPlaybackCurrent()) return null
+            val chapter = service.textChapter?.chapter ?: return null
+            val progress = service.lastStartedParagraphProgress ?: return null
+            val item = service.paragraphSpeechItems.getOrNull(service.nowSpeak)?.item ?: return null
+            if (progress.bookUrl != chapter.bookUrl || progress.chapterIndex != chapter.index ||
+                progress.anchor.chapterUrl != chapter.url || progress.anchor.itemId != item.id ||
+                readAloudChapterIndex != chapter.index || readAloudChapterStart < 0
+            ) return null
+            return ParagraphAloudHighlight(chapter.bookUrl, chapter.url, item.id, readAloudChapterStart)
+        }
+
+        fun cancelParagraphChapterPlayback() {
+            val service = currentService ?: return
+            service.lifecycleScope.launch(Main.immediate) {
+                if (currentService === service && service.paragraphMode) {
+                    service.invalidateParagraphPlayback()
+                }
+            }
+        }
+
         @JvmStatic
         var isRun = false
             private set
@@ -135,6 +191,22 @@ abstract class BaseReadAloudService : BaseService(),
         @JvmStatic
         val followReadAloudPosition: Boolean
             get() = speechFollowState.followReadAloudPosition
+
+        /** 沉浸听书界面是否处于前台；仅在其激活时启用沉浸听书的附加行为，避免影响普通朗读 */
+        @JvmStatic
+        @Volatile
+        var immersiveListenActive = false
+
+        /** 状态栏播放控件点击后应打开的界面，保证“从哪进从哪出” */
+        @JvmStatic
+        @Volatile
+        var readAloudUiActivity: Class<*>? = null
+
+        @JvmStatic
+        fun onReadAloudUiChanged(activity: Class<*>) {
+            readAloudUiActivity = activity
+            currentService?.refreshNotification()
+        }
 
         @JvmStatic
         fun detachReadAloudFollow() {
@@ -199,6 +271,12 @@ abstract class BaseReadAloudService : BaseService(),
         ReadAloudPhoneStateListener()
     }
     internal var contentList = emptyList<String>()
+    internal var readAloudUnits = emptyList<ReadAloudSpeechUnit>()
+        private set
+    /** 本章是否存在可朗读正文；从头就没有正文的章节不再单章循环空转。 */
+    internal var chapterHasReadableText = false
+    /** 连续无可读内容的章节数；遇到正常可读章节复位。 */
+    internal var consecutiveSilentChapters = 0
     internal var nowSpeak: Int = 0
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
@@ -219,12 +297,166 @@ abstract class BaseReadAloudService : BaseService(),
     var readAloudByPage = false
         private set
 
+    internal var paragraphMode = false
+        private set
+    @Volatile internal var paragraphSession = 0L
+        private set
+    internal var paragraphSpeechItems = emptyList<ParagraphSpeechItem>()
+        private set
+    internal var paragraphWaitingForChapter = false
+        private set
+    private var paragraphBookUrl = ""
+    private var waitingParagraphChapterIndex: Int? = null
+    private var paragraphDetachedLoadStarted = false
+    private var announcedParagraphId: String? = null
+    @Volatile private var lastStartedParagraphProgress: ParagraphProgress? = null
+    protected open val paragraphSpeechLimit: Int get() = Int.MAX_VALUE
+
+    private fun invalidateParagraphPlayback() {
+        readAloudGeneration.incrementAndGet()
+        readAloudJob?.cancel()
+        paragraphSession++
+        paragraphWaitingForChapter = true
+        playStop()
+    }
+
+    internal fun restartParagraphSession() {
+        paragraphSession++
+        announcedParagraphId = null
+    }
+
+    internal fun paragraphUtteranceId(index: Int): String = "paragraph:$paragraphSession:$index"
+
+    internal fun isParagraphPlaybackCurrent(): Boolean = currentService === this && isRun &&
+        paragraphMode && !paragraphWaitingForChapter &&
+        ReadBook.book?.bookUrl == paragraphBookUrl
+
+    internal fun paragraphIndex(id: String?): Int? {
+        val parts = id?.split(':') ?: return null
+        if (parts.size != 3 || parts[0] != "paragraph" || !paragraphMode || pause
+            || paragraphWaitingForChapter || parts[1].toLongOrNull() != paragraphSession
+            || ReadBook.book?.bookUrl != paragraphBookUrl
+        ) return null
+        return parts[2].toIntOrNull()?.takeIf { it in paragraphSpeechItems.indices }
+    }
+
+    internal fun paragraphStarted(index: Int) {
+        if (!isParagraphPlaybackCurrent()) return
+        val speech = paragraphSpeechItems.getOrNull(index) ?: return
+        val chapter = textChapter ?: return
+        nowSpeak = index
+        readAloudNumber = speech.item.canonicalPositionAt(speech.textStart)
+        pageIndex = chapter.getPageIndexByCharIndex(readAloudNumber)
+        updateReadAloudChapterIndex(chapter.chapter.index)
+        upTtsProgress(readAloudNumber)
+        val anchor = Book.ParagraphAnchor(chapter.chapter.url, speech.item.id, speech.item.chapterPosition)
+        lastStartedParagraphProgress = ParagraphProgress(
+            paragraphBookUrl, chapter.chapter.index, speech.item.chapterPosition, anchor
+        )
+        if (ReadBook.paragraphReaderVisibleSession == 0L) {
+            ReadBook.saveParagraphSpeechProgress(
+                paragraphBookUrl, chapter.chapter.index, speech.item.chapterPosition, anchor
+            )
+        }
+        if (announcedParagraphId == speech.item.id) return
+        announcedParagraphId = speech.item.id
+        if (followReadAloudPosition && ReadBook.durChapterIndex == chapter.chapter.index) {
+            val previous = ReadBook.durChapterPos
+            ReadBook.durChapterPos = speech.item.chapterPosition
+            if (previous != ReadBook.durChapterPos && ReadBook.paragraphReaderVisibleSession != 0L) {
+                ReadBook.markProgressChanged()
+            }
+            ReadBook.book?.config?.paragraphAnchor = anchor
+            ReadBook.saveRead(true)
+        }
+        postEvent(EventBus.PARAGRAPH_TTS_START, ParagraphTtsStart(
+            paragraphBookUrl, chapter.chapter.index, speech.item.id, speech.item.chapterPosition
+        ))
+    }
+
+    internal fun paragraphFinished(index: Int) {
+        if (index != nowSpeak) return
+        paragraphStartPos = 0
+        if (index == paragraphSpeechItems.lastIndex) nextChapter(auto = true)
+        else {
+            nowSpeak = index + 1
+            val next = paragraphSpeechItems[nowSpeak]
+            readAloudNumber = next.item.canonicalPositionAt(next.textStart)
+        }
+    }
+
+    private fun prepareParagraphChapter(chapter: TextChapter, position: Int, itemId: String?) {
+        waitingParagraphChapterIndex = null
+        paragraphDetachedLoadStarted = false
+        paragraphMode = true
+        paragraphWaitingForChapter = false
+        paragraphBookUrl = chapter.chapter.bookUrl
+        textChapter = chapter
+        readAloudByPage = false
+        announcedParagraphId = null
+        val items = chapter.paragraphItems
+        val startIndex = items.indexOfFirst { it.id == itemId }.takeIf { it >= 0 }
+            ?: ParagraphPosition.findItemIndex(items, position).coerceAtLeast(0)
+        val displayIndices = items.mapIndexed { index, item -> item.id to index }.toMap()
+        paragraphSpeechItems = ParagraphSpeechQueue.build(items, paragraphSpeechLimit)
+        contentList = paragraphSpeechItems.map { it.text }
+        nowSpeak = paragraphSpeechItems.indexOfFirst { (displayIndices[it.item.id] ?: -1) >= startIndex }
+            .takeIf { it >= 0 } ?: paragraphSpeechItems.size
+        paragraphStartPos = 0
+        readAloudNumber = paragraphSpeechItems.getOrNull(nowSpeak)?.let {
+            it.item.canonicalPositionAt(it.textStart)
+        } ?: position
+        pageIndex = chapter.getPageIndexByCharIndex(readAloudNumber)
+        updateReadAloudChapterIndex(chapter.chapter.index)
+        readAloudChapterStart = readAloudNumber
+    }
+
+    // Only a playback target can stop speech. A failed lookahead must leave the current queue alone.
+    private fun stopIfLoadFailed(chapter: TextChapter): Boolean {
+        if (!chapter.contentLoadFailed) return false
+        if (currentService === this && ReadBook.book?.bookUrl == chapter.chapter.bookUrl) {
+            AppLog.put("正文加载失败，已停止朗读，请刷新章节后重试", toast = true)
+            stopSelf()
+        }
+        return true
+    }
+
+    private fun newParagraphReadAloud(play: Boolean, position: Int, itemId: String?) {
+        val chapter = ReadBook.curTextChapter ?: return
+        if (!chapter.isCompleted && !chapter.contentLoadFailed) return
+        invalidateParagraphPlayback()
+        if (stopIfLoadFailed(chapter)) return
+        lastStartedParagraphProgress = null
+        restoreReadAloudFollow()
+        prepareParagraphChapter(chapter, position, itemId)
+        if (play) {
+            resumeReadAloudInternal()
+            if (nowSpeak >= contentList.size) nextChapter(auto = true) else play()
+        } else {
+            pageChanged = true
+            pauseReadAloud()
+        }
+    }
+
+    private fun seekParagraphItem(next: Boolean) {
+        val index = ParagraphSpeechQueue.adjacentItemStart(paragraphSpeechItems, nowSpeak, next)
+        if (index == null) {
+            changeParagraphChapter(next)
+            return
+        }
+        restartParagraphSession()
+        playStop()
+        nowSpeak = index
+        paragraphStartPos = 0
+        play()
+    }
+
     private data class PreparedReadAloud(
         val textChapter: TextChapter,
         val pageIndex: Int,
         val readAloudNumber: Int,
         val readAloudByPage: Boolean,
-        val contentList: List<String>,
+        val units: List<ReadAloudSpeechUnit>,
         val nowSpeak: Int,
         val readAloudChapterStart: Int,
         val paragraphStartPos: Int,
@@ -242,6 +474,7 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        currentService = this
         isRun = true
         pause = false
         chapterStopTimer.clear()
@@ -275,6 +508,17 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     fun observeLiveBus() {
+        observeEvent<Boolean>(EventBus.READ_ALOUD_FOLLOW) { following ->
+            val target = waitingParagraphChapterIndex
+            if (paragraphMode && ReadBook.book?.bookUrl == paragraphBookUrl &&
+                target != null && shouldLoadDetachedParagraphChapter(
+                    paragraphWaitingForChapter, following, paragraphDetachedLoadStarted
+                )
+            ) {
+                paragraphDetachedLoadStarted = true
+                loadSpeechChapterOnly(target)
+            }
+        }
         observeEvent<Bundle>(EventBus.READ_ALOUD_PLAY) {
             val play = it.getBoolean("play")
             val pageIndex = it.getInt("pageIndex")
@@ -295,14 +539,30 @@ abstract class BaseReadAloudService : BaseService(),
     override fun onDestroy() {
         readAloudGeneration.incrementAndGet()
         readAloudJob?.cancel()
+        paragraphSession++
+        val wasCurrentService = currentService === this
+        if (wasCurrentService) currentService = null
+        if (paragraphMode && wasCurrentService) {
+            lastStartedParagraphProgress?.let { progress ->
+                ReadBook.saveParagraphSpeechProgress(
+                    progress.bookUrl, progress.chapterIndex, progress.chapterPosition, progress.anchor
+                )
+            }
+        }
         super.onDestroy()
+        if (useWakeLock) {
+            if (wakeLock.isHeld) wakeLock.release()
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        abandonFocus()
+        unregisterReceiver(broadcastReceiver)
+        mediaSessionCompat.release()
+        unregisterPhoneStateListener(phoneStateListener)
+        // Switching engines can create the replacement before the old service is destroyed.
+        if (!wasCurrentService) return
         restoreReadAloudFollow()
         updateReadAloudChapterIndex(-1)
         readAloudChapterStart = -1
-        if (useWakeLock) {
-            wakeLock.release()
-            wifiLock?.release()
-        }
         isRun = false
         pause = true
         timeMinute = 0
@@ -310,16 +570,14 @@ abstract class BaseReadAloudService : BaseService(),
         chapterToStop = 0
         postEvent(EventBus.READ_ALOUD_DS, 0)
         postEvent(EventBus.READ_ALOUD_CHAPTER_STOP, 0)
-        abandonFocus()
-        unregisterReceiver(broadcastReceiver)
         postEvent(EventBus.ALOUD_STATE, Status.STOP)
+        if (paragraphMode) postEvent(EventBus.PARAGRAPH_TTS_STOP, ParagraphTtsStopped(
+            paragraphBookUrl, textChapter?.chapter?.index ?: -1, ReadBook.paragraphReaderVisibleSession
+        ))
         notificationManager.cancel(NotificationId.ReadAloudService)
-        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
-        mediaSessionCompat.release()
-        ReadBook.uploadProgress()
-        unregisterPhoneStateListener(phoneStateListener)
+        ReadBook.syncAloudProgress()
         upNotificationJob?.invokeOnCompletion {
-            notificationManager.cancel(NotificationId.ReadAloudService)
+            if (currentService == null) notificationManager.cancel(NotificationId.ReadAloudService)
         }
     }
 
@@ -329,6 +587,22 @@ abstract class BaseReadAloudService : BaseService(),
             return START_NOT_STICKY
         }
         when (intent.action) {
+            ReadAloud.ACTION_PARAGRAPH_PLAY -> {
+                if (intent.getStringExtra("paragraphBookUrl") != ReadBook.book?.bookUrl ||
+                    intent.getStringExtra("paragraphChapterUrl") != ReadBook.curTextChapter?.chapter?.url
+                ) return START_NOT_STICKY
+                val requestedPlay = intent.getBooleanExtra("play", true)
+                val keepState = intent.getBooleanExtra("preservePlaybackState", false) && paragraphMode
+                if (keepState && !followReadAloudPosition) return START_NOT_STICKY
+                newParagraphReadAloud(
+                    shouldPlayParagraphCommand(requestedPlay, keepState, pause),
+                    intent.getIntExtra("position", ReadBook.durChapterPos),
+                    intent.getStringExtra("itemId")
+                )
+            }
+            ReadAloud.ACTION_PARAGRAPH_CHAPTER -> changeParagraphChapter(
+                intent.getBooleanExtra("next", true)
+            )
             IntentAction.play -> newReadAloud(
                 intent.getBooleanExtra("play", true),
                 intent.getIntExtra("pageIndex", ReadBook.durPageIndex),
@@ -358,36 +632,69 @@ abstract class BaseReadAloudService : BaseService(),
         startPos: Int,
         rewindToSentenceStart: Boolean
     ) {
+        if (AppConfig.paragraphReadMode) {
+            newParagraphReadAloud(
+                play,
+                resolveParagraphPlaybackPosition(
+                    pageStartPosition = ReadBook.curTextChapter?.getReadLength(pageIndex),
+                    pageIndex = pageIndex,
+                    startPos = startPos,
+                    currentPageIndex = ReadBook.durPageIndex,
+                    currentPosition = ReadBook.durChapterPos,
+                ),
+                null,
+            )
+            return
+        }
+        paragraphSession++
+        paragraphMode = false
+        waitingParagraphChapterIndex = null
+        paragraphDetachedLoadStarted = false
+        paragraphWaitingForChapter = false
+        lastStartedParagraphProgress = null
         val generation = readAloudGeneration.incrementAndGet()
         val toLast = this@BaseReadAloudService.toLast
         readAloudJob?.cancel()
         playStop()
-        restoreReadAloudFollow()
+        val textChapter = ReadBook.curTextChapter ?: return
+        if (stopIfLoadFailed(textChapter) || !textChapter.isCompleted) return
+        // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
+        if (play) restoreReadAloudFollow()
         readAloudJob = execute(executeContext = IO) {
-            val textChapter = ReadBook.curTextChapter ?: return@execute
-            if (!textChapter.isCompleted) return@execute
-            val readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
-            val contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
-                .split("\n")
-                .filter { it.isNotEmpty() }
+            val readAloudByPage = shouldReadByPage()
+            val units = buildReadAloudSpeechUnits(textChapter, readAloudByPage)
+            if (units.isEmpty()) {
+                withContext(Main.immediate) {
+                    if (generation == readAloudGeneration.get()) {
+                        this@BaseReadAloudService.textChapter = textChapter
+                        this@BaseReadAloudService.readAloudByPage = readAloudByPage
+                        this@BaseReadAloudService.setSpeechContent(emptyList())
+                        this@BaseReadAloudService.nowSpeak = 0
+                    }
+                }
+                return@execute
+            }
             var readAloudNumber = textChapter.getReadLength(pageIndex) + startPos
             if (shouldRewindReadAloudToSentenceStart(rewindToSentenceStart, toLast)) {
                 val paragraphIndex = textChapter.getParagraphNum(readAloudNumber + 1, false) - 1
-                val paragraph = textChapter.paragraphs[paragraphIndex]
-                val sentenceStart = findReadAloudSentenceStart(
-                    paragraph.text, readAloudNumber - paragraph.chapterPosition
-                )
-                readAloudNumber = paragraph.chapterPosition + sentenceStart
+                textChapter.paragraphs.getOrNull(paragraphIndex)?.let { paragraph ->
+                    val sentenceStart = findReadAloudSentenceStart(
+                        paragraph.text, readAloudNumber - paragraph.chapterPosition
+                    )
+                    readAloudNumber = paragraph.chapterPosition + sentenceStart
+                }
             }
             if (toLast) readAloudNumber = textChapter.getLastParagraphPosition()
-            val nowSpeak = textChapter.getParagraphNum(readAloudNumber + 1, readAloudByPage) - 1
-            val pos = readAloudNumber - textChapter.getParagraphs(readAloudByPage)[nowSpeak].chapterPosition
+            val nowSpeak = units.speechUnitIndexAt(readAloudNumber)
+            val unit = units[nowSpeak]
+            val pos = (readAloudNumber - unit.chapterPosition).coerceIn(0, unit.text.length)
+            readAloudNumber = unit.chapterPosition + pos
             val prepared = PreparedReadAloud(
                 textChapter = textChapter,
                 pageIndex = textChapter.getPageIndexByCharIndex(readAloudNumber),
                 readAloudNumber = readAloudNumber,
                 readAloudByPage = readAloudByPage,
-                contentList = contentList,
+                units = units,
                 nowSpeak = nowSpeak,
                 readAloudChapterStart = readAloudNumber,
                 paragraphStartPos = pos,
@@ -400,13 +707,13 @@ abstract class BaseReadAloudService : BaseService(),
                 this@BaseReadAloudService.textChapter = prepared.textChapter
                 this@BaseReadAloudService.readAloudNumber = prepared.readAloudNumber
                 this@BaseReadAloudService.readAloudByPage = prepared.readAloudByPage
-                this@BaseReadAloudService.contentList = prepared.contentList
+                this@BaseReadAloudService.setSpeechContent(prepared.units)
                 this@BaseReadAloudService.nowSpeak = prepared.nowSpeak
                 updateReadAloudChapterIndex(prepared.textChapter.chapter.index)
                 BaseReadAloudService.readAloudChapterStart = prepared.readAloudChapterStart
                 this@BaseReadAloudService.paragraphStartPos = prepared.paragraphStartPos
                 if (prepared.consumedToLast) this@BaseReadAloudService.toLast = false
-                if (play) play() else pageChanged = true
+                if (play) play() else preparePausedPlayback()
             }
         }.onError(Main) {
             if (it !is CancellationException && generation == readAloudGeneration.get()) {
@@ -417,6 +724,10 @@ abstract class BaseReadAloudService : BaseService(),
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
+        // 听书与正文朗读互斥：朗读开始时暂停音频听书并记住其进度，不自动恢复
+        if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
+            AudioPlay.pause(this)
+        }
         if (useWakeLock) {
             wakeLock.acquire()
             wifiLock?.acquire()
@@ -428,6 +739,18 @@ abstract class BaseReadAloudService : BaseService(),
         upReadAloudNotification()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         postEvent(EventBus.ALOUD_STATE, Status.PLAY)
+    }
+
+    /**
+     * 只准备游标不发声：服务仍需报告暂停状态。
+     * 否则重建后的服务会停在 isRun=true、pause=false，首次点击播放反而触发暂停。
+     */
+    private fun preparePausedPlayback() {
+        pageChanged = true
+        pause = true
+        upReadAloudNotification()
+        upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
+        postEvent(EventBus.ALOUD_STATE, Status.PAUSE)
     }
 
     abstract fun playStop()
@@ -445,7 +768,7 @@ abstract class BaseReadAloudService : BaseService(),
         upReadAloudNotification()
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         postEvent(EventBus.ALOUD_STATE, Status.PAUSE)
-        ReadBook.uploadProgress()
+        ReadBook.syncAloudProgress()
         doDs()
     }
 
@@ -466,24 +789,82 @@ abstract class BaseReadAloudService : BaseService(),
 
     abstract fun upSpeechRate(reset: Boolean = false)
 
+    private fun shouldReadByPage() =
+        !immersiveListenActive && getPrefBoolean(PreferKey.readAloudByPage)
+
+    internal fun moveToSpeechPage(position: Int) {
+        val speech = textChapter ?: return
+        val speechPage = speech.getPageIndexByCharIndex(position)
+        if (speechPage >= 0) pageIndex = speechPage
+        val visible = ReadBook.curTextChapter ?: return
+        if (!ReadAloud.followReadAloudPosition || speech.chapter.bookUrl != visible.chapter.bookUrl ||
+            speech.chapter.url != visible.chapter.url || speech.chapter.index != visible.chapter.index ||
+            speech.chapter.index != ReadBook.durChapterIndex
+        ) return
+        // Returning to the speech position can already have moved the reader several pages.
+        val targetPageIndex = if (speech === visible) speechPage else visible.getPageIndexByCharIndex(position)
+        val moves = pendingSpeechPageMoves(ReadBook.durPageIndex, targetPageIndex)
+        for (move in 1..moves) {
+            if (!ReadBook.moveToNextPage(syncReadAloudFollow = true)) break
+            if (AppConfig.recordLog) {
+                AppLog.putDebug("$TAG moveToSpeechPage $position -> page ${ReadBook.durPageIndex}")
+            }
+        }
+    }
+
     fun upTtsProgress(progress: Int) {
         readAloudChapterStart = progress
+        // 沉浸听书前台时阅读界面处于暂停状态，此处同步朗读游标到小说阅读进度
+        if (immersiveListenActive && followReadAloudPosition && isProgressTargetCurrent()) {
+            ReadBook.durChapterPos = progress
+        }
         postEvent(EventBus.TTS_PROGRESS, progress)
     }
 
+    /**
+     * 朗读进度是否仍属于阅读界面当前这本书的这一章。
+     * 换源后章节序号可能不变，必须连书和章节一起核对，否则旧回调会写进新书。
+     */
+    private fun isProgressTargetCurrent(): Boolean {
+        val speechChapter = textChapter?.chapter ?: return false
+        if (speechChapter.index != ReadBook.durChapterIndex || speechChapter.bookUrl != ReadBook.book?.bookUrl) {
+            return false
+        }
+        val readerChapter = ReadBook.curTextChapter?.chapter
+        return canSyncSpeechProgressToReader(
+            speechBookUrl = speechChapter.bookUrl,
+            speechChapterUrl = speechChapter.url,
+            speechChapterIndex = speechChapter.index,
+            readerBookUrl = readerChapter?.bookUrl ?: ReadBook.book?.bookUrl,
+            readerChapterUrl = readerChapter?.url,
+            readerChapterIndex = readerChapter?.index ?: ReadBook.durChapterIndex,
+        )
+    }
+
+    /** Keep spoken text and its chapter anchors aligned for every read-aloud engine. */
+    internal fun setSpeechContent(units: List<ReadAloudSpeechUnit>) {
+        readAloudUnits = units
+        contentList = units.map { it.text }
+        chapterHasReadableText = contentList.any {
+            it.isNotBlank() && !it.matches(AppPattern.notReadAloudRegex)
+        }
+        consecutiveSilentChapters = if (chapterHasReadableText) 0 else consecutiveSilentChapters + 1
+    }
+
     private fun prevP() {
+        if (paragraphMode) {
+            seekParagraphItem(false)
+            return
+        }
         if (nowSpeak > 0) {
             playStop()
             do {
                 nowSpeak--
-                readAloudNumber -= contentList[nowSpeak].length + 1 + paragraphStartPos
                 paragraphStartPos = 0
-            } while (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+            } while (nowSpeak > 0 && contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+            readAloudNumber = readAloudUnits.getOrNull(nowSpeak)?.chapterPosition
+                ?: readAloudNumber
             textChapter?.let {
-                if (readAloudByPage) {
-                    val paragraphs = it.getParagraphs(true)
-                    if (!paragraphs[nowSpeak].isParagraphEnd) readAloudNumber++
-                }
                 if (readAloudNumber < it.getReadLength(pageIndex)) {
                     pageIndex--
                     ReadBook.moveToPrevPage(syncReadAloudFollow = true)
@@ -498,16 +879,21 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun nextP() {
+        if (paragraphMode) {
+            seekParagraphItem(true)
+            return
+        }
         if (nowSpeak < contentList.size - 1) {
             playStop()
-            readAloudNumber += contentList[nowSpeak].length.plus(1) - paragraphStartPos
             paragraphStartPos = 0
-            nowSpeak++
+            do {
+                nowSpeak++
+            } while (nowSpeak < contentList.lastIndex &&
+                contentList[nowSpeak].matches(AppPattern.notReadAloudRegex)
+            )
+            readAloudNumber = readAloudUnits.getOrNull(nowSpeak)?.chapterPosition
+                ?: readAloudNumber
             textChapter?.let {
-                if (readAloudByPage) {
-                    val paragraphs = it.getParagraphs(true)
-                    if (!paragraphs[nowSpeak].isParagraphEnd) readAloudNumber--
-                }
                 if (pageIndex + 1 < it.pageSize
                     && readAloudNumber >= it.getReadLength(pageIndex + 1)
                 ) {
@@ -737,6 +1123,10 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    fun refreshNotification() {
+        if (isRun) upReadAloudNotification()
+    }
+
     private fun upReadAloudNotification() {
         upNotificationJob = execute {
             try {
@@ -776,7 +1166,10 @@ abstract class BaseReadAloudService : BaseService(),
             .setContentTitle(nTitle)
             .setContentText(nSubtitle)
             .setContentIntent(
-                activityPendingIntent<ReadBookActivity>("activity")
+                activityPendingIntent(
+                    Intent(this, readAloudUiActivity ?: ReadBookActivity::class.java),
+                    "activity",
+                )
             )
             .setVibrate(null)
             .setSound(null)
@@ -843,6 +1236,10 @@ abstract class BaseReadAloudService : BaseService(),
     abstract fun aloudServicePendingIntent(actionStr: String): PendingIntent?
 
     open fun prevChapter() {
+        if (paragraphMode) {
+            changeParagraphChapter(false)
+            return
+        }
         toLast = false
         resumeReadAloudInternal()
         if (shouldSyncSpeechNavigation()) {
@@ -865,6 +1262,32 @@ abstract class BaseReadAloudService : BaseService(),
                 upReadAloudNotification()
             }
         }
+        // 沉浸听书使用自己的循环设置；普通朗读和音频听书完全不受影响
+        if (immersiveListenActive && auto) {
+            val chapterCount = ReadBook.simulatedChapterSize
+            val currentIndex = speechChapterIndex()
+            // 非末章同样按播放模式决定目标章节，随机模式不再退化成顺序播放
+            val target = resolveImmersiveAutoAdvanceChapter(
+                playMode = ImmersiveListenState.playMode,
+                currentIndex = currentIndex,
+                chapterCount = chapterCount,
+            )
+            if (chapterCount > 0 && target != null) {
+                if (target == currentIndex) {
+                    resumeReadAloudInternal()
+                    loadSpeechChapterOnly(target)
+                } else {
+                    ReadBook.openChapter(target, 0, navigation = true)
+                    ReadAloud.restoreReadAloudFollow()
+                    loadSpeechChapterOnly(target)
+                }
+                return
+            }
+        }
+        if (paragraphMode) {
+            changeParagraphChapter(true)
+            return
+        }
         AppLog.putDebug("${ReadBook.curTextChapter?.chapter?.title} 朗读结束跳转下一章并朗读")
         resumeReadAloudInternal()
         val hasNextChapter = speechChapterIndex() < ReadBook.simulatedChapterSize - 1
@@ -881,57 +1304,113 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
-    private fun speechChapterIndex(): Int {
+    internal fun speechChapterIndex(): Int {
         return textChapter?.chapter?.index ?: ReadBook.durChapterIndex
     }
 
+    private fun changeParagraphChapter(next: Boolean) {
+        val chapterIndex = speechChapterIndex() + if (next) 1 else -1
+        if (chapterIndex !in 0 until minOf(ReadBook.chapterSize, ReadBook.simulatedChapterSize)) {
+            if (next) stopSelf()
+            return
+        }
+        val visibleCanFollow = followReadAloudPosition && ReadBook.durChapterIndex == speechChapterIndex()
+        invalidateParagraphPlayback()
+        waitingParagraphChapterIndex = chapterIndex
+        paragraphDetachedLoadStarted = false
+        lastStartedParagraphProgress = null
+        // PLAY observers must see that the previous chapter's speech has already ended.
+        resumeReadAloudInternal()
+        if (visibleCanFollow) {
+            val moved = if (next) ReadBook.moveToNextChapter(true, syncReadAloudFollow = true)
+                else ReadBook.moveToPrevChapter(true, toLast = false, syncReadAloudFollow = true)
+            if (moved) return
+        }
+        paragraphDetachedLoadStarted = true
+        loadSpeechChapterOnly(chapterIndex)
+    }
+
+    /** Load a speech chapter without moving the independently browsed reading viewport. */
+    internal suspend fun loadParagraphSpeechChapter(book: Book, chapterIndex: Int): TextChapter? =
+        withContext(IO) {
+            if (ReadBook.book?.bookUrl != book.bookUrl) return@withContext null
+            val cached = withContext(Main.immediate) {
+                listOfNotNull(ReadBook.prevTextChapter, ReadBook.curTextChapter, ReadBook.nextTextChapter)
+                    .firstOrNull { it.isCompleted && it.chapter.bookUrl == book.bookUrl
+                        && it.chapter.index == chapterIndex }
+            }
+            if (cached != null) return@withContext cached
+            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+                ?: return@withContext null
+            val contentToken = BookHelp.contentSaveToken(book, chapter)
+            val source = ReadBook.bookSource?.takeIf { ReadBook.book?.bookUrl == book.bookUrl }
+            val content = BookHelp.getContent(book, chapter)?.let { ChapterLoadResult(it) }
+                ?: source?.let { CacheBook.getOrCreate(it, book).downloadResultAwait(chapter) }
+                ?: return@withContext null
+            currentCoroutineContext().ensureActive()
+            if (ReadBook.book?.bookUrl != book.bookUrl) return@withContext null
+            val (title, contents) = ReadBook.processChapterContent(book, chapter, content.text)
+            coroutineScope {
+                val loaded = ChapterProvider.getTextChapterAsync(
+                    this, book, chapter, title, contents, ReadBook.simulatedChapterSize,
+                    saveChapterData = false, contentLoadFailed = content.failed,
+                )
+                try {
+                    for (page in loaded.layoutChannel) currentCoroutineContext().ensureActive()
+                    loaded
+                } catch (error: Throwable) {
+                    loaded.cancelLayout()
+                    throw error
+                }
+            }.takeIf { ReadBook.book?.bookUrl == book.bookUrl && it.isCompleted &&
+                BookHelp.isContentSaveCurrent(contentToken) }
+        }
+
     private fun loadSpeechChapterOnly(chapterIndex: Int) {
         if (chapterIndex !in 0..<ReadBook.simulatedChapterSize) return
-        execute(executeContext = IO) {
-            val book = ReadBook.book ?: return@execute false
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
-                ?: return@execute false
-            val content = BookHelp.getContent(book, chapter)
-                ?: ReadBook.bookSource?.let { source ->
-                    CacheBook.getOrCreate(source, book).downloadAwait(chapter)
-                }
-                ?: "加载正文失败\n${if (book.isLocal) "无内容" else "没有书源"}"
-            val contentProcessor = ContentProcessor.get(book)
-            val displayTitle = chapter.getDisplayTitle(
-                contentProcessor.getTitleReplaceRules(),
-                book.getUseReplaceRule()
-            )
-            val contents = contentProcessor.getContent(book, chapter, content, includeTitle = false)
-            val nextTextChapter = ChapterProvider.getTextChapterAsync(
-                this,
-                book,
-                chapter,
-                displayTitle,
-                contents,
-                ReadBook.simulatedChapterSize
-            )
-            for (page in nextTextChapter.layoutChannel) {
-                if (page.index > 0) continue
+        val generation = readAloudGeneration.incrementAndGet()
+        readAloudJob?.cancel()
+        if (paragraphMode) {
+            paragraphSession++
+            paragraphWaitingForChapter = true
+        }
+        playStop()
+        val paragraphPlayback = paragraphMode
+        val book = ReadBook.book ?: return
+        readAloudJob = execute(executeContext = IO) {
+            val nextTextChapter = loadParagraphSpeechChapter(book, chapterIndex) ?: return@execute null
+            ensureActive()
+            nextTextChapter
+        }.onSuccess(Main) { nextTextChapter ->
+            if (generation != readAloudGeneration.get() || ReadBook.book?.bookUrl != book.bookUrl) return@onSuccess
+            if (nextTextChapter == null) {
+                stopSelf()
+                return@onSuccess
+            }
+            if (stopIfLoadFailed(nextTextChapter)) return@onSuccess
+            if (paragraphPlayback) {
+                prepareParagraphChapter(nextTextChapter, 0, null)
+                if (pause) pageChanged = true
+                else if (contentList.isEmpty()) nextChapter(auto = true) else play()
+                return@onSuccess
             }
             textChapter = nextTextChapter
-            updateReadAloudChapterIndex(chapter.index)
-            readAloudChapterStart = 0
-            pageIndex = 0
-            readAloudNumber = 0
+            updateReadAloudChapterIndex(chapterIndex)
+            readAloudByPage = shouldReadByPage()
+            setSpeechContent(buildReadAloudSpeechUnits(nextTextChapter, readAloudByPage))
+            readAloudNumber = readAloudUnits.firstOrNull()?.chapterPosition ?: 0
+            readAloudChapterStart = readAloudNumber
+            pageIndex = nextTextChapter.getPageIndexByCharIndex(readAloudNumber)
             nowSpeak = 0
             paragraphStartPos = 0
-            contentList = nextTextChapter.getNeedReadAloud(0, readAloudByPage, 0)
-                .split("\n")
-                .filter { it.isNotEmpty() }
-            contentList.isNotEmpty()
-        }.onSuccess(Main) { canContinue ->
-            if (canContinue) {
-                upTtsProgress(0)
+            if (contentList.isNotEmpty()) {
+                upTtsProgress(readAloudNumber)
                 play()
             } else {
                 stopSelf()
             }
         }.onError(Main) {
+            if (generation != readAloudGeneration.get() || it is CancellationException) return@onError
             AppLog.put("加载朗读下一章出错\n${it.localizedMessage}", it, true)
             stopSelf()
         }

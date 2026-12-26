@@ -2,14 +2,66 @@ package io.legado.app.help.book
 
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.data.entities.Book
+import io.legado.app.help.webDavExportUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class BookExportFileNameTest {
+
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun cleansEachDirectoryAndFileWithoutChangingNormalPunctuation() {
+        assertEquals("chapter", normalizeExportFileName("..", fallback = "chapter"))
+        assertEquals("book.txt", normalizeExportFileName("\u0000 . \u007F", ".txt"))
+        assertEquals("前 后.txt", normalizeExportFileName(" 前 \r\n\t\u2028 后... ", "txt"))
+        assertEquals("a b#%+.[2].epub", normalizeExportFileName("a b#%+.[2]", "epub"))
+        assertEquals("CON_.txt", normalizeExportFileName("CON", "txt"))
+        assertEquals("lPt9_.v1.pdf", normalizeExportFileName("lPt9.v1", "pdf"))
+        assertEquals("COM10", normalizeExportFileName("COM10"))
+
+        val folder = File(temporary.root, normalizeExportFileName("../书_作\\者")).resolve("images")
+            .resolve(normalizeExportFileName("..", fallback = "chapter"))
+        assertTrue(folder.mkdirs())
+        assertEquals(File(temporary.root, "_书_作_者/images/chapter").canonicalFile, folder.canonicalFile)
+        val bookmark = File(temporary.root, normalizeExportFileName("bookmark-书/名 作\u0000者", "json"))
+        bookmark.writeText("[]")
+        assertEquals("[]", File(temporary.root, "bookmark-书_名 作者.json").readText())
+    }
+
+    @Test
+    fun webDavExportEncodesTheFileNameOnceWithoutChangingTheDirectory() {
+        val directory = "https://dav.example/dav/a%20b/books/"
+        val fileName = "书#1+2 %2F,{} [1].epub"
+        val url = webDavExportUrl(directory, fileName).toHttpUrl()
+        assertEquals(listOf("dav", "a b", "books", fileName), url.pathSegments)
+        assertNull(url.fragment)
+        assertNull(url.query)
+    }
+
+    @Test
+    fun longUnicodeExportsKeepVolumeAndExtensionWithoutClobberingSimilarNames() {
+        val title = "📚".repeat(50) + "甲" + "书".repeat(50)
+        val book = Book(name = title, author = "作者")
+        val first = book.getExportFileName("epub", 1, null)
+        val second = book.getExportFileName("epub", 2, null)
+        val other = book.copy(name = title.replace('甲', '乙')).getExportFileName("epub", 1, null)
+        assertTrue(first.endsWith(" [1].epub"))
+        assertTrue(second.endsWith(" [2].epub"))
+        assertEquals(first, book.getExportFileName("epub", 1, null))
+        listOf(first, second, other).forEach { name ->
+            assertTrue(name.encodeToByteArray().size <= 200)
+            assertFalse(name.contains('\uFFFD'))
+            assertTrue(File(temporary.root, name).createNewFile())
+        }
+    }
 
     @Test
     fun `normalizes reserved characters in ordinary default export name`() {
@@ -55,7 +107,7 @@ class BookExportFileNameTest {
         val book = Book(name = "书/名", author = "作|者")
         val expected = "书_名 作者：作_者 [2].epub"
 
-        listOf("null", "undefined", "''", "'   '").forEach { script ->
+        listOf("null", "undefined", "''", "'   '", "'..'", "'\\u0000'").forEach { script ->
             assertEquals(expected, book.getExportFileName("epub", 2, script))
         }
     }

@@ -5,7 +5,9 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.view.View
 import androidx.appcompat.widget.PopupMenu
+import androidx.appcompat.widget.Toolbar
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,9 +17,11 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.DictRule
 import io.legado.app.data.entities.HighlightRule
 import io.legado.app.data.entities.HighlightRuleFile
+import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.help.config.ReplacePreviewConfig
+import io.legado.app.ui.book.read.config.SpeakEngineDialog
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleAdapter
 import io.legado.app.ui.dict.rule.DictRuleActivity
@@ -166,21 +170,89 @@ class RuleSelectionShareTest {
         }
     }
 
-    @Suppress("DEPRECATION")
+    @Test
+    fun selectedSpeechEngineFollowsItsIdAfterReorderingAndSharesIndependentJsonFiles() {
+        val first = HttpTTS(id = 41L, name = "测试/语音", url = "https://example.invalid/first")
+        val second = first.copy(id = 42L, url = "https://example.invalid/second")
+        val third = first.copy(id = 43L, url = "https://example.invalid/third")
+        ShareCapture().use { capture ->
+            ActivityScenario.launch(HighlightRuleActivity::class.java).use { scenario ->
+                lateinit var dialog: SpeakEngineDialog
+                scenario.onActivity {
+                    dialog = SpeakEngineDialog()
+                    dialog.showNow(it.supportFragmentManager, "share-tts")
+                }
+                fun share(selected: HttpTTS, other: HttpTTS): Uri {
+                    scenario.onActivity {
+                        val root = dialog.requireView()
+                        val list = root.findViewById<RecyclerView>(R.id.recycler_view)
+                        val adapter = list.adapter as SpeakEngineDialog.Adapter
+                        // Use only fixture rows. Move the selection before the next layout.
+                        adapter.setItems(listOf(selected, other, third))
+                        val position = adapter.getHeaderCount()
+                        val row = adapter.createViewHolder(list, adapter.getItemViewType(position))
+                        adapter.bindViewHolder(row, position)
+                        assertTrue(row.itemView.findViewById<View>(R.id.cb_name).performClick())
+                        adapter.setItems(listOf(other, selected, third))
+                        val menu = root.findViewById<Toolbar>(R.id.tool_bar).menu
+                        assertTrue(menu.performIdentifierAction(R.id.menu_share_selected, 0))
+                    }
+                    return capture.awaitUri("application/json")
+                }
+                val one = share(first, second)
+                val two = share(second, first)
+                assertTrue(one != two)
+                // Read the first URI only after publishing the second identically named engine.
+                assertEquals(first, HttpTTS.fromJson(readShare(one)).getOrThrow())
+                assertEquals(second, HttpTTS.fromJson(readShare(two)).getOrThrow())
+            }
+        }
+    }
+
+    private fun readShare(uri: Uri) =
+        context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+
+    private inner class ShareCapture : Instrumentation.ActivityMonitor(), AutoCloseable {
+        private val chooser = AtomicReference<Intent?>()
+        private val files = mutableListOf<File>()
+
+        init { instrumentation.addMonitor(this) }
+
+        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+            if (intent.action != Intent.ACTION_CHOOSER) return null
+            chooser.set(intent)
+            return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+        }
+
+        fun assertNoShare() {
+            assertNull("Empty selection must not launch a share", chooser.get())
+        }
+
+        @Suppress("DEPRECATION")
+        fun awaitUri(type: String): Uri {
+            val deadline = SystemClock.uptimeMillis() + 15000
+            while (chooser.get() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+            val intent = checkNotNull(chooser.getAndSet(null)) { "No file share intent" }
+                .getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            val uri = checkNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            uri.lastPathSegment?.let { files.add(File(context.cacheDir, it)) }
+            assertEquals(Intent.ACTION_SEND, intent.action)
+            assertEquals(type, intent.type)
+            assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            assertEquals("content", uri.scheme)
+            return uri
+        }
+
+        override fun close() {
+            instrumentation.removeMonitor(this)
+            files.forEach { it.delete() }
+        }
+    }
+
     private fun <T : Activity> shareSelection(
         activityClass: Class<T>, menuResource: Int, select: (T) -> Boolean,
     ): String {
-        val chooser = AtomicReference<Intent?>()
-        val monitor = object : Instrumentation.ActivityMonitor() {
-            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                if (intent.action != Intent.ACTION_CHOOSER) return null
-                chooser.set(intent)
-                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-            }
-        }
-        instrumentation.addMonitor(monitor)
-        var sharedUri: Uri? = null
-        try {
+        ShareCapture().use { capture ->
             ActivityScenario.launch(activityClass).use { scenario ->
                 fun clickShare(activity: T) {
                     val popup = PopupMenu(activity, activity.findViewById(android.R.id.content))
@@ -190,7 +262,7 @@ class RuleSelectionShareTest {
                 }
                 scenario.onActivity(::clickShare)
                 instrumentation.waitForIdleSync()
-                assertNull("Empty selection must not launch a share", chooser.get())
+                capture.assertNoShare()
                 val deadline = SystemClock.uptimeMillis() + 15000
                 var selected = false
                 while (!selected && SystemClock.uptimeMillis() < deadline) {
@@ -199,22 +271,8 @@ class RuleSelectionShareTest {
                 }
                 assertTrue("Selected fixture was not loaded", selected)
                 scenario.onActivity(::clickShare)
-                while (chooser.get() == null && SystemClock.uptimeMillis() < deadline) {
-                    SystemClock.sleep(50)
-                }
-                val intent = checkNotNull(chooser.get()) { "No file share intent" }
-                    .getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
-                assertEquals(Intent.ACTION_SEND, intent.action)
-                assertEquals("text/*", intent.type)
-                assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-                val uri = checkNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-                sharedUri = uri
-                assertEquals("content", uri.scheme)
-                return context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                return readShare(capture.awaitUri("text/*"))
             }
-        } finally {
-            instrumentation.removeMonitor(monitor)
-            sharedUri?.lastPathSegment?.let { File(context.cacheDir, it).delete() }
         }
     }
 }

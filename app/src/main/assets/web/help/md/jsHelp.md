@@ -998,7 +998,7 @@ function getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page) {
 - `getReviewSummary(chapter, book)` 返回数组，每项包含 `paraIndex`（正文段落序号，`-1` 表示章节标题）、`count`（评论数）和可选的
   `paraData`。`count` 小于等于 0 的条目不会显示图标；缺少 `paraData` 时默认使用段落序号字符串。
 - `getReviewDetail(chapter, book, paraIndex, paraData, page)` 返回 `{items, nextPageUrl}`。每项的 `content` 必填，
-  可返回文本或 `{text, replyToName, img, audio, time, likeCount, replyCount}`；`badge` 可返回字符串或字符串数组。其他可选字段包括
+  可返回文本或 `{text, replyToId, replyToName, img, audio, time, likeCount, replyCount}`；`badge` 可返回字符串或字符串数组。其他可选字段包括
   `id`、`name`、`avatar` 和递归 `replies`；缺少可显示内容的条目会被忽略，递归回复会在界面中按顺序展示。
 - `nextPageUrl` 只是是否继续请求的信号，不会作为 URL 使用。返回任意非空值表示还有下一页，返回 `null` 或省略表示结束；
   下一次调用会把 `page` 加一。
@@ -1006,7 +1006,9 @@ function getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page) {
   `reviewId` 是主评论的非空 `id`，且详情项需要提供正数 `replyCount` 才会显示加载入口。页面从 `1` 开始，
   返回首批回复，空数组表示没有更多回复。声明该函数时详情项不要内嵌 `replies`；未声明时仍可使用内嵌回复。
   它必须与上述两个段评函数一起声明。
-- `id` 和 `reviewId` 是不透明字符串。超过 JavaScript 安全整数范围的数字 ID 必须在 `JSON.parse` 前保留为字符串；
+- 回复的 `content.replyToId` 可填直接被回复的评论 `id`。Android 阅读器会在同一条主评论下把回复排到对应的评论后面。
+  书源提供的 `replyToName` 优先显示。省略时，阅读器仅在找到对应评论后补上昵称。
+- `id`、`reviewId` 和 `replyToId` 是不透明字符串。超过 JavaScript 安全整数范围的数字 ID 必须在 `JSON.parse` 前保留为字符串；
   一旦被 `JSON.parse` 舍入，应用无法恢复原值。
 - 段评函数异常会记录到日志，详情加载错误同时显示在弹窗中；返回空数组表示没有内容。
 

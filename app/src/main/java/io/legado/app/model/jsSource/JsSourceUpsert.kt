@@ -3,7 +3,6 @@ package io.legado.app.model.jsSource
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
-import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.model.SharedJsScope
@@ -74,11 +73,9 @@ object JsSourceUpsert {
                     if (it.bookSourceUrl != source.bookSourceUrl) {
                         SourceHelp.deleteBookSource(it.bookSourceUrl)
                         concurrentRecordMap.remove(it.bookSourceUrl)
-                    } else {
-                        appDb.bookSourceDao.delete(it)
-                        SourceConfig.removeSource(it.bookSourceUrl)
                     }
                 }
+                // 同址由 Room 在事务中替换记录，保留用户的换源评分。
                 appDb.bookSourceDao.insert(source)
                 concurrentRecordMap.remove(source.bookSourceUrl)
                 source

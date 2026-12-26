@@ -8,6 +8,7 @@ import io.legado.app.ui.association.VerificationCodeActivity
 import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.utils.isMainThread
 import io.legado.app.utils.startActivity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import splitties.init.appCtx
@@ -148,7 +149,7 @@ internal fun verificationFlightKey(
  */
 object SourceVerificationHelp {
 
-    private class VerificationAttempt(val waiter: Thread) {
+    private class VerificationAttempt(val waiter: Thread, val job: Job?) {
         val result = AtomicReference<Pair<String, String>?>(null)
         var closeUi: (() -> Unit)? = null
     }
@@ -159,11 +160,21 @@ object SourceVerificationHelp {
     private val verificationAttempts = ConcurrentHashMap<String, VerificationAttempt>()
     private val verificationUiLock = ReentrantLock()
 
-    internal fun registerVerificationAttempt(waiter: Thread): String {
+    // 启动验证页前先登记所属请求。页面还没有 onCreate，阅读页就可能先失焦。
+    internal fun registerVerificationAttempt(waiter: Thread, job: Job? = null): String {
         val key = UUID.randomUUID().toString()
-        verificationAttempts[key] = VerificationAttempt(waiter)
+        verificationAttempts[key] = VerificationAttempt(waiter, job)
         return key
     }
+
+    internal fun isAwaitingVerification(request: Job): Boolean =
+        verificationAttempts.values.any { attempt ->
+            attempt.job?.let { request.containsJob(it) } == true
+        }
+
+    // 规则可能在 withContext 等子协程里调用验证。
+    private fun Job.containsJob(target: Job): Boolean =
+        this === target || children.any { it.containsJob(target) }
 
     internal fun attachVerificationUi(
         verificationResultKey: String?,
@@ -291,7 +302,9 @@ object SourceVerificationHelp {
         coroutineContext: CoroutineContext?,
     ): Pair<String, String> {
         val sourceKey = source.getKey()
-        val verificationResultKey = registerVerificationAttempt(Thread.currentThread())
+        val verificationResultKey = registerVerificationAttempt(
+            Thread.currentThread(), coroutineContext?.get(Job)
+        )
         try {
             if (!useBrowser) {
                 appCtx.startActivity<VerificationCodeActivity> {

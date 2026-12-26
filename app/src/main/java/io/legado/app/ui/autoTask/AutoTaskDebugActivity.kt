@@ -44,14 +44,14 @@ class AutoTaskDebugActivity : BaseActivity<ActivityAutoTaskDebugBinding>(), Debu
         output.clear()
         binding.tvOutput.text = ""
         binding.progress.isVisible = true
-        val sourceUrl = AutoTask.buildSource(current).bookSourceUrl
+        val sourceUrl = "${AutoTask.SOURCE_KEY}:${current.id}"
         if (!Debug.startSimpleDebug(this, sourceUrl)) {
             binding.progress.isVisible = false
             toastOnUi(R.string.auto_task_debug_busy)
             return
         }
         debugJob = lifecycleScope.launch(Dispatchers.IO) {
-            val result = AutoTaskRunner.runTask(this@AutoTaskDebugActivity, current, persist = false)
+            val result = AutoTaskRunner.runTask(this@AutoTaskDebugActivity, current)
             withContext(Dispatchers.Main) {
                 appendLine(result.log)
                 binding.progress.isVisible = false

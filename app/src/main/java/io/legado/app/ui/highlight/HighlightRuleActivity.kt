@@ -22,6 +22,7 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.association.ImportHighlightRuleDialog
+import io.legado.app.ui.association.showImportHighlightRuleDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.highlight.edit.HighlightRuleEditDialog
 import io.legado.app.ui.widget.SelectActionBar
@@ -124,6 +125,10 @@ class HighlightRuleActivity :
             }
             return true
         }
+        if (item.itemId == R.id.menu_import_network) {
+            showImportHighlightRuleUrlAlert()
+            return true
+        }
         if (item.itemId == R.id.menu_export_all) {
             exportRules(allRules)
             return true
@@ -169,6 +174,21 @@ class HighlightRuleActivity :
                 viewModel.delete(*adapter.selection.toTypedArray())
                     .onSuccess { ReadBook.upHighlightRules() }
             }
+        }
+    }
+
+    @android.annotation.SuppressLint("InflateParams")
+    private fun showImportHighlightRuleUrlAlert() {
+        alert(titleResource = R.string.import_network) {
+            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
+                editView.hint = "url/json"
+            }
+            customView { alertBinding.root }
+            okButton {
+                val source = alertBinding.editView.text?.toString()?.trim()
+                if (!source.isNullOrBlank()) showImportHighlightRuleDialog(source)
+            }
+            cancelButton()
         }
     }
 

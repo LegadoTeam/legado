@@ -21,6 +21,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.databinding.FragmentRssArticlesBinding
 import io.legado.app.databinding.ViewLoadMoreBinding
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.rss.read.ReadRss
@@ -73,8 +74,13 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         viewModel.init(arguments)
-        initView()
-        initData()
+        viewLifecycleOwner.lifecycleScope.launch {
+            // 进程重建时，系统可能先恢复文章页，再完成订阅源查询。
+            activityViewModel.sourceReady.await()
+            initView()
+            initData()
+            adapter.upResumed(isResumed)
+        }
     }
 
     private fun initView() = binding.run {
@@ -156,6 +162,10 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
                 }
             }
         })
+        // 恢复已有的搜索页时继续原请求、结果或重试状态，进程重建才重新请求第一页。
+        if (viewModel.searchKey != null &&
+            (viewModel.isLoading || viewModel.loadResultLiveData.value != null)
+        ) return@run
         if (isPreload) {
             refreshLayout.post {
                 refreshLayout.isRefreshing = true
@@ -180,7 +190,7 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
         val rssUrl = activityViewModel.url ?: return
         articlesFlowJob?.cancel()
         articlesFlowJob = viewLifecycleOwner.lifecycleScope.launch {
-            appDb.rssArticleDao.flowByOriginSort(rssUrl, viewModel.sortName)
+            viewModel.articles(rssUrl)
                 .catch {
                     AppLog.put("订阅文章界面获取数据失败\n${it.localizedMessage}", it)
                 }.flowOn(IO).collect { newList ->
@@ -212,7 +222,7 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
                             }
                         }, true)
                     }
-                    delay(200) // 200毫秒防抖
+                    if (viewModel.searchKey == null) delay(200) // 分类缓存更新防抖
                 }
         }
     }
@@ -220,12 +230,12 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     override fun onResume() {
         super.onResume()
         isResumed = true
-        adapter.upResumed(isResumed)
+        if (activityViewModel.rssSource != null) adapter.upResumed(isResumed)
     }
 
     override fun onPause() {
         isResumed = false
-        adapter.upResumed(isResumed)
+        if (activityViewModel.rssSource != null) adapter.upResumed(isResumed)
         super.onPause()
     }
 
@@ -276,6 +286,18 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
 
     override fun readRss(rssArticle: RssArticle) {
         fullRefresh = false //read会触发数据库更新,此时进行差异化更新
-        ReadRss.readRss(this, rssArticle, activityViewModel.rssSource)
+        val source = activityViewModel.rssSource
+        if (viewModel.searchKey == null || rssArticle.type != 0) {
+            ReadRss.readRss(this, rssArticle, source)
+            return
+        }
+        // 正文页和历史重读按分类查找描述和规则变量，只缓存点开的文章。
+        Coroutine.async(viewLifecycleOwner.lifecycleScope) {
+            appDb.rssArticleDao.cacheSearchArticle(rssArticle)
+        }.onSuccess { article ->
+            ReadRss.readRss(this@RssArticlesFragment, article, source)
+        }.onError {
+            AppLog.put("缓存订阅搜索文章失败", it, true)
+        }
     }
 }

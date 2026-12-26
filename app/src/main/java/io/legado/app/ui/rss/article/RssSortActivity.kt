@@ -5,6 +5,7 @@ package io.legado.app.ui.rss.article
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -35,6 +36,7 @@ import io.legado.app.ui.widget.dialog.VariableDialog
 import io.legado.app.utils.*
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.viewpager.widget.ViewPager
@@ -48,16 +50,13 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     private val adapter by lazy { TabFragmentPageAdapter() }
     private var sortUrls: List<Pair<String, String>>? = null
     private val sortList = mutableListOf<Pair<String, String>>()
-    private val fragmentMap = hashMapOf<String, Fragment>()
+    private var fragmentsJob: Job? = null
     private val orientation by lazy { resources.configuration.orientation }
     private val editSourceResult = registerForActivityResult(
         StartActivityContract(RssSourceEditActivity::class.java)
     ) {
         if (it.resultCode == RESULT_OK) {
-            viewModel.initData(intent) {
-                sortUrls = null
-                upFragments()
-            }
+            initSource()
         }
     }
 
@@ -124,10 +123,10 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             text = title
             gravity = Gravity.CENTER
             textSize = 14f
-            background = createTabBackground(accentColor, context)
+            background = createTabBackground(accentColor, this@RssSortActivity)
             setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
             tag = position
-            setTextColor(context.getCompatColor( R.color.primaryText))
+            setTextColor(createTabTextColors())
             // 宽度自适应内容
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -136,11 +135,20 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 marginEnd = 6.dpToPx()
             }
             setOnClickListener {
-                setTextColor(context.getCompatColor(R.color.secondaryText)) //点击变色
                 binding.viewPager.currentItem = position
                 updateTabSelection(position)
             }
         }
+    }
+
+    private fun createTabTextColors(): ColorStateList {
+        return ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_selected),
+                intArrayOf(),
+            ),
+            intArrayOf(accentColor, this@RssSortActivity.getCompatColor(R.color.primaryText)),
+        )
     }
 
     private fun createTabBackground(accentColor: Int, context: Context): Drawable {
@@ -206,9 +214,15 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent) // 更新当前intent
-        // 重新初始化数据，复用时重建
+        initSource()
+    }
+
+    private fun initSource() {
+        fragmentsJob?.cancel()
+        sortUrls = null
         viewModel.initData(intent) {
             upFragments()
+            invalidateOptionsMenu()
         }
     }
 
@@ -219,14 +233,13 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 updateTabSelection(position)
             }
         })
-        viewModel.initData(intent) {
-            upFragments()
+        if (savedInstanceState?.containsKey("SEARCH_KEY") == true) {
+            intent.putExtra("key", savedInstanceState.getString("SEARCH_KEY"))
         }
+        initSource()
         onBackPressedDispatcher.addCallback(this) { //监听返回
             if (viewModel.searchKey != null) {
-                // 退出搜索
-                viewModel.searchKey = null
-                upFragments()
+                clearSearch()
                 return@addCallback
             }
             finish()
@@ -248,6 +261,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("CURRENT_POSITION", binding.viewPager.currentItem)
+        outState.putString("SEARCH_KEY", intent.getStringExtra("key"))
     }
 
     // 恢复状态
@@ -261,7 +275,6 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     // 在onDestroy中释放资源
     override fun onDestroy() {
         super.onDestroy()
-        fragmentMap.clear()
         tabScrollViews.clear()
         tabRows.clear()
     }
@@ -276,19 +289,30 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             if (hasSearchUrl) {
                 (actionView as? SearchView)?.apply {
                     isSubmitButtonEnabled = true
+                    viewModel.searchKey?.let {
+                        isIconified = false
+                        setQuery(it, false)
+                        clearFocus()
+                    }
                     setOnQueryTextListener(object : SearchView.OnQueryTextListener {
                         override fun onQueryTextSubmit(query: String): Boolean {
+                            val key = query.trim().takeIf { it.isNotEmpty() } ?: return true
+                            viewModel.searchKey = key
+                            this@RssSortActivity.intent.putExtra("key", key)
                             clearFocus()
-                            start(this@RssSortActivity ,null,source.sourceUrl, query)
+                            upFragments()
                             return true
                         }
 
                         override fun onQueryTextChange(newText: String): Boolean {
+                            if (newText.isBlank() && viewModel.searchKey != null) {
+                                clearSearch(collapse = false)
+                            }
                             return false
                         }
                     })
                     setOnQueryTextFocusChangeListener { _, hasFocus ->
-                        if (!hasFocus) {
+                        if (!hasFocus && viewModel.searchKey == null) {
                             isIconified = true
                         }
                     }
@@ -296,6 +320,18 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             }
         }
         return super.onCompatCreateOptionsMenu(menu)
+    }
+
+    private fun clearSearch(collapse: Boolean = true) {
+        viewModel.searchKey = null
+        intent.removeExtra("key")
+        if (collapse) {
+            (binding.titleBar.menu.findItem(R.id.menu_search)?.actionView as? SearchView)?.apply {
+                setQuery("", false)
+                isIconified = true
+            }
+        }
+        upFragments()
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
@@ -323,9 +359,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             }
 
             R.id.menu_clear -> {
-                viewModel.url?.let {
-                    viewModel.clearArticles()
-                }
+                if (viewModel.searchKey != null) clearSearch() else viewModel.clearArticles()
             }
 
             R.id.menu_switch_layout -> {
@@ -339,7 +373,8 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     }
 
     private fun upFragments() {
-        lifecycleScope.launch {
+        fragmentsJob?.cancel()
+        fragmentsJob = lifecycleScope.launch {
             val source = viewModel.rssSource ?: return@launch
             if (viewModel.searchKey != null) {
                 sortList.apply {
@@ -371,6 +406,10 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 return@launch
             }
             if (sortUrls == null) {
+                if (sortList.isNotEmpty()) {
+                    sortList.clear()
+                    upFragmentsView()
+                }
                 sortUrls = source.sortUrls()
             }
             sortUrls?.let { urls ->
@@ -385,9 +424,8 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     }
     private fun upFragmentsView() {
         if (sortList.size == 1) {
-            sortList.first().first.takeIf { it.isNotEmpty() }?.let {
-                binding.titleBar.title = viewModel.searchKey ?: it
-            }
+            binding.titleBar.title = viewModel.searchKey
+                ?: sortList.first().first.ifBlank { viewModel.sourceName }
             binding.tabsContainer.gone()
         } else {
             binding.titleBar.title = viewModel.sourceName
@@ -443,12 +481,6 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
 
         override fun getCount(): Int {
             return sortList.size
-        }
-
-        override fun instantiateItem(container: ViewGroup, position: Int): Any {
-            val fragment = super.instantiateItem(container, position) as Fragment
-            fragmentMap[sortList[position].first] = fragment
-            return fragment
         }
     }
 

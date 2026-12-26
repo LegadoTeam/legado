@@ -111,4 +111,4 @@ body:
     id: additions
     attributes:
       label: 其他信息
-      description: Web 问题请补充服务部署方式；仅特定书源出现时请说明是否可公开复现。
+      description: Web 问题请补充服务部署方式；仅特定书源出现时请说明是否可公开复现。如采用了 AI 起草的内容，请在此简述用途。

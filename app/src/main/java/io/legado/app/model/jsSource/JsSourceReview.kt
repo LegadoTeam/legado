@@ -170,6 +170,7 @@ internal object JsSourceReview {
             avatar = item.optString("avatar")?.let { NetworkUtils.getAbsoluteURL(baseUrl, it) },
             name = item.optString("name"),
             replyToName = protocol?.replyToName,
+            replyToId = protocol?.replyToId,
             badges = item.optStrings("badge")
                 .flatMap { ReviewRuleParser.splitBadgeValue(it) }
                 .distinct(),

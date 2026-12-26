@@ -1,5 +1,6 @@
 package io.legado.app.help.storage
 
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,6 +75,7 @@ class BackupMediaTest {
                 "coverRule.json",
                 "readRecord.json",
                 "searchHistory.json",
+                "readingFonts.json",
                 "readConfig.json",
                 "shareReadConfig.json",
                 "themeConfig.json",
@@ -82,6 +84,36 @@ class BackupMediaTest {
             ),
             allFiles,
         )
+    }
+
+    @Test
+    fun readingFontsCanBeSelectedWithoutSettings() {
+        assertEquals(listOf("readingFonts.json"), selectedBackupFileNames { it == "backupReadingFonts" })
+    }
+
+    @Test
+    fun readingFontsOnlyIncludeDirectSupportedFilesWithAManifest() = withTempDirectory { root ->
+        val fonts = root.resolve("font").apply { mkdirs() }
+        fonts.resolve("body.ttf").writeText("123")
+        fonts.resolve("Title.OTF").writeText("45")
+        fonts.resolve(".hidden.ttf").writeText("hidden")
+        fonts.resolve("partial.part").writeText("unrelated")
+        fonts.resolve("nested").apply { mkdirs() }.resolve("another.ttf").writeText("nested")
+        assertEquals(0L, requiredReadingFontBytes(root))
+        root.resolve(readingFontManifest).writeText("[]")
+        assertEquals(5L, requiredReadingFontBytes(root))
+    }
+
+    @Test
+    fun readingFontRemappingPreservesUnrelatedPathsAndUnknownStyleFields() {
+        val old = "/old/files/font/正文.ttf"
+        val new = "/new/files/font/正文 (1).ttf"
+        val json = """{"textFont":"$old","titleFont":"content://external/正文.ttf","fontPath":"$old","other":"$old"}"""
+        val restored = JsonParser.parseString(remapReadingFonts(json, mapOf(old to new))).asJsonObject
+        assertEquals(new, restored["textFont"].asString)
+        assertEquals(new, restored["fontPath"].asString)
+        assertEquals("content://external/正文.ttf", restored["titleFont"].asString)
+        assertEquals(old, restored["other"].asString)
     }
 
     @Test

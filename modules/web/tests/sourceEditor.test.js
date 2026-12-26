@@ -88,39 +88,36 @@ test('keeps source editor state and mobile controls reachable', () => {
   )
 })
 
-test('keeps a validated source token after debug transport errors', () => {
+test('search and debugging use the same checked socket and release loading on cancellation', () => {
   const debugView = readSource('components/SourceDebug.vue')
   const api = readSource('api/api.ts')
-  const axios = readSource('api/axios.ts')
-  const debugApi = api.slice(
-    api.indexOf('const debug = async'),
-    api.indexOf('const getProxyCoverUrl'),
-  )
+  const shelf = readSource('views/BookShelf.vue')
 
   assert.match(debugView, /await API\.saveSource[\s\S]*await API\.debug/)
-  assert.doesNotMatch(debugApi, /clearSourceApiToken/)
-  assert.match(axios, /'saveBookSource'[\s\S]*'saveRssSource'/)
-  assert.match(
-    axios,
-    /errorMsg\.includes\('访问令牌'\)[\s\S]*clearSourceApiToken\(\)/,
-  )
+  assert.match(debugView, /await API\.debug[\s\S]*catch \(e\) \{\s*store\.debugFinish\(\)/)
+  assert.match(shelf, /API\.search\([\s\S]*\.catch\(error => \{\s*closeLoading\(\)\s*isSearching.value = false/)
+  assert.equal(api.match(/await openSocket\(/g).length, 2)
+  assert.match(api, /assertServiceSocket\(url, location\)[\s\S]*await pageAccess.getToken\(\)[\s\S]*new WebSocket\(url, socketProtocols\(token\)\)/)
+  assert.match(api, /pageAccess\.invalidate[\s\S]*checkSession\(\)/)
 })
 
-test('skips source tokens only when the server disables protection', () => {
-  const token = readSource('api/sourceToken.ts')
-  const api = readSource('api/api.ts')
+test('checks settings on demand and keeps strict operations separate from page tokens', () => {
+  const session = readSource('api/session.ts')
   const axios = readSource('api/axios.ts')
+  const shelf = readSource('views/BookShelf.vue')
 
-  assert.match(token, /getJsSourceApiTokenRequired/)
-  assert.match(token, /cache: 'no-store'/)
-  assert.match(token, /if \(!response\.ok\) return true/)
-  assert.match(token, /catch \{\s*return true\s*\}/)
-  assert.match(token, /if \(!\(await isSourceApiTokenRequired\(\)\)\) return undefined/)
-  assert.match(
-    token,
-    /token \? \['legado', sourceApiTokenWebSocketProtocol\(token\)\] : \['legado'\]/,
-  )
-  assert.match(axios, /if \(token\) config\.headers\.set\('X-Legado-Token', token\)/)
-  assert.match(api, /token: string \| undefined/)
-  assert.match(api, /sourceApiTokenWebSocketProtocols\(token\)/)
+  assert.match(session, /headers.get\('X-Legado-Web-Login'\) === 'true'/)
+  assert.match(session, /if \(webLoginEnabled.value\) return 'login'/)
+  assert.match(session, /status === 401.*location\.replace\('\/login'\)/)
+  assert.match(axios, /url.origin !== location.origin/)
+  assert.match(axios, /strictPaths.has\(url.pathname\)[\s\S]*ElMessageBox.prompt[\s\S]*else if \(tokenPaths.has\(url.pathname\)\)/)
+  assert.match(axios, /'\/deleteRssSources'/)
+  assert.match(axios, /'\/saveRssSource'/)
+  assert.match(axios, /mode: 'same-origin', redirect: 'error'/)
+  assert.match(axios, /config.headers.set\('X-Legado-Token'/)
+  assert.doesNotMatch(axios + session + readSource('api/pageAccess.js'), /Storage\.setItem/)
+  assert.match(shelf, /v-if="webLoginEnabled" method="post" action="\/logout"/)
+  assert.match(shelf, /location.assign\(`\$\{url.origin\}\/`\)/)
+  assert.match(readSource('components/SourceCheckControls.vue'), /!report && !\(await pageAccess.canPoll\(\)\)/)
+  assert.doesNotMatch(readSource('views/SourceEditor.vue'), /requestSourceApiToken/)
 })

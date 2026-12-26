@@ -35,18 +35,21 @@ class AudioCachePolicyTest {
     }
 
     @Test
-    fun `file name is safe and round trips stable key`() {
-        val key = AudioCacheKey.from("chapter/42", "ignored")
-        val fileName = AudioCachePolicy.buildFileName(
-            chapterIndex = 12,
-            key = key,
-            chapterTitle = " bad:/title?*\u0000 ",
-            playUrlHash = "0123456789abcdef",
-            revision = "deadbeef",
-            extension = "mp3"
-        )
+    fun `cache title preserves readable names without creating paths or splitting emoji`() {
+        assertEquals("第1章", cacheTitle("第1章", "chapter"))
+        assertEquals("chapter", cacheTitle(" .. ", "chapter"))
+        assertEquals("a_b_c", cacheTitle("a/b:c... ", "chapter"))
+        assertEquals("第一 章", cacheTitle("第一\u2028章", "chapter"))
+        val longTitle = "书".repeat(63)
+        assertEquals(longTitle, cacheTitle(longTitle + "📖", "chapter"))
+        val title = cacheTitle(" bad:/title?*\u0000 ", "chapter")
+        assertFalse(title.any { it in "\\/:*?\"<>|" || it.isISOControl() })
+    }
 
-        assertFalse(fileName.any { it in "\\/:*?\"<>|" || it.isISOControl() })
+    @Test
+    fun `legacy audio file still maps to the original key`() {
+        val key = AudioCacheKey.from("chapter/42", "ignored")
+        val fileName = "00012_${key}_旧章_0123456789abcdef_deadbeef.mp3"
         assertEquals(
             CachedAudioFile(12, key, "mp3"),
             AudioCachePolicy.parseFileName(fileName)

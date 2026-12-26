@@ -227,11 +227,13 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             setDisableClickScroll(AppConfig.disableClickScroll)
             setDisableMangaScale(AppConfig.disableMangaScale)
             setRecyclerViewPreloader(AppConfig.mangaPreDownloadNum)
-            setPreScrollListener { _, _, _, position ->
+            setPreScrollListener { _, dx, dy, position ->
                 // Until the requested page is laid out, callbacks still describe the old page.
                 if (!loadingViewVisible && mAdapter.isNotEmpty()) {
                     val item = mAdapter.getItem(position)
                     if (item is BaseMangaPage) {
+                        val moved = dx != 0 || dy != 0
+                        val previous = ReadManga.durChapterPos
                         // Capture the new chapter's page before its transition saves progress.
                         ReadManga.durChapterPos = if (item is MangaPage) {
                             item.index
@@ -239,10 +241,11 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                             (item.index - 1).coerceAtLeast(0)
                         }
                         if (ReadManga.durChapterIndex < item.chapterIndex) {
-                            ReadManga.moveToNextChapter()
+                            ReadManga.moveToNextChapter(navigation = moved)
                         } else if (ReadManga.durChapterIndex > item.chapterIndex) {
-                            ReadManga.moveToPrevChapter()
+                            ReadManga.moveToPrevChapter(navigation = moved)
                         } else {
+                            if (moved && previous != ReadManga.durChapterPos) ReadManga.markProgressChanged()
                             ReadManga.curPageChanged()
                         }
                         if (item is MangaPage) {
@@ -464,10 +467,13 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun sureNewProgress(progress: BookProgress) {
+        val target = ReadManga.book ?: return
         syncDialog?.dismiss()
         syncDialog = alert(R.string.get_book_progress) {
-            setMessage(R.string.cloud_progress_exceeds_current)
+            setMessage(if (AppConfig.syncBookProgressPlus) R.string.cloud_progress_differs
+                else R.string.cloud_progress_exceeds_current)
             okButton {
+                if (ReadManga.book !== target) return@okButton
                 ReadManga.setProgress(progress)
             }
             noButton()
@@ -945,7 +951,9 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         if (itemPos > -1) {
             mLayoutManager.scrollToPositionWithOffset(itemPos, 0)
             upInfoBar(mAdapter.getItem(itemPos))
+            val moved = ReadManga.durChapterPos != index
             ReadManga.durChapterPos = index
+            if (moved) ReadManga.markProgressChanged()
         }
     }
 
