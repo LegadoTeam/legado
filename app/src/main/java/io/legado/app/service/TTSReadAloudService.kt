@@ -22,7 +22,6 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
@@ -164,7 +163,7 @@ class TTSReadAloudService : BaseReadAloudService() {
                 val paragraphText = unit.text
                 val firstOffset = if (i == startSpeak) startParagraphPos else 0
                 val text = paragraphText.substring(firstOffset)
-                if (text.matches(AppPattern.notReadAloudRegex)) continue
+                if (text.isBlank() || text.matches(AppPattern.notReadAloudRegex)) continue
                 var chunkStart = unit.chapterPosition + firstOffset
                 val textEnd = chunkStart + text.length
                 // Range-less engines can follow the next punctuation without advancing the paragraph.
@@ -199,10 +198,14 @@ class TTSReadAloudService : BaseReadAloudService() {
             }
             LogUtils.d(TAG, "朗读内容添加完成")
             if (!isAddedText && isCurrentPlayback(sessionId)) {
-                playStop()
-                val stoppedSessionId = playbackSessionId.get()
-                delay(1000)
-                if (stoppedSessionId == playbackSessionId.get()) nextChapter(auto = true)
+                // 空队列兜底：不能在被取消的朗读协程里 delay + nextChapter——
+                // playStop() 会把本协程一起取消，delay 之后的推进跑不到，服务留在无声卡死。
+                // 切到主线程处理器按会话守卫停止 TTS 再推进下一章；末章由 nextChapter 决策停止。
+                callbackHandler.post {
+                    if (!isCurrentPlayback(sessionId)) return@post
+                    playStop()
+                    nextChapter(auto = true)
+                }
             }
         }.onError {
             AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)

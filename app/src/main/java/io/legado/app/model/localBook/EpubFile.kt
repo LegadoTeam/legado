@@ -37,7 +37,6 @@ class EpubFile(var book: Book) : AutoCloseable {
     companion object : BaseLocalBookParse {
         private val cache = CloseableCache<EpubFile>()
         private val cssRuleRegex = "([^{}]+)\\{([^{}]*)\\}".toRegex()
-        private val cssClassTokenRegex = "[^a-zA-Z0-9_-]".toRegex()
         private val bgImageRegex =
             "background-image\\s*:\\s*url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)".toRegex(
                 RegexOption.IGNORE_CASE
@@ -395,19 +394,8 @@ class EpubFile(var book: Book) : AutoCloseable {
         return null
     }
 
-    private fun selectorMatchesBody(selector: String, cls: String): Boolean {
-        val s = selector.trim()
-        if (s.isBlank()) return false
-        // 后代/组合、ID、属性选择器不作用在 body 的类上
-        if (Regex("\\s").containsMatchIn(s)) return false
-        if (s.contains('#') || s.contains('[')) return false
-        val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
-        if (element.isNotEmpty() && element != "body") return false
-        val classes = s.split(cssClassTokenRegex)
-            .filter { it.isNotBlank() && it != element }
-        // 只接受单个类名精确匹配，避免 body#plate、body.plate.dark、body.plate .icon 误命中
-        return classes.size == 1 && classes.first() == cls
-    }
+    private fun selectorMatchesBody(selector: String, cls: String): Boolean =
+        bodySelectorClass(selector) == cls
 
     private fun getImage(href: String): InputStream? {
         if (href == "cover.jpeg") return epubBook?.coverImage?.inputStream
@@ -631,4 +619,22 @@ class EpubFile(var book: Book) : AutoCloseable {
         }
     }
 
+}
+
+private val cssClassTokenRegex = "[^a-zA-Z0-9_-]".toRegex()
+private val cssCommentRegex = "/\\*.*?\\*/".toRegex(RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * 解析 CSS 选择器，返回 body 选择器上的单个类名；非 body、组合/后代、ID、属性选择器返回 null。
+ * 先剥掉块注释，避免注释和换行被并入选择器分组导致规则被跳过。
+ */
+internal fun bodySelectorClass(selector: String): String? {
+    val s = cssCommentRegex.replace(selector, "").trim()
+    if (s.isBlank()) return null
+    if (Regex("\\s").containsMatchIn(s)) return null
+    if (s.contains('#') || s.contains('[')) return null
+    val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
+    if (element.isNotEmpty() && element != "body") return null
+    val classes = s.split(cssClassTokenRegex).filter { it.isNotBlank() && it != element }
+    return classes.singleOrNull()
 }
