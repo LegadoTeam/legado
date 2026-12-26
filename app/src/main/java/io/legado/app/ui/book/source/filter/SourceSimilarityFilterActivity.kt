@@ -421,28 +421,31 @@ class SourceSimilarityFilterActivity :
             binding.etResultSearch.hideSoftInput()
         }
 
-        val filterChips: List<Pair<View, SimilarityFilterStatus?>> = listOf(
-            binding.chipAll to null,
-            binding.chipPassed to SimilarityFilterStatus.PASSED,
-            binding.chipBookNotFound to SimilarityFilterStatus.BOOK_NOT_FOUND,
-            binding.chipChapterNotFound to SimilarityFilterStatus.CHAPTER_NOT_FOUND,
-            binding.chipLengthMismatch to SimilarityFilterStatus.LENGTH_MISMATCH,
-            binding.chipLowSimilarity to SimilarityFilterStatus.LOW_SIMILARITY,
-            binding.chipNetworkError to SimilarityFilterStatus.NETWORK_OR_ERROR,
-            binding.chipUnsupported to SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
+        val filterChips: List<Pair<View, SimilarityResultFilter>> = listOf(
+            binding.chipAll to SimilarityResultFilter.ALL,
+            binding.chipRecommendKeep to SimilarityResultFilter.RECOMMEND_KEEP,
+            binding.chipRecommendDisable to SimilarityResultFilter.RECOMMEND_DISABLE,
+            binding.chipRecommendDelete to SimilarityResultFilter.RECOMMEND_DELETE,
+            binding.chipPassed to SimilarityResultFilter.PASSED,
+            binding.chipBookNotFound to SimilarityResultFilter.BOOK_NOT_FOUND,
+            binding.chipChapterNotFound to SimilarityResultFilter.CHAPTER_NOT_FOUND,
+            binding.chipLengthMismatch to SimilarityResultFilter.LENGTH_MISMATCH,
+            binding.chipLowSimilarity to SimilarityResultFilter.LOW_SIMILARITY,
+            binding.chipNetworkError to SimilarityResultFilter.NETWORK_OR_ERROR,
+            binding.chipUnsupported to SimilarityResultFilter.UNSUPPORTED_NO_SEARCH,
         )
 
         fun updateFilterChipSelection() {
-            filterChips.forEach { (view, status) ->
-                view.isSelected = status == viewModel.activeFilterStatus
+            filterChips.forEach { (view, filter) ->
+                view.isSelected = filter == viewModel.activeFilter
             }
         }
         updateFilterChipSelection()
 
-        filterChips.forEach { (view, status) ->
+        filterChips.forEach { (view, filter) ->
             view.setOnClickListener {
-                if (viewModel.activeFilterStatus != status) {
-                    viewModel.activeFilterStatus = status
+                if (viewModel.activeFilter != filter) {
+                    viewModel.activeFilter = filter
                     updateFilterChipSelection()
                     refreshResultList()
                 }
@@ -460,19 +463,19 @@ class SourceSimilarityFilterActivity :
             }
         }
 
-        binding.tvSelectDupHost.setOnClickListener {
-            val result = viewModel.selectSlowerSameHostPassed(lastSessionState.results)
+        binding.tvSelectDupSources.setOnClickListener {
+            val result = viewModel.selectDuplicatePassedSources(lastSessionState.results)
             val msg = when {
                 result.added > 0 && result.skippedProtected > 0 ->
-                    "已勾选 ${result.added} 个同域名较慢源（已自动跳过 ${result.skippedProtected} 个书架在用/需登录源）"
+                    "已勾选 ${result.added} 个重复源（仅留每组最佳，已跳过 ${result.skippedProtected} 个书架在用/需登录源）"
                 result.added > 0 ->
-                    "已勾选 ${result.added} 个同域名较慢源"
+                    "已勾选 ${result.added} 个重复源（每组仅保留相似度最高、响应最快的一个）"
                 result.totalEligible > 0 ->
-                    "所有可勾选的同域名较慢源均已勾选"
+                    "所有可勾选的重复源均已勾选"
                 result.skippedProtected > 0 ->
-                    "检测到 ${result.skippedProtected} 个同域名较慢源，但均为书架在用或需登录源已自动跳过"
+                    "检测到 ${result.skippedProtected} 个重复源，但均为书架在用或需登录源已自动跳过"
                 else ->
-                    "暂无可勾选的同域名重复源"
+                    "暂无可勾选的重复源"
             }
             toastOnUi(msg)
         }
@@ -516,6 +519,7 @@ class SourceSimilarityFilterActivity :
                         counts = counts,
                         sessionId = lastSessionState.sessionId,
                         currentResults = lastSessionState.results,
+                        finished = lastSessionState.finished,
                     )
                     adapter.updateSelectionAndBadges(viewModel.selectedActionUrls.value, counts)
                 }
@@ -544,7 +548,11 @@ class SourceSimilarityFilterActivity :
                 .collect { state ->
                     lastSessionState = state
                     if (state.sessionId > 0L) {
-                        viewModel.syncDefaultSelections(state.sessionId, state.results)
+                        viewModel.syncDefaultSelections(
+                            sessionId = state.sessionId,
+                            results = state.results,
+                            finished = state.finished,
+                        )
                     }
                     renderUiState(state)
                 }
@@ -733,15 +741,31 @@ class SourceSimilarityFilterActivity :
         val lowSim = countsByStatus[SimilarityFilterStatus.LOW_SIMILARITY] ?: 0
         val err = countsByStatus[SimilarityFilterStatus.NETWORK_OR_ERROR] ?: 0
         val noSearch = countsByStatus[SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH] ?: 0
+        val keepCount = state.results.count { SimilarityResultFilter.RECOMMEND_KEEP.matches(it) }
+        val dupCount = state.results.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) }
+        val mismatchCount = state.results.count { SimilarityResultFilter.RECOMMEND_DELETE.matches(it) }
 
-        binding.tvSummaryCounts.text = buildString {
-            append("通过 $passed · 无书 $noBook · 缺章 $noChapter · 字数不符 $badLen · 相似度低 $lowSim · 异常 $err")
-            if (noSearch > 0) {
-                append(" · 无搜索 $noSearch")
+        binding.tvSummaryCounts.text = if (state.finished) {
+            buildString {
+                append("保留 $keepCount · 重复去重 $dupCount · 不符 $mismatchCount（通过 $passed · 异常 $err")
+                if (noSearch > 0) {
+                    append(" · 无搜索 $noSearch")
+                }
+                append("）")
+            }
+        } else {
+            buildString {
+                append("通过 $passed · 无书 $noBook · 缺章 $noChapter · 字数不符 $badLen · 相似度低 $lowSim · 异常 $err")
+                if (noSearch > 0) {
+                    append(" · 无搜索 $noSearch")
+                }
             }
         }
 
         binding.chipAll.text = "全部(${state.results.size})"
+        binding.chipRecommendKeep.text = "${getString(R.string.similarity_filter_group_keep)}($keepCount)"
+        binding.chipRecommendDisable.text = "${getString(R.string.similarity_filter_group_disable)}($dupCount)"
+        binding.chipRecommendDelete.text = "${getString(R.string.similarity_filter_group_delete)}($mismatchCount)"
         binding.chipPassed.text = "${SimilarityFilterStatus.PASSED.label(this)}($passed)"
         binding.chipBookNotFound.text = "${SimilarityFilterStatus.BOOK_NOT_FOUND.label(this)}($noBook)"
         binding.chipChapterNotFound.text = "${SimilarityFilterStatus.CHAPTER_NOT_FOUND.label(this)}($noChapter)"
@@ -754,41 +778,49 @@ class SourceSimilarityFilterActivity :
     }
 
     private fun visibleItemsForCurrentTab(): List<SimilarityFilterItemResult> {
-        val status = viewModel.activeFilterStatus
+        val filter = viewModel.activeFilter
         val query = viewModel.resultSearchQuery.lowercase()
         return lastSessionState.results.filter { item ->
-            if (status != null && item.status != status) return@filter false
+            if (!filter.matches(item)) return@filter false
             if (query.isEmpty()) return@filter true
             item.source.bookSourceName.lowercase().contains(query) ||
                 item.source.bookSourceUrl.lowercase().contains(query) ||
                 item.hostKey.lowercase().contains(query) ||
-                item.matchedChapterTitle.lowercase().contains(query)
+                item.matchedChapterTitle.lowercase().contains(query) ||
+                item.duplicateHint.lowercase().contains(query)
         }
     }
 
     private fun filteredVisibleItems(): List<SimilarityFilterItemResult> {
         val visible = visibleItemsForCurrentTab()
-        return if (viewModel.activeFilterStatus == SimilarityFilterStatus.PASSED) {
-            visible.sortedWith(
-                compareByDescending<SimilarityFilterItemResult> { it.similarity }
-                    .thenBy { it.respondTime }
-            )
-        } else {
-            visible
+        return when (viewModel.activeFilter) {
+            SimilarityResultFilter.PASSED,
+            SimilarityResultFilter.RECOMMEND_KEEP,
+            SimilarityResultFilter.RECOMMEND_DISABLE -> {
+                visible.sortedWith(
+                    compareBy<SimilarityFilterItemResult> {
+                        if (it.duplicateClusterId > 0) it.duplicateClusterId else Int.MAX_VALUE
+                    }
+                        .thenBy { it.isDuplicate }
+                        .thenByDescending { it.similarity }
+                        .thenBy { it.respondTime }
+                )
+            }
+            else -> visible
         }
     }
 
     private fun refreshResultList() {
         val visible = filteredVisibleItems()
-        binding.llPassedTools.visibility =
-            if (viewModel.activeFilterStatus == SimilarityFilterStatus.PASSED &&
-                visible.isNotEmpty() &&
-                !lastSessionState.running
-            ) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+        val hasDuplicates = lastSessionState.results.any {
+            it.status == SimilarityFilterStatus.PASSED && it.isDuplicate
+        }
+        val showDupTools = !lastSessionState.running &&
+            hasDuplicates &&
+            (viewModel.activeFilter == SimilarityResultFilter.ALL ||
+                viewModel.activeFilter == SimilarityResultFilter.PASSED ||
+                viewModel.activeFilter == SimilarityResultFilter.RECOMMEND_DISABLE)
+        binding.llPassedTools.visibility = if (showDupTools) View.VISIBLE else View.GONE
         if (visible.isEmpty()) {
             binding.tvEmptyResults.visible()
         } else {
@@ -811,7 +843,7 @@ class SourceSimilarityFilterActivity :
         val isBusy = viewModel.actionInProgress.value
         val enabled = selectedCount > 0 && !isRunning && !isBusy
 
-        val isFiltered = viewModel.activeFilterStatus != null ||
+        val isFiltered = viewModel.activeFilter != SimilarityResultFilter.ALL ||
             viewModel.resultSearchQuery.isNotEmpty()
         binding.tvSelectedCount.text = if (isFiltered) {
             val visibleSelectedCount = visibleItems.count { it.source.bookSourceUrl in selected }
@@ -865,8 +897,13 @@ class SourceSimilarityFilterActivity :
         val shelfCounts = viewModel.bookshelfCounts.value
         val inShelfCount = targets.count { (shelfCounts[it.source.bookSourceUrl] ?: 0) > 0 }
         val loginCount = if (includeLoginAndPassed) targets.count { it.source.hasLoginUrl } else 0
-        val passedCount = if (includeLoginAndPassed) {
-            targets.count { it.status == SimilarityFilterStatus.PASSED }
+        val passedKeepCount = if (includeLoginAndPassed) {
+            targets.count { it.status == SimilarityFilterStatus.PASSED && !it.isDuplicate }
+        } else {
+            0
+        }
+        val passedDupCount = if (includeLoginAndPassed) {
+            targets.count { it.status == SimilarityFilterStatus.PASSED && it.isDuplicate }
         } else {
             0
         }
@@ -877,8 +914,11 @@ class SourceSimilarityFilterActivity :
             if (loginCount > 0) {
                 add("⚠️ 注意：包含 $loginCount 个需要登录的书源。")
             }
-            if (passedCount > 0) {
-                add("⚠️ 注意：包含 $passedCount 个已通过相似度校验的书源。")
+            if (passedKeepCount > 0) {
+                add("⚠️ 注意：包含 $passedKeepCount 个已通过校验的聚类保留最佳源！")
+            }
+            if (passedDupCount > 0) {
+                add("⚠️ 注意：包含 $passedDupCount 个已通过校验的重复源（建议仅禁用而非删除）。")
             }
         }
         return if (warnings.isEmpty()) "" else "\n\n" + warnings.joinToString("\n")
@@ -994,6 +1034,14 @@ class SourceSimilarityFilterActivity :
                 append("字数 ${item.candidateCleanLength}/${item.benchmarkCleanLength}")
                 append(String.format(" (%.2fx)", item.lengthRatio))
                 append(" · 耗时 ${item.respondTime}ms")
+                if (item.status == SimilarityFilterStatus.PASSED && item.duplicateClusterSize > 1) {
+                    append("\n聚类 #${item.duplicateClusterId} · ")
+                    if (item.isDuplicate) {
+                        append(item.duplicateHint)
+                    } else {
+                        append(getString(R.string.similarity_filter_cluster_best_badge, item.duplicateClusterSize))
+                    }
+                }
             }
             SimilarityFilterStatus.LENGTH_MISMATCH -> buildString {
                 append("$statusLabel · 字数 ${item.candidateCleanLength}/${item.benchmarkCleanLength}")

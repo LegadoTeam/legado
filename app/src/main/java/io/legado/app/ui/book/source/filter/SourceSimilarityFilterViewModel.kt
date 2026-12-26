@@ -25,7 +25,35 @@ enum class SimilarityFilterScope {
     SELECTED_TEXT,
 }
 
-data class SelectDupHostResult(
+enum class SimilarityResultFilter {
+    ALL,
+    RECOMMEND_KEEP,
+    RECOMMEND_DISABLE,
+    RECOMMEND_DELETE,
+    PASSED,
+    BOOK_NOT_FOUND,
+    CHAPTER_NOT_FOUND,
+    LENGTH_MISMATCH,
+    LOW_SIMILARITY,
+    NETWORK_OR_ERROR,
+    UNSUPPORTED_NO_SEARCH;
+
+    fun matches(item: SimilarityFilterItemResult): Boolean = when (this) {
+        ALL -> true
+        RECOMMEND_KEEP -> item.status == SimilarityFilterStatus.PASSED && !item.isDuplicate
+        RECOMMEND_DISABLE -> item.status == SimilarityFilterStatus.PASSED && item.isDuplicate
+        RECOMMEND_DELETE -> item.status.isContentMismatch
+        PASSED -> item.status == SimilarityFilterStatus.PASSED
+        BOOK_NOT_FOUND -> item.status == SimilarityFilterStatus.BOOK_NOT_FOUND
+        CHAPTER_NOT_FOUND -> item.status == SimilarityFilterStatus.CHAPTER_NOT_FOUND
+        LENGTH_MISMATCH -> item.status == SimilarityFilterStatus.LENGTH_MISMATCH
+        LOW_SIMILARITY -> item.status == SimilarityFilterStatus.LOW_SIMILARITY
+        NETWORK_OR_ERROR -> item.status == SimilarityFilterStatus.NETWORK_OR_ERROR
+        UNSUPPORTED_NO_SEARCH -> item.status == SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH
+    }
+}
+
+data class SelectDuplicateResult(
     val added: Int,
     val skippedProtected: Int,
     val totalEligible: Int,
@@ -40,7 +68,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
     private var preselectionConsumed = false
 
     // 跨旋转保留 UI 状态
-    var activeFilterStatus: SimilarityFilterStatus? = null
+    var activeFilter: SimilarityResultFilter = SimilarityResultFilter.ALL
     var resultSearchQuery: String = ""
     var showConfigForce: Boolean = false
     var advancedExpanded: Boolean = false
@@ -57,6 +85,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
 
     private val userTouchedUrls = HashSet<String>()
     private val autoEvaluatedUrls = HashSet<String>()
+    private val autoEvaluatedDuplicateUrls = HashSet<String>()
     private var lastAutoProcessedSessionId: Long = -1L
 
     @Volatile
@@ -77,12 +106,13 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         counts: Map<String, Int>,
         sessionId: Long,
         currentResults: List<SimilarityFilterItemResult>,
+        finished: Boolean = false,
     ) {
         val firstLoad = !bookshelfLoaded
         bookshelfLoaded = true
         _bookshelfCounts.value = counts
         if (firstLoad && sessionId > 0L && currentResults.isNotEmpty()) {
-            syncDefaultSelections(sessionId, currentResults)
+            syncDefaultSelections(sessionId, currentResults, finished)
             return
         }
         // 若书架引用发生变化，移除尚未手动触碰的在用源默认勾选
@@ -96,13 +126,18 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
     }
 
     /**
-     * 增量自动勾选默认应清理的内容不符源（等待首帧书架引用加载完成，并严格保护书架在用源与需登录源）。
+     * 增量自动勾选默认应清理的内容不符源与聚类重复源（等待首帧书架引用加载完成，并严格保护书架在用源与需登录源）。
      */
-    fun syncDefaultSelections(sessionId: Long, results: List<SimilarityFilterItemResult>) {
+    fun syncDefaultSelections(
+        sessionId: Long,
+        results: List<SimilarityFilterItemResult>,
+        finished: Boolean = false,
+    ) {
         if (sessionId != lastAutoProcessedSessionId) {
             lastAutoProcessedSessionId = sessionId
             userTouchedUrls.clear()
             autoEvaluatedUrls.clear()
+            autoEvaluatedDuplicateUrls.clear()
             _selectedActionUrls.value = emptySet()
         }
         if (!bookshelfLoaded) return
@@ -113,12 +148,24 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
 
         for (item in results) {
             val url = item.source.bookSourceUrl
-            if (url in userTouchedUrls || !autoEvaluatedUrls.add(url)) continue
-            val shouldAutoSelect = item.status.isContentMismatch &&
-                !item.source.hasLoginUrl &&
-                (shelf[url] ?: 0) == 0
-            if (shouldAutoSelect && next.add(url)) {
-                changed = true
+            if (url in userTouchedUrls) continue
+            val isProtected = item.source.hasLoginUrl || (shelf[url] ?: 0) > 0
+            if (autoEvaluatedUrls.add(url)) {
+                if (item.status.isContentMismatch && !isProtected && next.add(url)) {
+                    changed = true
+                }
+            }
+            if (finished && item.status == SimilarityFilterStatus.PASSED) {
+                if (item.isDuplicate) {
+                    if (autoEvaluatedDuplicateUrls.add(url) && !isProtected && next.add(url)) {
+                        changed = true
+                    }
+                } else {
+                    // 若删除旧代表源后该源晋升为聚类最佳代表，且用户未手动勾选过，则自动取消勾选予以保留
+                    if (next.remove(url)) {
+                        changed = true
+                    }
+                }
             }
         }
         if (next.isNotEmpty()) {
@@ -166,12 +213,12 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         _selectedActionUrls.value = emptySet()
     }
 
-    fun selectSlowerSameHostPassed(results: List<SimilarityFilterItemResult>): SelectDupHostResult {
+    fun selectDuplicatePassedSources(results: List<SimilarityFilterItemResult>): SelectDuplicateResult {
         val dupItems = results.filter {
-            it.status == SimilarityFilterStatus.PASSED && it.duplicateHint.startsWith("同域名")
+            it.status == SimilarityFilterStatus.PASSED && it.isDuplicate
         }
         if (dupItems.isEmpty()) {
-            return SelectDupHostResult(added = 0, skippedProtected = 0, totalEligible = 0)
+            return SelectDuplicateResult(added = 0, skippedProtected = 0, totalEligible = 0)
         }
         val shelf = _bookshelfCounts.value
         var skippedProtected = 0
@@ -185,7 +232,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
             }
         }
         if (eligibleUrls.isEmpty()) {
-            return SelectDupHostResult(added = 0, skippedProtected = skippedProtected, totalEligible = 0)
+            return SelectDuplicateResult(added = 0, skippedProtected = skippedProtected, totalEligible = 0)
         }
         val next = LinkedHashSet(_selectedActionUrls.value)
         var added = 0
@@ -198,7 +245,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         if (added > 0) {
             _selectedActionUrls.value = next
         }
-        return SelectDupHostResult(
+        return SelectDuplicateResult(
             added = added,
             skippedProtected = skippedProtected,
             totalEligible = eligibleUrls.size,

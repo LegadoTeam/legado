@@ -72,6 +72,9 @@ class SourceSimilarityResultAdapter(
             tvStatusTag.setTextColor(ContextCompat.getColor(context, colorRes))
 
             val shelfCount = bookshelfCounts[url] ?: 0
+            val isClusterBest = item.status == SimilarityFilterStatus.PASSED &&
+                !item.isDuplicate &&
+                item.duplicateClusterSize > 1
             val hasWarningBadge = shelfCount > 0 ||
                 item.source.hasLoginUrl ||
                 item.duplicateHint.isNotBlank()
@@ -81,6 +84,14 @@ class SourceSimilarityResultAdapter(
                 }
                 if (item.source.hasLoginUrl) {
                     add(context.getString(R.string.similarity_filter_login_badge))
+                }
+                if (isClusterBest) {
+                    add(
+                        context.getString(
+                            R.string.similarity_filter_cluster_best_badge,
+                            item.duplicateClusterSize,
+                        )
+                    )
                 }
                 if (item.duplicateHint.isNotBlank()) {
                     add(item.duplicateHint)
@@ -92,12 +103,12 @@ class SourceSimilarityResultAdapter(
                     add(context.getString(R.string.disabled))
                 }
             }
-            tvBadges.setTextColor(
-                ContextCompat.getColor(
-                    context,
-                    if (hasWarningBadge) R.color.error else R.color.secondaryText,
-                )
-            )
+            val badgeColorRes = when {
+                hasWarningBadge -> R.color.error
+                isClusterBest -> R.color.success
+                else -> R.color.secondaryText
+            }
+            tvBadges.setTextColor(ContextCompat.getColor(context, badgeColorRes))
             if (badges.isNotEmpty()) {
                 tvBadges.text = badges.joinToString(" · ")
                 tvBadges.visible()

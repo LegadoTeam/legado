@@ -1872,7 +1872,11 @@
     <string name="similarity_filter_bookshelf_badge">书架在用(%1$d)</string>
     <string name="similarity_filter_login_badge">需登录</string>
     <string name="similarity_filter_cached_badge">缓存</string>
-    <string name="similarity_filter_select_dup_host">勾选同域名较慢源</string>
+    <string name="similarity_filter_cluster_best_badge">保留最佳(同组%1$d源)</string>
+    <string name="similarity_filter_group_keep">保留</string>
+    <string name="similarity_filter_group_disable">禁用·重复</string>
+    <string name="similarity_filter_group_delete">删除·不符</string>
+    <string name="similarity_filter_select_dup_sources">勾选重复源(仅留每组最佳)</string>
     <string name="blacklist_empty">暂无黑名单书源</string>
     <string name="blacklist_remove_single">移出</string>
     <string name="blacklist_remove_selected">移除选中 (%1$d)</string>

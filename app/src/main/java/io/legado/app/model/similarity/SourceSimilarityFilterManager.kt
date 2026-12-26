@@ -12,6 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicLong
 
+enum class DuplicateMatchReason {
+    NONE,
+    CONTENT_FINGERPRINT,
+    SAME_HOST,
+    CONTENT_AND_HOST,
+}
+
 data class SimilarityFilterItemResult(
     val source: BookSourcePart,
     val status: SimilarityFilterStatus,
@@ -29,6 +36,12 @@ data class SimilarityFilterItemResult(
     val fromCache: Boolean = false,
     val hostKey: String = "",
     val duplicateHint: String = "",
+    val isDuplicate: Boolean = false,
+    val duplicateClusterId: Int = 0,
+    val duplicateClusterSize: Int = 0,
+    val duplicateMatchReason: DuplicateMatchReason = DuplicateMatchReason.NONE,
+    val duplicateOfSourceUrl: String = "",
+    val duplicateOfSourceName: String = "",
 )
 
 data class SimilarityFilterSessionState(
@@ -245,35 +258,169 @@ object SourceSimilarityFilterManager {
         }
     }
 
+    private class DuplicateCluster(
+        val id: Int,
+        val leader: SimilarityFilterItemResult,
+        var size: Int = 1,
+    )
+
+    private data class DuplicateAnnotation(
+        val isDuplicate: Boolean,
+        val clusterId: Int,
+        val clusterSize: Int,
+        val matchReason: DuplicateMatchReason,
+        val leaderUrl: String,
+        val leaderName: String,
+        val hint: String,
+    )
+
     /**
-     * 对通过的书源按相似度降序、耗时升序排序，并标记同域名较慢的重复提示。
+     * 对通过的书源按相似度降序、耗时升序排序，基于 64-bit SimHash 内容指纹（汉明距离 <= maxHammingDistance）
+     * 与同域名兜底进行聚类去重，每类仅保留相似度最高、响应最快的一个作为最佳代表源。
      */
     internal fun annotateDuplicatePassedSources(
         items: List<SimilarityFilterItemResult>,
+        maxHammingDistance: Int = TextSimilarity.DEFAULT_SIMHASH_MAX_HAMMING_DISTANCE,
     ): List<SimilarityFilterItemResult> {
         val passedSorted = items
             .filter { it.status == SimilarityFilterStatus.PASSED }
             .sortedWith(
                 compareByDescending<SimilarityFilterItemResult> { it.similarity }
                     .thenBy { it.respondTime }
+                    .thenBy { it.source.bookSourceUrl }
             )
-        val bestHostSource = HashMap<String, String>()
-        val hintByUrl = HashMap<String, String>()
+
+        val clusters = ArrayList<DuplicateCluster>()
+        val clusterByHost = HashMap<String, DuplicateCluster>()
+        val assigned = HashMap<String, Pair<DuplicateCluster, DuplicateMatchReason>>()
 
         for (item in passedSorted) {
             val url = item.source.bookSourceUrl
+            val fp = item.contentFingerprint
             val host = item.hostKey
-            val prevHostBest = if (host.isNotEmpty()) bestHostSource[host] else null
-            if (prevHostBest != null) {
-                hintByUrl[url] = "同域名(较慢于 $prevHostBest)"
-            } else if (host.isNotEmpty()) {
-                bestHostSource[host] = item.source.bookSourceName
+
+            var matchedCluster: DuplicateCluster? = null
+            var matchReason = DuplicateMatchReason.NONE
+
+            if (fp != null) {
+                var bestDistance = maxHammingDistance + 1
+                for (cluster in clusters) {
+                    val leaderFp = cluster.leader.contentFingerprint ?: continue
+                    val dist = TextSimilarity.hammingDistance(fp, leaderFp)
+                    if (dist <= maxHammingDistance && dist < bestDistance) {
+                        bestDistance = dist
+                        matchedCluster = cluster
+                    }
+                }
+                if (matchedCluster != null) {
+                    val sameHost = host.isNotEmpty() && host == matchedCluster.leader.hostKey
+                    matchReason = if (sameHost) {
+                        DuplicateMatchReason.CONTENT_AND_HOST
+                    } else {
+                        DuplicateMatchReason.CONTENT_FINGERPRINT
+                    }
+                }
+            }
+
+            if (matchedCluster == null && host.isNotEmpty()) {
+                val hostCluster = clusterByHost[host]
+                if (hostCluster != null) {
+                    matchedCluster = hostCluster
+                    matchReason = DuplicateMatchReason.SAME_HOST
+                }
+            }
+
+            if (matchedCluster != null) {
+                matchedCluster.size++
+                assigned[url] = matchedCluster to matchReason
+            } else {
+                val newCluster = DuplicateCluster(
+                    id = clusters.size + 1,
+                    leader = item,
+                )
+                clusters.add(newCluster)
+                if (host.isNotEmpty() && host !in clusterByHost) {
+                    clusterByHost[host] = newCluster
+                }
+                assigned[url] = newCluster to DuplicateMatchReason.NONE
             }
         }
 
+        val annotationByUrl = HashMap<String, DuplicateAnnotation>(assigned.size * 4 / 3 + 1)
+        for ((url, pair) in assigned) {
+            val (cluster, reason) = pair
+            val isDup = reason != DuplicateMatchReason.NONE
+            val leaderUrl = if (isDup) cluster.leader.source.bookSourceUrl else ""
+            val leaderName = if (isDup) {
+                cluster.leader.source.bookSourceName.ifBlank { leaderUrl }
+            } else {
+                ""
+            }
+            val hint = when (reason) {
+                DuplicateMatchReason.NONE -> ""
+                DuplicateMatchReason.CONTENT_AND_HOST -> "内容重复·同域名(保留 $leaderName)"
+                DuplicateMatchReason.CONTENT_FINGERPRINT -> "内容指纹重复(保留 $leaderName)"
+                DuplicateMatchReason.SAME_HOST -> "同域名较慢(保留 $leaderName)"
+            }
+            annotationByUrl[url] = DuplicateAnnotation(
+                isDuplicate = isDup,
+                clusterId = cluster.id,
+                clusterSize = cluster.size,
+                matchReason = reason,
+                leaderUrl = leaderUrl,
+                leaderName = leaderName,
+                hint = hint,
+            )
+        }
+
         return items.map { item ->
-            val hint = hintByUrl[item.source.bookSourceUrl].orEmpty()
-            if (hint == item.duplicateHint) item else item.copy(duplicateHint = hint)
+            val ann = if (item.status == SimilarityFilterStatus.PASSED) {
+                annotationByUrl[item.source.bookSourceUrl]
+            } else {
+                null
+            }
+            if (ann == null) {
+                if (!item.isDuplicate &&
+                    item.duplicateClusterId == 0 &&
+                    item.duplicateClusterSize == 0 &&
+                    item.duplicateMatchReason == DuplicateMatchReason.NONE &&
+                    item.duplicateOfSourceUrl.isEmpty() &&
+                    item.duplicateOfSourceName.isEmpty() &&
+                    item.duplicateHint.isEmpty()
+                ) {
+                    item
+                } else {
+                    item.copy(
+                        duplicateHint = "",
+                        isDuplicate = false,
+                        duplicateClusterId = 0,
+                        duplicateClusterSize = 0,
+                        duplicateMatchReason = DuplicateMatchReason.NONE,
+                        duplicateOfSourceUrl = "",
+                        duplicateOfSourceName = "",
+                    )
+                }
+            } else if (
+                item.isDuplicate == ann.isDuplicate &&
+                item.duplicateClusterId == ann.clusterId &&
+                item.duplicateClusterSize == ann.clusterSize &&
+                item.duplicateMatchReason == ann.matchReason &&
+                item.duplicateOfSourceUrl == ann.leaderUrl &&
+                item.duplicateOfSourceName == ann.leaderName &&
+                item.duplicateHint == ann.hint
+            ) {
+                item
+            } else {
+                item.copy(
+                    duplicateHint = ann.hint,
+                    isDuplicate = ann.isDuplicate,
+                    duplicateClusterId = ann.clusterId,
+                    duplicateClusterSize = ann.clusterSize,
+                    duplicateMatchReason = ann.matchReason,
+                    duplicateOfSourceUrl = ann.leaderUrl,
+                    duplicateOfSourceName = ann.leaderName,
+                )
+            }
         }
     }
 }

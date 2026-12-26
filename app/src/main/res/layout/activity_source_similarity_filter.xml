@@ -429,6 +429,45 @@
                     app:radius="14dp" />
 
                 <io.legado.app.ui.widget.text.StrokeTextView
+                    android:id="@+id/chip_recommend_keep"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:paddingStart="10dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="5dp"
+                    android:text="@string/similarity_filter_group_keep"
+                    android:textSize="12sp"
+                    app:radius="14dp" />
+
+                <io.legado.app.ui.widget.text.StrokeTextView
+                    android:id="@+id/chip_recommend_disable"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:paddingStart="10dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="5dp"
+                    android:text="@string/similarity_filter_group_disable"
+                    android:textSize="12sp"
+                    app:radius="14dp" />
+
+                <io.legado.app.ui.widget.text.StrokeTextView
+                    android:id="@+id/chip_recommend_delete"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:paddingStart="10dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="5dp"
+                    android:text="@string/similarity_filter_group_delete"
+                    android:textSize="12sp"
+                    app:radius="14dp" />
+
+                <io.legado.app.ui.widget.text.StrokeTextView
                     android:id="@+id/chip_passed"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -576,12 +615,12 @@
             android:visibility="gone">
 
             <TextView
-                android:id="@+id/tv_select_dup_host"
+                android:id="@+id/tv_select_dup_sources"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="?attr/selectableItemBackground"
                 android:padding="6dp"
-                android:text="@string/similarity_filter_select_dup_host"
+                android:text="@string/similarity_filter_select_dup_sources"
                 android:textColor="@color/error"
                 android:textSize="12sp" />
         </LinearLayout>

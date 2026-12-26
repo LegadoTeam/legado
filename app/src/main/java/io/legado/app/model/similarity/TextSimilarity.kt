@@ -40,6 +40,7 @@ object TextSimilarity {
     const val DEFAULT_MIN_LENGTH_RATIO = 0.50f
     const val DEFAULT_MAX_LENGTH_RATIO = 2.00f
     const val DEFAULT_MIN_SIMILARITY = 0.65f
+    const val DEFAULT_SIMHASH_MAX_HAMMING_DISTANCE = 3
 
     /**
      * 对清洗后的有效文本计算字数比、3-gram Jaccard、Containment 与综合相似度。

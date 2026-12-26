@@ -1984,7 +1984,11 @@
     <string name="similarity_filter_bookshelf_badge">In Bookshelf (%1$d)</string>
     <string name="similarity_filter_login_badge">Login Required</string>
     <string name="similarity_filter_cached_badge">Cached</string>
-    <string name="similarity_filter_select_dup_host">Select Slower Same-Host</string>
+    <string name="similarity_filter_cluster_best_badge">Keep Best (%1$d in cluster)</string>
+    <string name="similarity_filter_group_keep">Keep</string>
+    <string name="similarity_filter_group_disable">Disable (Dup)</string>
+    <string name="similarity_filter_group_delete">Delete (Mismatch)</string>
+    <string name="similarity_filter_select_dup_sources">Select Duplicate Sources (Keep Best)</string>
     <string name="blacklist_empty">No blacklisted sources</string>
     <string name="blacklist_remove_single">Remove</string>
     <string name="blacklist_remove_selected">Remove Selected (%1$d)</string>
