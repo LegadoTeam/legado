@@ -48,6 +48,7 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
         R.id.rb_scroll_anim to PageAnim.scrollPageAnim,
         R.id.rb_no_anim to PageAnim.noAnim,
         R.id.rb_ireader_anim to PageAnim.ireaderPageAnim,
+        R.id.rb_e_ink_anim to PageAnim.eInkPageAnim,
     )
 
     override fun onStart() {

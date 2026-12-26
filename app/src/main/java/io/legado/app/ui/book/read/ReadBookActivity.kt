@@ -37,6 +37,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.data.appDb
@@ -118,6 +119,8 @@ import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_DIVIDER_COLOR
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.delegate.IReaderPageDelegate
+import io.legado.app.ui.book.read.page.delegate.NoAnimPageDelegate
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -1948,13 +1951,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (longPress) {
             return
         }
+        // 瞬翻模式(ireader/墨水屏/无动画)翻页无动画耗时,缩短防抖让连按跟手;动画模式保持 600ms 防抖动
+        val delegate = binding.readView.pageDelegate
+        val debounceWait =
+            if (delegate is IReaderPageDelegate || delegate is NoAnimPageDelegate) 150L else 600L
         nextPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
+            wait = if (mouseWheel) 200L else debounceWait
             leading = !mouseWheel
             trailing = mouseWheel
         }
         prevPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
+            wait = if (mouseWheel) 200L else debounceWait
             leading = !mouseWheel
             trailing = mouseWheel
         }
@@ -2064,6 +2071,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         lifecycleScope.launch {
             binding.readView.upPageAnim(upRecorder)
             upBookmarkIndicator()
+            // 运行中切换动画后同步倒计时监听:切到墨水屏需挂上,切走需移除
+            upAutoPageCountdownBar()
         }
     }
 
@@ -2385,6 +2394,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         } else {
             binding.readView.autoPager.start()
             binding.readMenu.setAutoPage(true)
+            upAutoPageCountdownBar()
             screenTimeOut = -1L
             screenOffTimerStart()
         }
@@ -2394,8 +2404,26 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (isAutoPage) {
             binding.readView.autoPager.stop()
             binding.readMenu.setAutoPage(false)
+            upAutoPageCountdownBar()
             dismissDialogFragment<AutoReadDialog>()
             upScreenTimeOut()
+        }
+    }
+
+    /**
+     * 自动翻页倒计时进度条:仅墨水屏动画/墨水屏主题显示(ireader 原生特效保持无条)
+     */
+    private fun upAutoPageCountdownBar() {
+        binding.readView.curPage.upAutoPageCountdown(null, 0)
+        val showCountdown = ReadBook.pageAnim() == PageAnim.eInkPageAnim || AppConfig.isEInkMode
+        if (binding.readView.isAutoPage && showCountdown) {
+            binding.readView.autoPager.countdownListener = { elapsed, total ->
+                runOnUiThread {
+                    binding.readView.curPage.upAutoPageCountdown(elapsed, total)
+                }
+            }
+        } else {
+            binding.readView.autoPager.countdownListener = null
         }
     }
 

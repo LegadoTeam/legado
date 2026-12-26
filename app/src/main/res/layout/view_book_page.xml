@@ -86,6 +86,23 @@
         android:visibility="invisible"
         app:layout_constraintBottom_toTopOf="@id/ll_footer" />
 
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/pb_auto_page_countdown"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="2dp"
+        android:visibility="gone"
+        app:indicatorColor="@color/accent"
+        app:layout_constraintBottom_toTopOf="@id/ll_footer"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:showAnimationBehavior="none"
+        app:trackThickness="2dp"
+        tools:progress="60"
+        tools:visibility="visible" />
+
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/ll_footer"
         android:layout_width="match_parent"
