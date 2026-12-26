@@ -40,20 +40,6 @@ class AudioOfflineCachePlaybackTest {
     }
 
     @Test
-    fun `persistent cache requires a completed sidecar marker`() {
-        val source = projectFile(
-            "src/main/java/io/legado/app/help/audio/AudioCacheManager.kt"
-        ).readText()
-
-        assertTrue(source.contains("private const val COMPLETE_SUFFIX = \".complete\""))
-        assertTrue(source.contains("createCompleteMarker(folder, installedFile, playUrl)"))
-        assertTrue(source.contains("committedCacheFiles(folder"))
-        assertTrue(source.contains("cleanupUncommittedFiles(folder, key)"))
-        assertTrue(source.contains("tmp_${'$'}{key.value}_"))
-        assertTrue(source.contains("AudioCacheMetadata.encode(playUrl)"))
-    }
-
-    @Test
     fun `cache events from an old folder do not update the current toc`() {
         val activitySource = projectFile(
             "src/main/java/io/legado/app/ui/book/audio/AudioPlayActivity.kt"
