@@ -546,6 +546,18 @@ class BackupOptionsTest {
                 assertFalse(temporary.exists())
                 assertEquals(content, readMarker(saved))
 
+                runBlocking { Backup.backupLocked(context, null, uploadWebDav = false) }
+                assertArchive(defaultArchive)
+                ZipFile(defaultArchive).use { backup ->
+                    assertFalse(backup.entries().asSequence().any {
+                        it.name.startsWith("logs/") || it.name == "logcat.txt" || it.name == saved.name
+                    })
+                }
+                assertEquals(content, marker.readText())
+                assertFalse(File(context.externalFiles, "logs/${marker.name}").exists())
+                assertFalse(File(context.externalFiles, "logcat.txt").exists())
+                assertEquals(content, readMarker(saved))
+
                 AppConfig.backupPath = directory.absolutePath
                 saveLogs()
                 awaitExport(directory)
