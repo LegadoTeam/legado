@@ -273,6 +273,8 @@ abstract class BaseReadAloudService : BaseService(),
     internal var contentList = emptyList<String>()
     internal var readAloudUnits = emptyList<ReadAloudSpeechUnit>()
         private set
+    /** 本章是否存在可朗读正文；从头就没有正文的章节不再单章循环空转。 */
+    internal var chapterHasReadableText = false
     internal var nowSpeak: Int = 0
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
@@ -841,6 +843,9 @@ abstract class BaseReadAloudService : BaseService(),
     internal fun setSpeechContent(units: List<ReadAloudSpeechUnit>) {
         readAloudUnits = units
         contentList = units.map { it.text }
+        chapterHasReadableText = contentList.any {
+            it.isNotBlank() && !it.matches(AppPattern.notReadAloudRegex)
+        }
     }
 
     private fun prevP() {

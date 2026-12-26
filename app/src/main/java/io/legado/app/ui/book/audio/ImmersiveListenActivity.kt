@@ -750,6 +750,7 @@ class ImmersiveListenActivity :
             cleaned.firstOrNull()?.take(12),
             cleaned.lastOrNull()?.take(12),
         ).joinToString("|")
+        if (key != subtitleKey) lastValidParagraph = -1
         currentParagraphs = paragraphs
         currentSpeechParagraph = if (paragraphs.isEmpty()) {
             -1
@@ -768,7 +769,11 @@ class ImmersiveListenActivity :
             paragraphs.isNotEmpty() -> 0
             else -> -1
         }
-        val anchorDisplay = if (anchorRaw >= 0) rawToDisplay.getOrElse(anchorRaw) { -1 } else -1
+        val anchorDisplay = when {
+            anchorRaw < 0 -> -1
+            rawToDisplay[anchorRaw] >= 0 -> rawToDisplay[anchorRaw]
+            else -> displayToRaw.indexOfLast { it <= anchorRaw }.takeIf { it >= 0 } ?: -1
+        }
 
         // 跳转期间忽略中间朗读进度，避免高亮在列表中乱跳；到达目标段后再平滑定位
         if (!lyricSnapPending || currentSpeechParagraph == pendingSeekParagraph) {

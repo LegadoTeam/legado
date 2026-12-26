@@ -200,11 +200,12 @@ class TTSReadAloudService : BaseReadAloudService() {
             if (!isAddedText && isCurrentPlayback(sessionId)) {
                 // 空队列兜底：不能在被取消的朗读协程里 delay + nextChapter——
                 // playStop() 会把本协程一起取消，delay 之后的推进跑不到，服务留在无声卡死。
-                // 切到主线程处理器按会话守卫停止 TTS 再推进下一章；末章由 nextChapter 决策停止。
+                // 切到主线程处理器按会话守卫收尾；有正文的章节照旧推进（含单章循环回本章），
+                // 从头就没有可朗读内容的纯标点/图片章不再回本章空转。
                 callbackHandler.post {
                     if (!isCurrentPlayback(sessionId)) return@post
                     playStop()
-                    nextChapter(auto = true)
+                    if (chapterHasReadableText) nextChapter(auto = true) else stopSelf()
                 }
             }
         }.onError {

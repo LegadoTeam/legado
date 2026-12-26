@@ -257,7 +257,8 @@ class AudioSubtitlePager(
 
     private fun scheduleAutoReturn() {
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
-        if (isShowingSubtitleList && activeIndex in lines.indices) {
+        // 定位行独立于高亮下标：停止后高亮被清空不能影响空闲归位
+        if (isShowingSubtitleList && scrollAnchorIndex in lines.indices) {
             subtitleBinding.rvSubtitleList.postDelayed(autoReturnToActive, IDLE_RETURN_MS)
         }
     }

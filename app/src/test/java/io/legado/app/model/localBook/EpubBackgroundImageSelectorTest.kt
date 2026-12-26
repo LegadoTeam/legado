@@ -38,4 +38,18 @@ class EpubBackgroundImageSelectorTest {
     fun `non-body element selector does not match body class`() {
         assertNull(bodySelectorClass("div.qmp0000"))
     }
+
+    @Test
+    fun `child combinator selector does not match body class`() {
+        assertNull(bodySelectorClass("body>.plate"))
+        assertNull(bodySelectorClass("body + .plate"))
+        assertNull(bodySelectorClass("body ~ .plate"))
+    }
+
+    @Test
+    fun `pseudo class and grouped selectors do not match body class`() {
+        assertNull(bodySelectorClass("body.plate:hover"))
+        assertNull(bodySelectorClass("body.plate, .icon"))
+        assertNull(bodySelectorClass("body.plate *"))
+    }
 }

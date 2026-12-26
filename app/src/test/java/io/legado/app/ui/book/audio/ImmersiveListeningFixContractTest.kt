@@ -25,8 +25,16 @@ class ImmersiveListeningFixContractTest {
 
         assertTrue(block.contains("callbackHandler.post {"))
         assertTrue(noComments.contains("playStop()"))
-        assertTrue(block.contains("nextChapter(auto = true)"))
+        assertTrue(noComments.contains("if (chapterHasReadableText) nextChapter(auto = true) else stopSelf()"))
         assertFalse(noComments.contains("delay("))
+    }
+
+    @Test
+    fun `chapter readability flag is computed from speech content`() {
+        val base = readProjectFile("src/main/java/io/legado/app/service/BaseReadAloudService.kt")
+        assertTrue(base.contains("internal var chapterHasReadableText = false"))
+        assertTrue(base.contains("chapterHasReadableText = contentList.any {"))
+        assertTrue(base.contains("it.isNotBlank() && !it.matches(AppPattern.notReadAloudRegex)"))
     }
 
     @Test
