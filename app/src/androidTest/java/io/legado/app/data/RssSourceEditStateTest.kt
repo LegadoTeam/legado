@@ -8,6 +8,7 @@ import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.RssStar
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.ui.rss.source.edit.saveEditedRssSource
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,10 +37,34 @@ class RssSourceEditStateTest {
     fun close() = db.close()
 
     @Test
+    fun replacedFeedCannotBeDeletedOrOverwrittenByAnEarlierEditor() {
+        db.rssSourceDao.insert(target)
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedRssSource(old, edited, null) }
+        val replacement = target.copy(jsLib = "const replacement = true")
+        db.rssSourceDao.insert(replacement)
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedRssSource(old, edited, target) }
+        db.rssSourceDao.insert(old.copy(ruleArticles = "article"))
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedRssSource(old, edited, replacement) }
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedRssSource(old, old, null) }
+        assertEquals("article", db.rssSourceDao.getByKey(old.sourceUrl)?.ruleArticles)
+        assertEquals(replacement.jsLib, db.rssSourceDao.getByKey(target.sourceUrl)?.jsLib)
+        assertUnchanged(old)
+    }
+
+    @Test
+    fun confirmedMoveReplacesOnlyTheExpectedTarget() {
+        db.rssSourceDao.insert(target)
+        db.saveEditedRssSource(old, edited, target)
+        assertNull(db.rssSourceDao.getByKey(old.sourceUrl))
+        assertEquals(edited.sourceName, db.rssSourceDao.getByKey(target.sourceUrl)?.sourceName)
+        assertEquals(old.sourceName, db.rssStarDao.get(target.sourceUrl, "star")?.title)
+    }
+
+    @Test
     fun duplicateStarRollsBackBothSources() {
         seed(target, articleLink = "other-article")
         assertThrows(SQLiteConstraintException::class.java) {
-            db.saveEditedRssSource(old.sourceUrl, edited)
+            db.saveEditedRssSource(old, edited, target)
         }
         assertUnchanged(old)
         assertUnchanged(target, articleLink = "other-article")
@@ -49,7 +74,7 @@ class RssSourceEditStateTest {
     fun duplicateArticleInSameCategoryRollsBackStarMove() {
         seed(target, starLink = "other-star")
         assertThrows(SQLiteConstraintException::class.java) {
-            db.saveEditedRssSource(old.sourceUrl, edited)
+            db.saveEditedRssSource(old, edited, target)
         }
         assertUnchanged(old)
         assertUnchanged(target, starLink = "other-star")
@@ -58,7 +83,7 @@ class RssSourceEditStateTest {
 
     @Test
     fun changedUrlMovesStarsAndArticlesAndClearsOldVariables() {
-        db.saveEditedRssSource(old.sourceUrl, edited)
+        db.saveEditedRssSource(old, edited, null)
         assertNull(db.rssSourceDao.getByKey(old.sourceUrl))
         assertNull(db.rssStarDao.get(old.sourceUrl, "star"))
         assertNull(db.rssArticleDao.get(old.sourceUrl, "article", "news"))
@@ -70,14 +95,14 @@ class RssSourceEditStateTest {
 
     @Test
     fun sameUrlUpdatesSourceAndKeepsRelatedData() {
-        db.saveEditedRssSource(old.sourceUrl, old.copy(ruleTitle = "h2"))
+        db.saveEditedRssSource(old, old.copy(ruleTitle = "h2"), null)
         assertEquals("h2", db.rssSourceDao.getByKey(old.sourceUrl)?.ruleTitle)
         assertUnchanged(old)
     }
 
     @Test
     fun newSourceLeavesExistingDataAlone() {
-        db.saveEditedRssSource(null, target)
+        db.saveEditedRssSource(null, target, null)
         assertEquals(target.sourceName, db.rssSourceDao.getByKey(target.sourceUrl)?.sourceName)
         assertUnchanged(old)
     }

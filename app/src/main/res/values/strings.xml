@@ -831,6 +831,7 @@
     <string name="web_dav_account_s">Input your WebDav account</string>
     <string name="rss_source">RSS source</string>
     <string name="rss_source_move_conflict">Could not move this feed because the destination has conflicting data. Both feeds were left unchanged. Try a different URL.</string>
+    <string name="source_changed_during_edit">The original or destination source changed. Nothing was saved. Reopen the editor to review the latest version.</string>
     <string name="rss_source_edit">Edit RSS source</string>
     <string name="screen">Filter</string>
     <string name="screen_find">Search Discovery sources</string>
