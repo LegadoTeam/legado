@@ -3,7 +3,6 @@ package io.legado.app.help.audio
 import io.legado.app.model.AudioCacheKey
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.isJsonArray
-import io.legado.app.utils.normalizeFileName
 import java.util.Locale
 
 object AudioCachePolicy {
@@ -64,44 +63,17 @@ object AudioCachePolicy {
         }
     }
 
-    internal fun buildFileName(
-        chapterIndex: Int,
-        key: AudioCacheKey,
-        chapterTitle: String,
-        playUrlHash: String,
-        revision: String,
-        extension: String,
-    ): String {
-        require(chapterIndex >= 0)
-        require(playUrlHash.length == 16 && playUrlHash.all { it.isDigit() || it in 'a'..'f' })
-        require(revision.length == 8 && revision.all { it.isDigit() || it in 'a'..'f' })
-        require(extension == "audio" || extension in audioExtensions)
-        val safeTitle = chapterTitle
-            .normalizeFileName()
-            .filterNot(Char::isISOControl)
-            .trim()
-            .trim('_')
-            .ifBlank { "chapter" }
-            .take(40)
-            .trimEnd('.', ' ')
-            .ifBlank { "chapter" }
-        return String.format(
-            Locale.ROOT,
-            "%05d_%s_%s_%s_%s.%s",
-            chapterIndex,
-            key.value,
-            safeTitle,
-            playUrlHash,
-            revision,
-            extension
-        )
+    internal fun isAudioFile(name: String): Boolean {
+        val extension = name.substringAfterLast('.', "")
+        return extension == "audio" || extension in audioExtensions
     }
 
+    // Legacy book_<id> folders encode the key in the audio file itself.
     internal fun parseFileName(fileName: String): CachedAudioFile? {
         val match = cacheFileRegex.matchEntire(fileName) ?: return null
         val key = AudioCacheKey.parse(match.groupValues[2]) ?: return null
         val extension = match.groupValues[5]
-        if (extension != "audio" && extension !in audioExtensions) return null
+        if (!isAudioFile(fileName)) return null
         return CachedAudioFile(
             chapterIndex = match.groupValues[1].toIntOrNull() ?: return null,
             key = key,
