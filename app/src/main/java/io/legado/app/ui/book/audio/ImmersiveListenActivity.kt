@@ -754,10 +754,14 @@ class ImmersiveListenActivity :
                     ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
             }
         }
-        if (currentSpeechParagraph >= 0) lastValidParagraph = currentSpeechParagraph
+        // 点击字幕/松手跳转后、尚未播到目标段期间，忽略中间段落回写，避免进度条与百分比来回闪动
+        val snapping = lyricSnapPending && pendingSeekParagraph >= 0 &&
+            currentSpeechParagraph != pendingSeekParagraph
+        if (currentSpeechParagraph >= 0 && !snapping) lastValidParagraph = currentSpeechParagraph
 
         val running = BaseReadAloudService.isRun
         val anchorRaw = when {
+            snapping && pendingSeekParagraph in paragraphs.indices -> pendingSeekParagraph
             currentSpeechParagraph >= 0 -> currentSpeechParagraph
             lastValidParagraph in paragraphs.indices -> lastValidParagraph
             paragraphs.isNotEmpty() -> 0

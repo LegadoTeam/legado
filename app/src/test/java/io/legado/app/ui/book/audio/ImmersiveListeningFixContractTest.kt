@@ -82,6 +82,9 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("val percent = paragraphPercent(anchorRaw)"))
         // 跳转目标段立即记为有效段，不等刷新回调
         assertTrue(activity.contains("lastValidParagraph = index"))
+        // 跳转过渡期进度条/百分比锚定目标段，不被中间段位置回写
+        assertTrue(activity.contains("val snapping = lyricSnapPending"))
+        assertTrue(activity.contains("!snapping) lastValidParagraph = currentSpeechParagraph"))
     }
 
     @Test
