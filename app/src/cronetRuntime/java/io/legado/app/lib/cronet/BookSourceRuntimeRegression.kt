@@ -1,5 +1,6 @@
 package io.legado.app.lib.cronet
 
+import com.script.rhino.RhinoClassShutter
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.BookInfoRule
@@ -45,6 +46,10 @@ internal fun <T> verifyCronetRequests(
 }
 
 internal fun verifyBookSourceRequests(engine: CronetEngine): String {
+    check(RhinoClassShutter.visibleToScripts("java.lang.String"))
+    check(!RhinoClassShutter.visibleToScripts("java.lang.Class"))
+    check(!RhinoClassShutter.visibleToScripts("android.database.Cursor"))
+    check(!RhinoClassShutter.visibleToScripts("libcore.io.Os"))
     val server = object : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response {
             val html = when (session.uri) {

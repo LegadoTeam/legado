@@ -26,6 +26,7 @@ on:
       - 'app/src/main/java/io/legado/app/App.kt'
       - 'app/src/main/java/io/legado/app/ui/config/OtherConfigFragment.kt'
       - 'app/src/cronetRuntime/**'
+      - 'modules/rhino/src/main/java/com/script/rhino/RhinoClassShutter.kt'
       - 'app/src/main/java/io/legado/app/ui/rss/read/**'
   workflow_dispatch:
 
