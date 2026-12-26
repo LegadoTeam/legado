@@ -49,7 +49,7 @@ kotlin {
 }
 
 android {
-    compileSdk = compile_sdk_version
+    compileSdk = rootProject.ext.compile_sdk_version
     namespace = 'io.legado.app'
 
     signingConfigs {

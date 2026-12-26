@@ -7,7 +7,7 @@ kotlin {
 }
 
 android {
-    compileSdk = compile_sdk_version
+    compileSdk = rootProject.ext.compile_sdk_version
     namespace = 'com.script'
     defaultConfig {
         minSdk = 21

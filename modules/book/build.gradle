@@ -7,7 +7,7 @@ kotlin {
 }
 
 android {
-    compileSdk = compile_sdk_version
+    compileSdk = rootProject.ext.compile_sdk_version
     namespace = 'me.ag2s'
     defaultConfig {
         minSdk = 21
