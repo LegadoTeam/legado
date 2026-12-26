@@ -147,22 +147,23 @@ class ImmersiveListenActivity :
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
-            val last = currentParagraphs.lastIndex.coerceAtLeast(0)
+            // 手势起点、边界、位移都在显示行号空间计算，最后一步才映射回原始段算百分比
+            val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
             if (currentParagraphs.isNotEmpty()) {
                 val center = lyricCenterLine()
                 val dy = dragStartY - lastDragY
                 val trustCenter = center >= 0 && when (dragBoundary) {
                     -1 -> dy >= 0 || center <= 1
-                    1 -> dy <= 0 || center >= last - 1
+                    1 -> dy <= 0 || center >= lastDisplay - 1
                     else -> true
                 }
                 if (trustCenter) {
                     val entry = lyricViewX.getLyricEntryList().getOrNull(center)
                     val display = entry?.let { (it.time / 1000L).toInt() } ?: center
-                    dragLineIndex = rawDisplayIndex(display).coerceIn(0, last)
+                    dragLineIndex = display.coerceIn(0, lastDisplay)
                     dragBoundary = when (dragLineIndex) {
                         0 -> -1
-                        last -> 1
+                        lastDisplay -> 1
                         else -> 0
                     }
                 } else {
@@ -170,16 +171,16 @@ class ImmersiveListenActivity :
                     val lineHeight = 50f + 24f.dpToPx()
                     val linesMoved = ((dragStartY - lastDragY) / lineHeight)
                         .roundToInt()
-                        .coerceIn(-last, last)
+                        .coerceIn(-lastDisplay, lastDisplay)
                     val target = dragStartLine + linesMoved
-                    dragLineIndex = target.coerceIn(0, last)
+                    dragLineIndex = target.coerceIn(0, lastDisplay)
                     dragBoundary = when {
                         target <= 0 -> -1
-                        target >= last -> 1
+                        target >= lastDisplay -> 1
                         else -> 0
                     }
                 }
-                dragPercentView?.text = "${paragraphPercent(dragLineIndex)}%"
+                dragPercentView?.text = "${paragraphPercent(rawDisplayIndex(dragLineIndex))}%"
             }
             if (dragPercentView?.isVisible == true) {
                 lyricViewX.removeCallbacks(this)
@@ -463,14 +464,14 @@ class ImmersiveListenActivity :
                     dragStartY = event.y
                     lastDragY = event.y
                     val center = lyricCenterLine()
+                    val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
                     if (center >= 0) {
                         val entry = lyricViewX.getLyricEntryList().getOrNull(center)
                         val display = entry?.let { (it.time / 1000L).toInt() } ?: center
-                        dragLineIndex = rawDisplayIndex(display)
-                            .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
+                        dragLineIndex = display.coerceIn(0, lastDisplay)
                         dragBoundary = when (dragLineIndex) {
                             0 -> -1
-                            currentParagraphs.lastIndex.coerceAtLeast(0) -> 1
+                            lastDisplay -> 1
                             else -> 0
                         }
                     } else if (dragLineIndex < 0) {

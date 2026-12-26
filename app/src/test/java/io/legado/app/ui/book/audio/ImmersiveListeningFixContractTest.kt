@@ -130,6 +130,9 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("val anchorDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: return"))
         // 切回封面仅归位到当前锚点，不再在 onPageChanged 里重载歌词
         assertTrue(activity.contains("lyricViewX.post { forceLyricToCurrent() }"))
+        // 浮层拖拽的起点/边界/位移都按显示行号算，最后才映射回原始段算百分比
+        assertTrue(activity.contains("val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)"))
+        assertTrue(activity.contains("paragraphPercent(rawDisplayIndex(dragLineIndex))"))
     }
 
     private fun readProjectFile(pathInApp: String): String {
