@@ -165,7 +165,7 @@ class AboutFragment : PreferenceFragmentCompat() {
                 delay(3000)
             }
             cleanupExpiredLogZips()
-            val zipFile = File(appCtx.externalCache, logZipName())
+            val zipFile = File.createTempFile("logs-", ".zip", appCtx.externalCache)
             zipLogs(zipFile)
             zipFile
         }.onSuccess { zipFile ->
@@ -214,10 +214,10 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     private fun copyLogs(doc: FileDoc) {
-        val zipFile = File(appCtx.externalCache, logZipName())
+        val zipFile = File.createTempFile("logs-", ".zip", appCtx.externalCache)
         try {
             zipLogs(zipFile)
-            val targetName = resolveConflictName(doc, zipFile.name)
+            val targetName = resolveConflictName(doc, logZipName())
             val target = doc.createFileIfNotExist(targetName)
             val out = target.openOutputStream().getOrThrow()
             zipFile.inputStream().use { input ->
@@ -267,7 +267,7 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     companion object {
-        private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
+        private val tempLogZipRegex = Regex("""^logs-.*\.zip$""")
         private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
     }
 

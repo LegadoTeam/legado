@@ -398,13 +398,14 @@ class EpubFile(var book: Book) : AutoCloseable {
     private fun selectorMatchesBody(selector: String, cls: String): Boolean {
         val s = selector.trim()
         if (s.isBlank()) return false
-        // 后代/组合选择器不作用在 body 自身上
+        // 后代/组合、ID、属性选择器不作用在 body 的类上
         if (Regex("\\s").containsMatchIn(s)) return false
+        if (s.contains('#') || s.contains('[')) return false
         val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
         if (element.isNotEmpty() && element != "body") return false
         val classes = s.split(cssClassTokenRegex)
             .filter { it.isNotBlank() && it != element }
-        // 只接受单个类名精确匹配，避免 body.plate.dark、body.plate .icon 误命中
+        // 只接受单个类名精确匹配，避免 body#plate、body.plate.dark、body.plate .icon 误命中
         return classes.size == 1 && classes.first() == cls
     }
 

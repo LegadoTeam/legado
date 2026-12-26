@@ -70,6 +70,7 @@ class SharedImportAssociationTest {
         assertTrue(isRejectedSharedMimeType("audio/mpeg"))
         assertFalse(isRejectedSharedMimeType("application/epub+zip"))
         assertFalse(isRejectedSharedMimeType("application/octet-stream"))
+        assertFalse(isRejectedSharedMimeType("text/plain"))
         assertFalse(isRejectedSharedMimeType(null))
     }
 

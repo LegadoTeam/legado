@@ -82,9 +82,10 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
      */
     fun deleteIfEmptyFolder(file: File) {
         execute {
-            if (!file.exists() || file.isFile) return@execute
+            if (!file.exists() || file.isFile) return@execute true
             removeEmptyDirs(file)
-        }.onSuccess {
+        }.onSuccess { allDeleted ->
+            if (!allDeleted) context.toastOnUi(context.getString(R.string.delete_partial_failed))
             upFiles(lastDir)
         }.onError {
             context.toastOnUi(it.localizedMessage)
@@ -115,10 +116,10 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
         return deleteSingle(dir) && allDeleted
     }
 
-    /** 递归清理空子文件夹；文件一律保留，目录为空时才删除。 */
+    /** 递归清理空子文件夹；文件一律保留，目录为空时才删除。目录读取失败按错误上报。 */
     private fun removeEmptyDirs(dir: File): Boolean {
         if (dir.isFile) return true
-        val children = dir.listFiles() ?: return false
+        val children = dir.listFiles() ?: throw NoStackTraceException("无法读取目录")
         var allEmpty = true
         children.forEach { child ->
             if (child.isFile) allEmpty = false
