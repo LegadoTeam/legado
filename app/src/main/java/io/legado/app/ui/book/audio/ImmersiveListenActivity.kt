@@ -917,6 +917,8 @@ class ImmersiveListenActivity :
         val textChapter = ReadBook.curTextChapter ?: return
         lyricViewX.removeCallbacks(hideDragPercent)
         lyricViewX.removeCallbacks(updateDragPercent)
+        lyricViewX.removeCallbacks(settleLyricAfterTouch)
+        lyricTouchActive = false
         dragPercentView?.gone()
         lyricSnapPending = true
         pendingSeekParagraph = index
