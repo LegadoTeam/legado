@@ -234,7 +234,7 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
         private fun askDeleteFolder(file: File) {
             viewModel.countFiles(file) { count ->
                 if (count == 0) {
-                    // 空文件夹或只有空子文件夹：直接删除；删除前再枚举，出现新文件则跳过保留
+                    // 空文件夹或只有空子文件夹：清理空子目录，文件保留
                     viewModel.deleteIfEmptyFolder(file)
                     return@countFiles
                 }

@@ -78,13 +78,12 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
     }
 
     /**
-     * 空目录分支：删除前重新枚举，出现新文件时跳过本次删除，文件夹原样保留。
+     * 空目录分支：清理空的子文件夹，文件（新增/占用项）保留在原处。
      */
     fun deleteIfEmptyFolder(file: File) {
         execute {
             if (!file.exists() || file.isFile) return@execute
-            if (!file.listFiles().isNullOrEmpty()) return@execute
-            deleteSingle(file)
+            removeEmptyDirs(file)
         }.onSuccess {
             upFiles(lastDir)
         }.onError {
@@ -95,7 +94,7 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
     /** 递归删除整个文件夹（确认后调用）；删不掉的占用项跳过保留，其余照常删除。 */
     fun deleteFolder(file: File) {
         execute {
-            if (!file.exists()) return@execute
+            if (!file.exists()) return@execute true
             if (file.isFile) throw NoStackTraceException(context.getString(R.string.wrong_format))
             deleteRecursively(file)
         }.onSuccess { allDeleted ->
@@ -114,6 +113,18 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
             if (!deleteRecursively(child)) allDeleted = false
         }
         return deleteSingle(dir) && allDeleted
+    }
+
+    /** 递归清理空子文件夹；文件一律保留，目录为空时才删除。 */
+    private fun removeEmptyDirs(dir: File): Boolean {
+        if (dir.isFile) return true
+        val children = dir.listFiles() ?: return false
+        var allEmpty = true
+        children.forEach { child ->
+            if (child.isFile) allEmpty = false
+            else if (!removeEmptyDirs(child)) allEmpty = false
+        }
+        return if (allEmpty) deleteSingle(dir) else false
     }
 
     private fun deleteSingle(file: File): Boolean = file.delete()
