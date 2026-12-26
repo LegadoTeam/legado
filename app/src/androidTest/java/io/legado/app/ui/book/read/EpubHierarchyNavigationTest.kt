@@ -35,12 +35,14 @@ import io.legado.app.ui.book.toc.TocListItem
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.HtmlFormatter
+import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.zip.ZipFile
 
 @RunWith(AndroidJUnit4::class)
 class EpubHierarchyNavigationTest {
@@ -228,6 +230,75 @@ class EpubHierarchyNavigationTest {
                 assertTrue(content.contains("SECOND_ONLY") && content.contains("TAIL_AFTER_SHARED_ID"))
                 assertFalse(content.contains("ALPHA_ONLY") || content.contains("NEXT_RESOURCE_ONLY"))
                 assertEquals(identities, identities(book))
+            }
+        }
+    }
+
+    @Test
+    fun unchangedPreTableCachesUpgradeAndPersistWithoutReplacingEdits() {
+        for ((asset, row) in listOf(
+            "issue1460-full-row.epub" to "┃型号┃颜色┃",
+            "issue1460-display-table.epub" to "│1000│kg│",
+        )) {
+            fixture(asset).use { fixture ->
+                val book = fixture.book
+                val chapter = fixture.chapters.single()
+                val current = checkNotNull(LocalBook.getContent(book, chapter))
+                assertTrue(current.contains(row))
+                // These one-resource fixtures need no fragment slicing or image rewriting.
+                // Recreate the old formatter output directly from the unmodified XHTML.
+                val legacy = ZipFile(fixture.file).use { zip ->
+                    val entry = checkNotNull(zip.getEntry(chapter.url))
+                    val html = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    HtmlFormatter.formatKeepImg(Jsoup.parse(html).body().outerHtml())
+                }
+                assertFalse(legacy.contains(row))
+                assertTrue(legacy.contains("│手写"))
+                for (edit in listOf(legacy.replace("上文", "改文"), "$legacy ", current.replace("下文", "后记"))) {
+                    BookHelp.saveText(book, chapter, edit)
+                    EpubFile.clear(book.bookUrl)
+                    assertEquals(edit, BookHelp.getContent(book, chapter))
+                }
+
+                // A user reversal can produce the old text exactly. Preserve its undo data.
+                BookHelp.saveText(book, chapter, legacy.reversed())
+                assertTrue(BookHelp.reverseContent(book, chapter))
+                EpubFile.clear(book.bookUrl)
+                assertEquals(legacy, BookHelp.getContent(book, chapter))
+                assertTrue(BookHelp.isContentReversed(book, chapter))
+                assertTrue(BookHelp.reverseContent(book, chapter))
+                assertEquals(legacy.reversed(), BookHelp.getContent(book, chapter))
+
+                BookHelp.saveText(book, chapter, legacy)
+                EpubFile.clear(book.bookUrl)
+                assertEquals(current, BookHelp.getContent(book, chapter))
+                assertEquals(current, BookHelp.getContent(book, chapter))
+                EpubFile.clear(book.bookUrl)
+                assertEquals(current, BookHelp.getContent(book, chapter))
+                EpubFile.clear(book.bookUrl)
+                assertTrue(fixture.file.delete())
+                assertEquals(current, BookHelp.getContent(book, chapter))
+            }
+        }
+    }
+
+    @Test
+    fun epubCacheComparisonDecodesEntitiesOnceAndKeepsEscapedImagesAsText() {
+        assertEquals(
+            "A & B < img> &lt;img>",
+            LocalBook.decodeEpubContent("A &amp; B &lt;img&gt; &amp;lt;img&gt;")
+        )
+    }
+
+    @Test
+    fun cachedProseStaysUnchangedWithoutATableInTheSource() {
+        fixture("issue1074-reporter.epub").use { fixture ->
+            val chapter = fixture.chapters.first()
+            val original = checkNotNull(LocalBook.getContent(fixture.book, chapter))
+            for (text in listOf(original, "$original│手写│文字│")) {
+                BookHelp.saveText(fixture.book, chapter, text)
+                EpubFile.clear(fixture.book.bookUrl)
+                assertEquals(text, BookHelp.getContent(fixture.book, chapter))
             }
         }
     }
