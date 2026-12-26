@@ -712,7 +712,8 @@ class ImmersiveListenActivity :
                 it.isImage || it.isHtml || it.isTableRow || it.isReviewTitle
             }
             val keep = !purePlaceholder || index == 0 || isTitle
-            if (keep) rows.add(SubtitleRow(index, cleaned, isEntry = index == 0 || isTitle))
+            // 入口行只给标题和空白占位行；普通正文首段不标入口，保留波纹与当前朗读高亮
+            if (keep) rows.add(SubtitleRow(index, cleaned, isEntry = isTitle || cleaned.isBlank()))
         }
         return rows
     }

@@ -56,7 +56,7 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("val purePlaceholder = cleaned.isBlank() && paragraph.textLines.all {"))
         assertTrue(activity.contains("it.isImage || it.isHtml || it.isTableRow || it.isReviewTitle"))
         assertTrue(activity.contains("val keep = !purePlaceholder || index == 0 || isTitle"))
-        assertTrue(activity.contains("SubtitleRow(index, cleaned, isEntry = index == 0 || isTitle)"))
+        assertTrue(activity.contains("SubtitleRow(index, cleaned, isEntry = isTitle || cleaned.isBlank())"))
     }
 
     @Test
