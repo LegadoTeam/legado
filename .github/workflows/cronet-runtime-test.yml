@@ -20,9 +20,13 @@ on:
       - 'app/src/main/java/io/legado/app/help/http/Cronet.kt'
       - 'app/src/main/java/io/legado/app/help/http/HttpHelper.kt'
       - 'app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeUrl.kt'
+      - 'app/src/main/java/io/legado/app/model/webBook/WebBook.kt'
+      - 'app/src/main/java/io/legado/app/help/update/AppUpdateGitHub.kt'
+      - 'app/src/main/java/io/legado/app/help/update/AppReleaseInfo.kt'
       - 'app/src/main/java/io/legado/app/App.kt'
       - 'app/src/main/java/io/legado/app/ui/config/OtherConfigFragment.kt'
       - 'app/src/cronetRuntime/**'
+      - 'modules/rhino/src/main/java/com/script/rhino/RhinoClassShutter.kt'
       - 'app/src/main/java/io/legado/app/ui/rss/read/**'
   workflow_dispatch:
 
