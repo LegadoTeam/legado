@@ -1,5 +1,6 @@
 package io.legado.app.help.audio
 
+import android.provider.DocumentsContract
 import androidx.annotation.WorkerThread
 import androidx.core.net.toUri
 import io.legado.app.constant.AppLog
@@ -26,6 +27,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import splitties.init.appCtx
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -319,10 +321,12 @@ object AudioCacheManager {
             val target = File(parent, newName)
             if (source.renameTo(target)) return FileDoc.fromFile(target)
         }
-        file.asDocumentFile()?.let { document ->
-            if (document.renameTo(newName)) return FileDoc.fromDocumentFile(document)
-        }
-        return null
+        if (!file.isContentScheme) return null
+        // Single-document wrappers cannot rename. A tree provider may return a new document URI.
+        val renamed = runCatchingCancellable {
+            DocumentsContract.renameDocument(appCtx.contentResolver, file.uri, newName)
+        }.getOrNull() ?: return null
+        return FileDoc.fromUri(renamed, false)
     }
 
     private fun requireComplete(file: FileDoc, expectedSize: Long?): FileDoc {
