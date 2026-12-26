@@ -18,6 +18,7 @@ import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.FileDoc
+import io.legado.app.utils.LogUtils
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.createFileIfNotExist
@@ -35,6 +36,8 @@ import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import splitties.init.appCtx
 import java.io.File
 
@@ -146,17 +149,38 @@ class AboutFragment : PreferenceFragmentCompat() {
         }
     }
 
+    private fun logZipName(): String =
+        "logs-${LogUtils.getCurrentDateStr("yyyyMMdd-HHmmss")}.zip"
+
+    private fun cleanupExpiredLogZips() {
+        val now = System.currentTimeMillis()
+        appCtx.externalCache.listFiles()?.forEach { file ->
+            if (file.isFile && tempLogZipRegex.matches(file.name) &&
+                now - file.lastModified() > EXPIRE_LOG_ZIP_MS
+            ) {
+                file.delete()
+            }
+        }
+    }
+
     private fun shareLogZip() {
         Coroutine.async {
             if (!AppConfig.recordLog) {
                 appCtx.toastOnUi("未开启日志记录，请去其他设置打开记录日志")
                 delay(3000)
             }
-            val zipFile = File(appCtx.externalCache, "logs.zip")
-            zipLogs(zipFile)
-            zipFile
+            cleanupExpiredLogZips()
+            logZipMutex.withLock {
+                val zipFile = newTempLogZipFile()
+                zipLogs(zipFile)
+                zipFile
+            }
         }.onSuccess { zipFile ->
-            if (isAdded) context?.share(zipFile, "application/zip")
+            if (isAdded) {
+                context?.share(zipFile, "application/zip")
+            } else {
+                zipFile.delete()
+            }
         }.onError {
             AppLog.put("分享日志出错\n${it.localizedMessage}", it, true)
         }
@@ -196,19 +220,49 @@ class AboutFragment : PreferenceFragmentCompat() {
         ZipUtils.zipFiles(arrayListOf(logFiles, crashFiles, logcatFile), zipFile)
     }
 
-    private fun copyLogs(doc: FileDoc) {
-        val zipFile = File(appCtx.externalCache, "logs.zip")
-        zipLogs(zipFile)
-
-        doc.find("logs.zip")?.delete()
-
-        zipFile.inputStream().use { input ->
-            doc.createFileIfNotExist("logs.zip").openOutputStream().getOrNull()
-                ?.use {
-                    input.copyTo(it)
+    private suspend fun copyLogs(doc: FileDoc) {
+        logZipMutex.withLock {
+            val zipFile = newTempLogZipFile()
+            try {
+                zipLogs(zipFile)
+                val targetName = resolveConflictName(doc, logZipName())
+                val target = doc.createFileIfNotExist(targetName)
+                val out = target.openOutputStream().getOrThrow()
+                zipFile.inputStream().use { input ->
+                    out.use { output -> input.copyTo(output) }
                 }
+            } finally {
+                zipFile.delete()
+            }
         }
-        zipFile.delete()
+    }
+
+    private fun newTempLogZipFile(): File {
+        val dir = appCtx.externalCache
+        val base = logZipName()
+        val dot = base.lastIndexOf('.')
+        val stem = base.substring(0, dot)
+        val ext = base.substring(dot + 1)
+        var candidate = File(dir, base)
+        var i = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem-$i.$ext")
+            i++
+        }
+        return candidate
+    }
+
+    private fun resolveConflictName(doc: FileDoc, baseName: String): String {
+        val dot = baseName.lastIndexOf('.')
+        val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+        val ext = if (dot > 0) baseName.substring(dot + 1) else ""
+        if (doc.find(baseName, 5) == null) return baseName
+        var i = 1
+        while (true) {
+            val candidate = if (ext.isEmpty()) "$stem-$i" else "$stem-$i.$ext"
+            if (doc.find(candidate, 5) == null) return candidate
+            i++
+        }
     }
 
     private fun copyHeapDump(doc: FileDoc): Boolean {
@@ -234,6 +288,12 @@ class AboutFragment : PreferenceFragmentCompat() {
         } catch (e: Exception) {
             AppLog.put("保存Logcat失败\n$e", e)
         }
+    }
+
+    companion object {
+        private val logZipMutex = Mutex()
+        private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
+        private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
     }
 
 }

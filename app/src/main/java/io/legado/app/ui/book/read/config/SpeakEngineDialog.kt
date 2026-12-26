@@ -42,6 +42,7 @@ import io.legado.app.utils.gone
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.sendToClip
+import io.legado.app.utils.share
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 internal fun HttpTTS.hasLoginCapability(): Boolean {
     return !loginUrl.isNullOrBlank() || !loginUi.isNullOrBlank()
@@ -78,7 +80,6 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
     private var ttsEngine: String? = ReadAloud.ttsEngine
     private val sysTtsViews = arrayListOf<RadioButton>()
     private val callBack: CallBack? get() = parentFragment as? CallBack
-    private var currentSelect = -1
     private val importDocResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             showDialogFragment(ImportHttpTtsDialog(uri.toString()))
@@ -217,11 +218,10 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
                 )
             }
             R.id.menu_export -> {
-                if (currentSelect == -1) {
+                val tts = currentSelectedTts() ?: run {
                     toastOnUi(R.string.is_system_tts_no_export)
                     return true
                 }
-                val tts = adapter.getItem(currentSelect) ?: return true
                 exportDirResult.launch {
                     mode = HandleFileContract.EXPORT
                     fileData = HandleFileContract.FileData(
@@ -231,8 +231,38 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
                     )
                 }
             }
+            R.id.menu_share_all -> {
+                val all = adapter.getItems()
+                if (all.isEmpty()) {
+                    toastOnUi(R.string.no_tts_to_share)
+                    return true
+                }
+                shareHttpTts(all, null)
+            }
+            R.id.menu_share_selected -> {
+                val tts = currentSelectedTts() ?: run {
+                    toastOnUi(R.string.is_system_tts_no_export)
+                    return true
+                }
+                shareHttpTts(listOf(tts), tts)
+            }
         }
         return true
+    }
+
+    private fun currentSelectedTts(): HttpTTS? =
+        adapter.getItems().firstOrNull { it.id.toString() == ttsEngine }
+
+    private fun shareHttpTts(ttsList: List<HttpTTS>, single: HttpTTS?) {
+        execute {
+            val file = File(requireContext().cacheDir, "httpTts_${UUID.randomUUID()}.json")
+            file.writeText(GSON.toJson(single ?: ttsList))
+            file
+        }.onSuccess { file ->
+            requireContext().share(file, "application/json")
+        }.onError {
+            AppLog.put("分享朗读引擎失败\n${it.localizedMessage}", it)
+        }
     }
 
     fun clearCache() {
@@ -279,9 +309,6 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
         sysTtsViews.forEach {
             val isChecked = GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
                 .getOrNull()?.value == it.tag
-            if (isChecked) {
-                currentSelect = -1
-            }
             it.isChecked = isChecked
         }
         adapter.notifyItemRangeChanged(adapter.getHeaderCount(), adapter.itemCount)
@@ -303,9 +330,6 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
             binding.apply {
                 cbName.text = item.name
                 val isChecked = item.id.toString() == ttsEngine
-                if (isChecked) {
-                    currentSelect = holder.layoutPosition - getHeaderCount()
-                }
                 cbName.isChecked = isChecked
             }
         }

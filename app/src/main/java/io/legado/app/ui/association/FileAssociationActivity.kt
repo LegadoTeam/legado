@@ -150,11 +150,7 @@ class FileAssociationActivity :
             Intent.ACTION_SEND_MULTIPLE -> viewModel.dispatchSharedUris(
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             )
-            Intent.ACTION_SEND -> if (isSupportedSharedImportMimeType(intent.type)) {
-                dispatchSharedIntent(intent)
-            } else {
-                viewModel.reportInvalidSharedContent()
-            }
+            Intent.ACTION_SEND -> dispatchSharedIntent(intent)
 
             Intent.ACTION_VIEW -> intent.data?.let { data ->
                 dispatchUri(data) { viewModel.dispatchIntent(data) }
@@ -172,9 +168,21 @@ class FileAssociationActivity :
         )
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         when {
-            uri != null -> viewModel.dispatchSharedUri(uri)
+            uri != null -> {
+                if (isRejectedSharedMimeType(intent.type)) {
+                    viewModel.reportInvalidSharedContent()
+                } else {
+                    viewModel.dispatchSharedUri(uri)
+                }
+            }
 
-            !text.isNullOrBlank() -> viewModel.dispatchSharedText(text)
+            !text.isNullOrBlank() -> {
+                if (isSupportedSharedImportMimeType(intent.type)) {
+                    viewModel.dispatchSharedText(text)
+                } else {
+                    viewModel.reportInvalidSharedContent()
+                }
+            }
 
             else -> viewModel.reportInvalidSharedContent()
         }
@@ -210,6 +218,11 @@ class FileAssociationActivity :
             localBookTreeSelect.launch(it)
         }
     }
+}
+
+internal fun isRejectedSharedMimeType(mimeType: String?): Boolean {
+    val type = mimeType?.lowercase() ?: return false
+    return type.startsWith("image/") || type.startsWith("video/") || type.startsWith("audio/")
 }
 
 internal fun isSupportedSharedImportMimeType(mimeType: String?): Boolean =

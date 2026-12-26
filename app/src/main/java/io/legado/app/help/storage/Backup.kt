@@ -24,6 +24,7 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalCache
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
@@ -115,6 +116,9 @@ object Backup {
     val zipFilePath = "${appCtx.externalFiles.absolutePath}${File.separator}tmp_backup.zip"
 
     private const val TAG = "Backup"
+
+    private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
+    private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
 
     private fun getNowZipFileName(): String {
         val backupDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
@@ -527,6 +531,15 @@ object Backup {
             FileUtils.delete(backupPath)
             File(zipFilePath).takeIf { it.isFile }?.delete()
             File(appCtx.cacheDir, "lan_backup").deleteRecursively()
+            // 清理超过保留时间的日志压缩包（仅时间戳命名，旧固定名不清理；最近的包保留）
+            val now = System.currentTimeMillis()
+            appCtx.externalCache.listFiles()?.forEach { file ->
+                if (file.isFile && tempLogZipRegex.matches(file.name) &&
+                    now - file.lastModified() > EXPIRE_LOG_ZIP_MS
+                ) {
+                    file.delete()
+                }
+            }
         } finally {
             backupRestoreMutex.unlock()
         }

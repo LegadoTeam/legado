@@ -16,7 +16,9 @@ class FileManagePopupActionMigrationTest {
         assertContains(source, "popupActionMenu(context)")
         assertContains(source, "item(context.getString(R.string.delete), \"delete\")")
         assertContains(source, "danger(\"delete\")")
-        assertContains(source, "\"delete\" -> viewModel.delFile(file)")
+        assertContains(source, "viewModel.delFile(file)")
+        assertContains(source, "askDeleteFolder(file)")
+        assertContains(source, "viewModel.deleteIfEmptyFolder(file)")
     }
 
     @Test

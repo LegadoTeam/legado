@@ -39,7 +39,17 @@
 
     <item
         android:id="@+id/menu_export"
-        android:title="@string/export"
+        android:title="@string/export_selected"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_share_all"
+        android:title="@string/share_all"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_share_selected"
+        android:title="@string/share_selected"
         app:showAsAction="never" />
 
 </menu>

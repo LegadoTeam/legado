@@ -47,6 +47,7 @@
     <string name="draw">提醒</string>
     <string name="edit">编辑</string>
     <string name="delete">删除</string>
+    <string name="delete_folder_with_files">文件夹「%2$s」内含 %1$d 个文件，将删除整个文件夹及全部内容，是否继续？</string>
     <string name="delete_select_group">删除当前分组</string>
     <string name="delete_all">删除所有</string>
     <string name="replace">替换</string>
@@ -1039,6 +1040,7 @@
     <string name="accent_background_diff">强调色不能和背景颜色相似</string>
     <string name="accent_text_diff">强调色不能和文字颜色相似</string>
     <string name="wrong_format">格式不对</string>
+    <string name="delete_partial_failed">部分文件删除失败</string>
     <string name="error">错误</string>
     <string name="show_brightness_view">显示亮度调节控件</string>
     <string name="language">语言</string>
@@ -1795,7 +1797,11 @@
     <string name="import_book_list_network">网络导入书单</string>
     <string name="export_selected_book_list">导出所选书单</string>
     <string name="share_book_list">分享书单</string>
+    <string name="share_selected_book_list">分享所选书单</string>
     <string name="share_selection">分享所选</string>
+    <string name="export_selected">导出选中</string>
+    <string name="share_all">分享所有</string>
+    <string name="share_selected">分享选中</string>
     <string name="import_network">网络导入</string>
     <string name="backup_file_restore_message">这是一个完整的备份文件，将统一恢复其中的书架、书源、规则和设置等全部内容，并覆盖当前数据，请确认后再恢复。</string>
     <string name="local_password_required">恢复此备份需要本地密码，请输入一次以校验并同步保存到本地设置。</string>
@@ -1813,5 +1819,6 @@
     <string name="book_list_import_all_on_shelf">书单中的 %1$d 本书都已在书架，无需导入</string>
     <string name="share_content_unsupported">暂不支持该分享内容格式</string>
     <string name="no_book_selected">未选择书籍</string>
+    <string name="no_tts_to_share">没有可分享的朗读引擎</string>
     <string name="import_book_list_empty">书单中没有可导入的书籍</string>
 </resources>
