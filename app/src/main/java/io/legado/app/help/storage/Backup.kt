@@ -55,7 +55,7 @@ internal fun selectedBackupFileNames(isEnabled: (String) -> Boolean): List<Strin
             addAll(listOf("bookmark.json", "highlight.json", "highlightRule.json"))
         }
         if (isEnabled(BackupConfig.sourceContentKey)) {
-            addAll(listOf("bookSource.json", "rssSources.json", "rssStar.json", "sourceSub.json"))
+            addAll(listOf("bookSource.json", "bookSourceBlacklist.json", "rssSources.json", "rssStar.json", "sourceSub.json"))
         }
         if (isEnabled(BackupConfig.cookieContentKey)) {
             add(BackupConfig.cookieFileName)
@@ -301,6 +301,7 @@ object Backup {
         // 恢复时原样还原用户拖动后的顺序
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
+        writeListToJson(appDb.bookSourceBlacklistDao.getAll(), "bookSourceBlacklist.json", backupPath)
         writeListToJson(appDb.rssSourceDao.all, "rssSources.json", backupPath)
         writeListToJson(appDb.rssStarDao.all, "rssStar.json", backupPath)
         writeListToJson(

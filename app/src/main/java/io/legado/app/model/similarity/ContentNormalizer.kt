@@ -1,0 +1,190 @@
+package io.legado.app.model.similarity
+
+import io.legado.app.utils.ChineseUtils
+import java.util.Locale
+
+data class NormalizedContent(
+    val cleanText: String,
+    val cleanLength: Int,
+    val bodyWithoutTitle: String,
+)
+
+/**
+ * 章节正文清洗管道（纯 JVM，无 Android 依赖）：
+ * 1. HTML 标签与常见实体解码；
+ * 2. 剥离前两行中与章节名高度重合的重复标题行；
+ * 3. 过滤可扩展的常见防盗/站点广告提示行；
+ * 4. 繁转简（ChineseUtils.t2s）；
+ * 5. 提取有效字符（汉字、字母、数字）统计有效字数。
+ */
+object ContentNormalizer {
+
+    private val htmlTagRegex = Regex("<[^>]+>")
+    private val whitespaceRegex = Regex("[\\s\\u3000\\u00A0\\u200B-\\u200D\\uFEFF]+")
+    private val urlLineRegex = Regex("https?://\\S+|www\\.[a-zA-Z0-9-]+\\.[a-zA-Z]{2,}", RegexOption.IGNORE_CASE)
+
+    val defaultAdPatterns: List<Regex> = listOf(
+        Regex("本章未完.*?(下一页|继续阅读|点击)"),
+        Regex("^(?:请记住本站域名|最新章节请访问|手机版阅读网址|天才一秒记住|一秒记住).*"),
+        Regex("^(ps|p\\.s\\.|作者有话说|求月票|求订阅|求推荐票|求打赏|感谢.*?(打赏|月票|推荐))[:：\\s].*", RegexOption.IGNORE_CASE),
+        Regex("[（(](?:求月票|求订阅|求推荐票|求追读|求收藏|未完待续)[^）)]{0,20}[）)]$"),
+        Regex("正在手打中,请稍等片刻.*"),
+        Regex("内容更新后,请重新刷新页面.*"),
+    )
+
+    fun safeToSimplified(text: String): String {
+        if (text.isEmpty()) return text
+        return runCatching { ChineseUtils.t2s(text) }.getOrDefault(text)
+    }
+
+    fun fullWidthToHalfWidth(text: String): String {
+        if (text.isEmpty()) return text
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            when {
+                ch == '\u3000' -> sb.append(' ')
+                ch in '\uFF01'..'\uFF5E' -> sb.append((ch.code - 0xFEE0).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun decodeBasicHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return text
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#39;", "'")
+            .replace("&apos;", "'", ignoreCase = true)
+    }
+
+    fun extractEffectiveChars(text: String): String {
+        if (text.isEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            if (isEffectiveChar(ch)) {
+                sb.append(ch.lowercaseChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun isEffectiveChar(ch: Char): Boolean {
+        val code = ch.code
+        // CJK Unified Ideographs + Extension A + Compatibility Ideographs
+        if (code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xF900..0xFAFF) {
+            return true
+        }
+        return ch.isLetterOrDigit()
+    }
+
+    fun normalize(
+        rawContent: String,
+        chapterTitle: String = "",
+        extraAdPatterns: List<Regex> = emptyList(),
+        toSimplified: (String) -> String = ::safeToSimplified,
+    ): NormalizedContent {
+        if (rawContent.isBlank()) {
+            return NormalizedContent(cleanText = "", cleanLength = 0, bodyWithoutTitle = "")
+        }
+
+        val strippedHtml = decodeBasicHtmlEntities(
+            rawContent
+                .replace("<br>", "\n", ignoreCase = true)
+                .replace("<br/>", "\n", ignoreCase = true)
+                .replace("<br />", "\n", ignoreCase = true)
+                .replace("</p>", "\n", ignoreCase = true)
+                .replace("</div>", "\n", ignoreCase = true)
+                .replace(htmlTagRegex, "")
+        )
+
+        val rawLines = strippedHtml.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawLines.isEmpty()) {
+            return NormalizedContent(cleanText = "", cleanLength = 0, bodyWithoutTitle = "")
+        }
+
+        val normalizedChapterCore = if (chapterTitle.isNotBlank()) {
+            ChapterTitleMatcher.parseChapterTitle(chapterTitle, toSimplified).cleanCoreTitle
+        } else {
+            ""
+        }
+        val normalizedFullTitle = if (chapterTitle.isNotBlank()) {
+            extractEffectiveChars(toSimplified(fullWidthToHalfWidth(chapterTitle)))
+        } else {
+            ""
+        }
+
+        val adPatterns = if (extraAdPatterns.isEmpty()) defaultAdPatterns else defaultAdPatterns + extraAdPatterns
+        val keptLines = ArrayList<String>(rawLines.size)
+
+        rawLines.forEachIndexed { index, line ->
+            // 剥离前 2 行中与章节名高度重合的重复标题行
+            if (index < 2 && isDuplicateTitleLine(line, normalizedChapterCore, normalizedFullTitle, toSimplified)) {
+                return@forEachIndexed
+            }
+            val cleanedLine = stripAdFragments(line, adPatterns)
+            if (cleanedLine.isNotEmpty()) {
+                keptLines.add(cleanedLine)
+            }
+        }
+
+        val bodyWithoutTitle = keptLines.joinToString("\n")
+        val simplified = toSimplified(fullWidthToHalfWidth(bodyWithoutTitle))
+        val cleanText = extractEffectiveChars(simplified)
+        return NormalizedContent(
+            cleanText = cleanText,
+            cleanLength = cleanText.length,
+            bodyWithoutTitle = bodyWithoutTitle,
+        )
+    }
+
+    private fun isDuplicateTitleLine(
+        line: String,
+        normalizedChapterCore: String,
+        normalizedFullTitle: String,
+        toSimplified: (String) -> String,
+    ): Boolean {
+        if (line.length > 80) return false
+        val simplifiedLine = toSimplified(fullWidthToHalfWidth(line))
+        val lineEffective = extractEffectiveChars(simplifiedLine)
+        if (lineEffective.isEmpty()) return false
+        if (normalizedFullTitle.isNotEmpty() && lineEffective == normalizedFullTitle) return true
+        if (normalizedChapterCore.isNotEmpty()) {
+            val parsedLine = ChapterTitleMatcher.parseChapterTitle(simplifiedLine) { it }
+            if (parsedLine.cleanCoreTitle == normalizedChapterCore) return true
+            if (lineEffective == normalizedChapterCore) return true
+            if (normalizedChapterCore.length >= 4 &&
+                lineEffective.contains(normalizedChapterCore) &&
+                lineEffective.length <= normalizedChapterCore.length + 12
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun stripAdFragments(line: String, adPatterns: List<Regex>): String {
+        val half = fullWidthToHalfWidth(line)
+        val compact = whitespaceRegex.replace(half, " ").trim()
+        if (compact.isEmpty()) return ""
+        // 整行是网址或站点广告直接剔除
+        if (urlLineRegex.containsMatchIn(compact) && compact.length < 80) {
+            return ""
+        }
+        var current = compact
+        for (pattern in adPatterns) {
+            current = pattern.replace(current, "").trim()
+            if (current.isEmpty()) return ""
+        }
+        return current
+    }
+
+    fun normalizePlainTitle(text: String, toSimplified: (String) -> String = ::safeToSimplified): String {
+        val half = fullWidthToHalfWidth(toSimplified(text)).lowercase(Locale.ROOT)
+        return extractEffectiveChars(half)
+    }
+}

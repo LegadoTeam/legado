@@ -66,6 +66,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_similarity_filter"
+        android:title="@string/source_similarity_filter_by_book"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_can_update"
         android:title="@string/allow_update"
         android:checkable="true"

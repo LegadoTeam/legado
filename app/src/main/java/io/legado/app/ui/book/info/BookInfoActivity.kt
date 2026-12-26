@@ -43,6 +43,7 @@ import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.GlideImageGetter
 import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.WebCacheManager
+import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.isAudio
@@ -78,6 +79,8 @@ import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.autoTask.AutoTaskEditActivity
 import io.legado.app.ui.autoTask.ImportAutoTaskDialog
+import io.legado.app.model.similarity.SourceSimilarityFilterConfig
+import io.legado.app.ui.book.source.filter.SourceSimilarityFilterActivity
 import io.legado.app.ui.book.audio.AudioPlayActivity
 import io.legado.app.ui.book.changecover.ChangeCoverDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
@@ -320,6 +323,10 @@ class BookInfoActivity :
             } == true
         menu.findItem(R.id.menu_delete_alert)?.isChecked =
             LocalConfig.bookInfoDeleteAlert
+        menu.findItem(R.id.menu_similarity_filter)?.isVisible =
+            viewModel.bookData.value?.let {
+                !it.isImage && !it.isAudio && !it.isVideo && !it.isPdf && !it.isWebFile
+            } == true
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -387,6 +394,29 @@ class BookInfoActivity :
             R.id.menu_top -> viewModel.topBook()
             R.id.menu_set_source_variable -> setSourceVariable()
             R.id.menu_set_book_variable -> setBookVariable()
+            R.id.menu_similarity_filter -> viewModel.getBook()?.let { book ->
+                lifecycleScope.launch {
+                    val hasContent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)
+                            ?: viewModel.chapterListData.value?.getOrNull(book.durChapterIndex)
+                        val title = chapter?.title ?: book.durChapterTitle.orEmpty()
+                        val content = chapter?.let { BookHelp.getContent(book, it) }
+                            ?.takeIf { it.isNotBlank() && !it.startsWith("获取本地书籍内容失败") }
+                            .orEmpty()
+                        SourceSimilarityFilterConfig.savePrefillDraft(
+                            bookName = book.name,
+                            author = book.author,
+                            chapterTitle = title,
+                            rawContent = content,
+                        )
+                        content.isNotBlank()
+                    }
+                    if (!hasContent) {
+                        toastOnUi("当前章未缓存，请在过滤页粘贴或导入正文（或从阅读页打开）")
+                    }
+                    SourceSimilarityFilterActivity.startFromSavedDraft(this@BookInfoActivity)
+                }
+            }
             R.id.menu_copy_book_url -> viewModel.getBook()?.let {
                 SourceCallBack.callBackBtn(
                     this,

@@ -8,6 +8,7 @@ import io.legado.app.constant.SourceType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.AppCacheManager
@@ -72,6 +73,27 @@ object SourceHelp {
 
     fun deleteBookSourceParts(sources: List<BookSourcePart>) {
         deleteBookSourceKeys(sources.map { it.bookSourceUrl })
+    }
+
+    /**
+     * 在同一数据库事务中写入黑名单并删除书源，避免中途异常留下“已拉黑但未删除”的脏状态。
+     */
+    fun deleteBookSourcesAndBlacklist(
+        sources: List<BookSourcePart>,
+        blacklistEntries: List<BookSourceBlacklist>,
+    ) {
+        if (sources.isEmpty() && blacklistEntries.isEmpty()) return
+        val sourceKeys = sources.map { it.bookSourceUrl }.distinct()
+        appDb.runInTransaction {
+            if (blacklistEntries.isNotEmpty()) {
+                appDb.bookSourceBlacklistDao.insert(blacklistEntries)
+            }
+            sourceKeys.forEach(::deleteBookSourceInternal)
+        }
+        if (sourceKeys.isNotEmpty()) {
+            SourceConfig.removeSources(sourceKeys)
+            AppCacheManager.clearSourceVariables()
+        }
     }
 
     fun deleteBookSources(sources: List<BookSource>) {
@@ -153,18 +175,25 @@ object SourceHelp {
     }
 
     fun insertBookSource(vararg bookSources: BookSource) {
+        insertBookSourceReturningInserted(bookSources.toList())
+    }
+
+    fun insertBookSourceReturningInserted(bookSources: Collection<BookSource>): List<BookSource> {
+        if (bookSources.isEmpty()) return emptyList()
         val bookSourcesGroup = bookSources.groupBy {
             is18Plus(it.bookSourceUrl)
         }
         bookSourcesGroup[true]?.forEach {
             appCtx.toastOnUi("${it.bookSourceName}是18+网址,禁止导入.")
         }
-        bookSourcesGroup[false]?.let {
-            appDb.bookSourceDao.insert(*it.toTypedArray())
+        val inserted = bookSourcesGroup[false].orEmpty()
+        if (inserted.isNotEmpty()) {
+            appDb.bookSourceDao.insert(*inserted.toTypedArray())
         }
         Coroutine.async {
             adjustSortNumber()
         }
+        return inserted
     }
 
     private fun is18Plus(url: String?): Boolean {

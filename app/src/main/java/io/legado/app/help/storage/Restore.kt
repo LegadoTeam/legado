@@ -19,6 +19,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookHighlight
 import io.legado.app.data.entities.BookMemo
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.Cookie
@@ -56,6 +57,7 @@ import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 import io.legado.app.model.AutoTask
 import io.legado.app.model.BookCover
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.ui.font.installFontFile
@@ -398,6 +400,28 @@ object Restore {
                 val json = bookSourceFile.readText()
                 ImportOldData.importOldSource(json)
             }
+        }
+        kotlin.runCatching {
+            fileToListT<BookSourceBlacklist>(path, "bookSourceBlacklist.json")?.let { entries ->
+                val sanitized = entries.mapNotNull { entry ->
+                    val rawUrl = entry.bookSourceUrl.orEmpty().ifBlank { entry.normalizedUrl.orEmpty() }.trim()
+                    val normalized = BookSourceUrlNormalizer.normalize(rawUrl)
+                    if (normalized.isEmpty()) return@mapNotNull null
+                    BookSourceBlacklist(
+                        normalizedUrl = normalized,
+                        bookSourceUrl = rawUrl,
+                        bookSourceName = entry.bookSourceName.orEmpty(),
+                        reason = entry.reason.orEmpty(),
+                        detail = entry.detail.orEmpty(),
+                        createdAt = entry.createdAt,
+                    )
+                }
+                if (sanitized.isNotEmpty()) {
+                    appDb.bookSourceBlacklistDao.insert(sanitized)
+                }
+            }
+        }.onFailure {
+            AppLog.put("恢复书源黑名单失败\n${it.localizedMessage}", it)
         }
         fileToListT<RssSource>(path, "rssSources.json")?.let {
             appDb.rssSourceDao.insert(*it.toTypedArray())

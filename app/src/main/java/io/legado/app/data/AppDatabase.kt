@@ -16,7 +16,9 @@ import io.legado.app.data.dao.BookDao
 import io.legado.app.data.dao.BookGroupDao
 import io.legado.app.data.dao.BookHighlightDao
 import io.legado.app.data.dao.BookMemoDao
+import io.legado.app.data.dao.BookSourceBlacklistDao
 import io.legado.app.data.dao.BookSourceDao
+import io.legado.app.data.dao.SourceSimilarityFilterRecordDao
 import io.legado.app.data.dao.BookmarkDao
 import io.legado.app.data.dao.AutoTaskRuleDao
 import io.legado.app.data.dao.CacheDao
@@ -42,8 +44,10 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookHighlight
 import io.legado.app.data.entities.BookMemo
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.BookSourceCheckState
 import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.data.entities.SourceSimilarityFilterRecord
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Cache
@@ -80,7 +84,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 113,
+    version = 114,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -88,7 +92,7 @@ val appDb by lazy {
         RssStar::class, TxtTocRule::class, ReadRecord::class, HttpTTS::class, Cache::class,
         RuleSub::class, DictRule::class, KeyboardAssist::class, Server::class,
         AutoTaskRule::class, BookHighlight::class, HighlightRule::class, BookSourceCheckState::class,
-        BookMemo::class],
+        BookMemo::class, BookSourceBlacklist::class, SourceSimilarityFilterRecord::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -164,6 +168,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val bookMemoDao: BookMemoDao
     abstract val highlightRuleDao: HighlightRuleDao
     abstract val bookSourceDao: BookSourceDao
+    abstract val bookSourceBlacklistDao: BookSourceBlacklistDao
+    abstract val sourceSimilarityFilterRecordDao: SourceSimilarityFilterRecordDao
     abstract val bookChapterDao: BookChapterDao
     abstract val replaceRuleDao: ReplaceRuleDao
     abstract val searchBookDao: SearchBookDao

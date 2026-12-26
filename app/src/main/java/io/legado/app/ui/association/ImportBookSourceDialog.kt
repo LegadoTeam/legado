@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
@@ -31,6 +32,7 @@ import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.book.read.EffectiveReplacesDialog
 import io.legado.app.ui.book.read.ManualReplaceRulesDialog
 import io.legado.app.utils.toastOnUi
+import io.legado.app.ui.book.source.filter.resolveSimilarityStatusLabel
 import io.legado.app.ui.widget.dialog.CodeDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.GSON
@@ -132,12 +134,31 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                 }
             }
         }
+        binding.tvBlacklistBanner.setOnClickListener {
+            if (!sourceListReady || viewModel.sourceUpdatePending.value == true) return@setOnClickListener
+            viewModel.onlyBlacklisted = !viewModel.onlyBlacklisted
+            refreshSources()
+        }
         binding.tvFooterLeft.visible()
         binding.tvFooterLeft.isEnabled = false
         binding.tvFooterLeft.setOnClickListener {
             val indices = adapter.getItems()
-            val selectAll = indices.all { !viewModel.canImportSource(it) || viewModel.selectStatus[it] }
-            indices.forEach { viewModel.setSelection(it, !selectAll) }
+            val includeBlacklisted = viewModel.onlyBlacklisted
+            val bulkSelectableIndices = indices.filter { viewModel.isBulkSelectable(it, includeBlacklisted) }
+            if (bulkSelectableIndices.isEmpty()) {
+                if (viewModel.blacklistedCount > 0 && !includeBlacklisted) {
+                    toastOnUi(getString(R.string.import_blacklist_banner, viewModel.blacklistedCount))
+                }
+                return@setOnClickListener
+            }
+            val selectAll = isAllBulkSelectableSelected(
+                indices = bulkSelectableIndices,
+                isBulkSelectable = { true },
+                isSelected = { viewModel.selectStatus[it] },
+            )
+            bulkSelectableIndices.forEach {
+                viewModel.setSelection(it, !selectAll)
+            }
             adapter.notifyDataSetChanged()
             upSelectText()
         }
@@ -201,7 +222,28 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
     }
 
     private fun refreshSources() {
+        val blacklistedCount = viewModel.blacklistedCount
+        if (blacklistedCount > 0) {
+            binding.tvBlacklistBanner.text = getString(
+                if (viewModel.onlyBlacklisted) {
+                    R.string.import_blacklist_banner_active
+                } else {
+                    R.string.import_blacklist_banner
+                },
+                blacklistedCount,
+            )
+            binding.tvBlacklistBanner.setTypeface(
+                Typeface.DEFAULT,
+                if (viewModel.onlyBlacklisted) Typeface.BOLD else Typeface.NORMAL,
+            )
+            binding.tvBlacklistBanner.visible()
+        } else {
+            binding.tvBlacklistBanner.gone()
+        }
         adapter.setItems(viewModel.allSources.indices.filter { index ->
+            if (viewModel.onlyBlacklisted && !viewModel.isBlacklisted(index)) {
+                return@filter false
+            }
             val source = viewModel.allSources[index]
             when (viewModel.searchQuery) {
                 getString(R.string.enabled) -> source.enabled
@@ -227,10 +269,14 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
     }
 
     private fun upSelectText() {
-        if (viewModel.searchQuery.isNotEmpty()) {
+        if (viewModel.searchQuery.isNotEmpty() || viewModel.onlyBlacklisted) {
             val indices = adapter.getItems()
             val selected = indices.count { viewModel.selectStatus[it] }
-            val all = indices.all { !viewModel.canImportSource(it) || viewModel.selectStatus[it] }
+            val all = isAllBulkSelectableSelected(
+                indices = indices,
+                isBulkSelectable = { viewModel.isBulkSelectable(it, viewModel.onlyBlacklisted) },
+                isSelected = { viewModel.selectStatus[it] },
+            )
             binding.tvFooterLeft.text = getString(
                 if (all) R.string.import_unselect_results else R.string.import_select_results,
                 selected, indices.size, viewModel.selectCount,
@@ -290,16 +336,34 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
             R.id.menu_manual_replace_rule -> showSourceReplacements(true)
             R.id.menu_select_new_source -> {
                 val indices = adapter.getItems().filter { viewModel.newSourceStatus[it] }
-                val selectAll = indices.all { !viewModel.canImportSource(it) || viewModel.selectStatus[it] }
-                indices.forEach { viewModel.setSelection(it, !selectAll) }
+                val includeBlacklisted = viewModel.onlyBlacklisted
+                val selectAll = isAllBulkSelectableSelected(
+                    indices = indices,
+                    isBulkSelectable = { viewModel.isBulkSelectable(it, includeBlacklisted) },
+                    isSelected = { viewModel.selectStatus[it] },
+                )
+                indices.forEach {
+                    if (viewModel.isBulkSelectable(it, includeBlacklisted)) {
+                        viewModel.setSelection(it, !selectAll)
+                    }
+                }
                 adapter.notifyDataSetChanged()
                 upSelectText()
             }
 
             R.id.menu_select_update_source -> {
                 val indices = adapter.getItems().filter { viewModel.updateSourceStatus[it] }
-                val selectAll = indices.all { !viewModel.canImportSource(it) || viewModel.selectStatus[it] }
-                indices.forEach { viewModel.setSelection(it, !selectAll) }
+                val includeBlacklisted = viewModel.onlyBlacklisted
+                val selectAll = isAllBulkSelectableSelected(
+                    indices = indices,
+                    isBulkSelectable = { viewModel.isBulkSelectable(it, includeBlacklisted) },
+                    isSelected = { viewModel.selectStatus[it] },
+                )
+                indices.forEach {
+                    if (viewModel.isBulkSelectable(it, includeBlacklisted)) {
+                        viewModel.setSelection(it, !selectAll)
+                    }
+                }
                 adapter.notifyDataSetChanged()
                 upSelectText()
             }
@@ -528,13 +592,22 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                 val interactionEnabled = viewModel.sourceUpdatePending.value != true
                 val replacementError = viewModel.sourceReplacementError(position)
                     ?.takeIf { viewModel.useSourceReplacement }
+                val isBlacklisted = viewModel.isBlacklisted(position)
+                val blacklistReason = viewModel.blacklistReason(position)
                 cbSourceName.isChecked = viewModel.selectStatus[position]
                 cbSourceName.isEnabled = canImport && interactionEnabled
                 cbSourceName.text = source.bookSourceName
                 val comment = replacementError?.let {
                     getString(R.string.source_replacement_error, it)
-                } ?: source.bookSourceComment?.takeIf {
-                    AppConfig.importShowComment && it.isNotBlank()
+                } ?: if (isBlacklisted && !blacklistReason.isNullOrBlank()) {
+                    getString(
+                        R.string.import_blacklist_reason,
+                        resolveSimilarityStatusLabel(context, blacklistReason),
+                    )
+                } else {
+                    source.bookSourceComment?.takeIf {
+                        AppConfig.importShowComment && it.isNotBlank()
+                    }
                 }
                 if (comment != null) {
                     showComment.text = comment
@@ -554,6 +627,8 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
                     when {
                         replacementError != null -> R.string.import_status_error
 
+                        isBlacklisted -> R.string.import_status_blacklisted
+
                         viewModel.newSourceStatus[position] ->
                             R.string.import_status_new
 
@@ -562,6 +637,12 @@ class ImportBookSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_vie
 
                         else -> R.string.import_status_exist
                     }
+                )
+                tvSourceState.setTextColor(
+                    androidx.core.content.ContextCompat.getColor(
+                        context,
+                        if (isBlacklisted || replacementError != null) R.color.error else R.color.secondaryText,
+                    )
                 )
             }
         }

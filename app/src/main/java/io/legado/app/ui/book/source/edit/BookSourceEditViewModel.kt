@@ -15,6 +15,7 @@ import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.clearExploreKindsCache
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.model.SharedJsScope
 import io.legado.app.utils.GSON
@@ -73,6 +74,9 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
                 }
             }
             appDb.bookSourceDao.insert(source)
+            BookSourceUrlNormalizer.normalize(source.bookSourceUrl).takeIf { it.isNotEmpty() }?.let {
+                appDb.bookSourceBlacklistDao.delete(it)
+            }
             bookSource = source
             concurrentRecordMap.remove(source.bookSourceUrl) //删除并发限制缓存
             source

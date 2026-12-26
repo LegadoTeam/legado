@@ -136,6 +136,7 @@ class SelectActionBarPopupActionMigrationTest {
                 "@+id/menu_export_selection",
                 "@+id/menu_share_source",
                 "@+id/menu_check_source",
+                "@+id/menu_similarity_filter_selection",
                 "@+id/menu_check_selected_interval"
             ),
             "txt_toc_rule_sel.xml" to listOf(
