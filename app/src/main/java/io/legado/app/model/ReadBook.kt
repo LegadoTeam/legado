@@ -41,6 +41,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.globalExecutor
+import io.legado.app.help.source.SourceVerificationHelp
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
@@ -2158,9 +2159,11 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     fun cancelPreDownloadTask() {
-        if (contentLoadFinish) {
-            preDownloadTask?.cancel()
-            downloadScope.coroutineContext.cancelChildren()
+        if (!contentLoadFinish) return
+        // 验证页本身会让阅读页失焦。只保留发起验证的任务，退出阅读仍由 releaseAndCancel 全部取消。
+        preDownloadTask?.takeUnless(SourceVerificationHelp::isAwaitingVerification)?.cancel()
+        downloadScope.coroutineContext[Job]?.children?.forEach { request ->
+            if (!SourceVerificationHelp.isAwaitingVerification(request)) request.cancel()
         }
     }
 
