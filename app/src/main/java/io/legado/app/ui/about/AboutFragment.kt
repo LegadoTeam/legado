@@ -13,6 +13,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
@@ -41,8 +42,6 @@ import splitties.init.appCtx
 import java.io.File
 
 class AboutFragment : PreferenceFragmentCompat() {
-
-    private val logZipMutex = Mutex()
 
     private val selectBackupPath = registerForActivityResult(HandleFileContract()) { result ->
         val uri = result.uri ?: return@registerForActivityResult
@@ -121,14 +120,16 @@ class AboutFragment : PreferenceFragmentCompat() {
         context?.selector(
             title = getString(R.string.save_log),
             items = listOf(
+                getString(R.string.default_path),
                 getString(R.string.select_folder),
                 getString(R.string.share_selected_source)
             )
         ) { _, index ->
             if (!isAdded) return@selector
             when (index) {
-                0 -> selectBackupPath.launch {}
-                1 -> shareLogZip()
+                0 -> saveLogTo(Backup.backupPath)
+                1 -> selectBackupPath.launch {}
+                2 -> shareLogZip()
             }
         }
     }
@@ -290,6 +291,7 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     companion object {
+        private val logZipMutex = Mutex()
         private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
         private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
     }

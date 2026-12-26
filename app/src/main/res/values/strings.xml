@@ -1909,7 +1909,11 @@
     <string name="import_book_list_network">Import book list from network</string>
     <string name="export_selected_book_list">Export selected book list</string>
     <string name="share_book_list">Share book list</string>
+    <string name="share_selected_book_list">Share selected book list</string>
     <string name="share_selection">Share selected</string>
+    <string name="export_selected">Export selected</string>
+    <string name="share_all">Share all</string>
+    <string name="share_selected">Share selected</string>
     <string name="import_network">Import from network</string>
     <string name="backup_file_restore_message">This is a complete backup archive. All of its books, sources, rules and settings will be restored together, overwriting current data.</string>
     <string name="local_password_required">Restoring this backup requires your local password. Enter it once to verify and save it in local settings.</string>

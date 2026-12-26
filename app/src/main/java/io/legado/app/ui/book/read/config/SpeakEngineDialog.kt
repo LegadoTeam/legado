@@ -42,6 +42,7 @@ import io.legado.app.utils.gone
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.sendToClip
+import io.legado.app.utils.share
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
@@ -231,8 +232,30 @@ class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
                     )
                 }
             }
+            R.id.menu_share_all -> shareHttpTts(adapter.getItems(), null)
+            R.id.menu_share_selected -> {
+                if (currentSelect == -1) {
+                    toastOnUi(R.string.is_system_tts_no_export)
+                    return true
+                }
+                val tts = adapter.getItem(currentSelect) ?: return true
+                shareHttpTts(listOf(tts), tts)
+            }
         }
         return true
+    }
+
+    private fun shareHttpTts(ttsList: List<HttpTTS>, single: HttpTTS?) {
+        execute {
+            val name = single?.let { "httpTts_${it.name}.json" } ?: "httpTts.json"
+            val file = File(requireContext().cacheDir, name)
+            file.writeText(GSON.toJson(single ?: ttsList))
+            file
+        }.onSuccess { file ->
+            requireContext().share(file, "application/json")
+        }.onError {
+            AppLog.put("分享朗读引擎失败\n${it.localizedMessage}", it)
+        }
     }
 
     fun clearCache() {
