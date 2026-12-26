@@ -1821,4 +1821,10 @@
     <string name="no_book_selected">未选择书籍</string>
     <string name="no_tts_to_share">没有可分享的朗读引擎</string>
     <string name="import_book_list_empty">书单中没有可导入的书籍</string>
+    <string name="overwrite_book_source_title">书源 URL 重复</string>
+    <string name="overwrite_book_source_message">「%1$s」与「%2$s」URL 相同，保存将由「%1$s」覆盖「%2$s」，是否覆盖？</string>
+    <string name="overwrite_book_source_confirm">覆盖保存</string>
+    <string name="overwrite_book_source_check_failed">无法确认 URL 是否已被其他书源占用，本次未保存，请重试</string>
+    <string name="overwrite_rss_source_title">订阅源 URL 重复</string>
+    <string name="overwrite_rss_source_check_failed">无法确认 URL 是否已被其他订阅源占用，本次未保存，请重试</string>
 </resources>

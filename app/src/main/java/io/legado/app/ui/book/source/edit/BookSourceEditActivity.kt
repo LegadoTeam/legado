@@ -21,6 +21,7 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.data.entities.rule.BookInfoRule
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.data.entities.rule.ExploreRule
@@ -318,9 +319,92 @@ class BookSourceEditActivity :
     }
 
     private fun saveSource(onSuccess: (BookSource) -> Unit) {
-        viewModel.save(getSource()) { source ->
-            setResult(RESULT_OK, Intent().putExtra("origin", source.bookSourceUrl))
-            onSuccess(source)
+        val source = getSource()
+        lifecycleScope.launch {
+            val editedUrl = viewModel.bookSource?.bookSourceUrl
+            if (source.bookSourceUrl == editedUrl) {
+                // URL 没改，不存在覆盖别人的问题
+                doSaveSource(source, onSuccess)
+                return@launch
+            }
+            val holder = queryUrlHolder(source.bookSourceUrl)
+            if (holder.isFailure) {
+                // 查不成就不知道会不会覆盖别人，不能当成"没冲突"直接存
+                showUrlCheckFailed()
+                return@launch
+            }
+            val occupied = holder.getOrNull()
+            if (occupied == null) {
+                doSaveSource(source, onSuccess)
+            } else {
+                confirmOverwrite(source, occupied, onSuccess)
+            }
+        }
+    }
+
+    private suspend fun queryUrlHolder(url: String): Result<BookSourcePart?> = withContext(IO) {
+        // 用带校验状态的视图查，sourceRevision 能区分同址重写后的另一条记录
+        runCatching { appDb.bookSourceDao.getBookSourcePart(url) }
+    }
+
+    private fun showUrlCheckFailed() {
+        alert(
+            title = getString(R.string.overwrite_book_source_title),
+            message = getString(R.string.overwrite_book_source_check_failed)
+        ) {
+            positiveButton(R.string.ok)
+        }
+    }
+
+    private fun confirmOverwrite(
+        source: BookSource,
+        occupied: BookSourcePart,
+        onSuccess: (BookSource) -> Unit
+    ) {
+        // URL 与其他书源重复时，保存会用当前书源覆盖对方，先把覆盖关系说清楚
+        alert(
+            title = getString(R.string.overwrite_book_source_title),
+            message = getString(
+                R.string.overwrite_book_source_message,
+                source.bookSourceName,
+                occupied.bookSourceName.ifBlank { occupied.bookSourceUrl }
+            )
+        ) {
+            positiveButton(R.string.overwrite_book_source_confirm) {
+                this@BookSourceEditActivity.lifecycleScope.launch {
+                    // 弹窗停留期间占位者可能被换掉或删掉，落库前再核一次，别覆盖没提示过的源
+                    val holder = queryUrlHolder(source.bookSourceUrl)
+                    if (holder.isFailure) {
+                        showUrlCheckFailed()
+                        return@launch
+                    }
+                    val current = holder.getOrNull()
+                    when {
+                        current == null -> doSaveSource(source, onSuccess)
+                        isSameOccupied(current, occupied) -> doSaveSource(source, onSuccess)
+                        else -> confirmOverwrite(source, current, onSuccess)
+                    }
+                }
+            }
+            negativeButton(R.string.cancel)
+        }
+    }
+
+    private fun isSameOccupied(current: BookSourcePart, confirmed: BookSourcePart): Boolean {
+        if (current.bookSourceUrl != confirmed.bookSourceUrl) return false
+        if (current.bookSourceName != confirmed.bookSourceName) return false
+        // 有校验记录时按 revision 认人，避免同名同时间但规则不同的源被当成原来那条
+        return if (current.sourceRevision.isNotBlank() || confirmed.sourceRevision.isNotBlank()) {
+            current.sourceRevision == confirmed.sourceRevision
+        } else {
+            current.lastUpdateTime == confirmed.lastUpdateTime
+        }
+    }
+
+    private fun doSaveSource(source: BookSource, onSuccess: (BookSource) -> Unit) {
+        viewModel.save(source) { saved ->
+            setResult(RESULT_OK, Intent().putExtra("origin", saved.bookSourceUrl))
+            onSuccess(saved)
         }
     }
 
