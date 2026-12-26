@@ -39,6 +39,7 @@ class AudioCachePolicyTest {
         assertEquals("第1章", cacheTitle("第1章", "chapter"))
         assertEquals("chapter", cacheTitle(" .. ", "chapter"))
         assertEquals("a_b_c", cacheTitle("a/b:c... ", "chapter"))
+        assertEquals("第一 章", cacheTitle("第一\u2028章", "chapter"))
         val longTitle = "书".repeat(63)
         assertEquals(longTitle, cacheTitle(longTitle + "📖", "chapter"))
         val title = cacheTitle(" bad:/title?*\u0000 ", "chapter")

@@ -16,7 +16,9 @@ private val indexedName = Regex("([0-9a-f]{16})_(.+)")
 
 /** Keep room for the key, extension, disambiguating suffix and .complete on byte-limited volumes. */
 internal fun cacheTitle(title: String, fallback: String): String =
-    title.normalizeFileName().filterNot(Char::isISOControl).trim { it.isWhitespace() || it == '.' }
+    title.normalizeFileName().filterNot(Char::isISOControl)
+        .replace('\u2028', ' ').replace('\u2029', ' ')
+        .trim { it.isWhitespace() || it == '.' }
         .take(64).trimEnd { it.isHighSurrogate() || it.isWhitespace() || it == '.' }
         .ifBlank { fallback }
 
@@ -47,25 +49,25 @@ internal class AudioCacheFolder(
     val media: FileDoc,
     val markers: FileDoc,
 ) {
-    val legacy get() = media == markers
+    private val legacy get() = media == markers
 
     fun entries(): List<AudioCacheEntry> {
         val files = media.list() ?: return emptyList()
-        val audio = files.filterNot { it.isDir }.associateBy { it.name }
+        val audio = files.filterNot { it.isDir }.groupBy { it.name }
         val metadata = if (legacy) files else markers.list().orEmpty()
         return metadata.mapNotNull { marker ->
             if (marker.isDir || !marker.name.endsWith(COMPLETE_SUFFIX)) return@mapNotNull null
             val name = marker.name.removeSuffix(COMPLETE_SUFFIX)
             if (legacy) {
                 val key = AudioCachePolicy.parseFileName(name)?.key ?: return@mapNotNull null
-                AudioCacheEntry(key, audio[name], marker)
+                AudioCacheEntry(key, audio[name]?.singleOrNull(), marker)
             } else {
                 val match = indexedAudio.matchEntire(name) ?: return@mapNotNull null
                 val fileName = match.groupValues[3]
                 if (!AudioCachePolicy.isAudioFile(fileName)) return@mapNotNull null
                 // A different size means the file was replaced or truncated.
                 val size = match.groupValues[2].toLongOrNull() ?: return@mapNotNull null
-                val file = audio[fileName]?.takeIf { it.size == size }
+                val file = audio[fileName]?.singleOrNull()?.takeIf { it.size == size }
                 AudioCacheEntry(AudioCacheKey(match.groupValues[1]), file, marker)
             }
         }
@@ -90,7 +92,7 @@ internal class AudioCacheFolder(
             val id = MD5Utils.md5Encode16(bookUrl)
             val folders = root.list { it.isDir }.orEmpty()
             val meta = folders.singleOrNull { it.name == META_FOLDER }
-            val indices = meta?.list { it.isDir }.orEmpty()
+            val indices = meta?.list { it.isDir && indexedName.matches(it.name) }.orEmpty()
             val old = folders.singleOrNull { it.name == "book_$id" }
             return buildList {
                 // Ignore orphan indices when the user has moved a book out of the cache.

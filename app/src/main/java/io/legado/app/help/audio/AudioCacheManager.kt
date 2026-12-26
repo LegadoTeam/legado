@@ -66,15 +66,15 @@ object AudioCacheManager {
     ): CachedAudio? {
         return runCatching {
             val key = AudioCacheKey.from(chapter)
-            for (folder in bookFolders(treeUri, bookUrl)) {
-                val entry = folder.entries()
-                    .filter { it.key == key && it.complete }
-                    .maxByOrNull { it.audio?.lastModified ?: 0L } ?: continue
-                val playUrl = readCompletePlayUrl(entry.marker)
-                if (playUrl == null && !folder.legacy) continue
-                return CachedAudio(checkNotNull(entry.audio).uri.toString(), playUrl)
-            }
-            null
+            val entry = bookFolders(treeUri, bookUrl).firstNotNullOfOrNull { folder ->
+                folder.entries().filter { it.key == key && it.complete }
+                    .maxByOrNull { it.audio?.lastModified ?: 0L }
+            } ?: return null
+            // The original URL is optional. A damaged URL must not prevent local playback.
+            CachedAudio(
+                mediaUri = checkNotNull(entry.audio).uri.toString(),
+                playUrl = runCatching { readCompletePlayUrl(entry.marker) }.getOrNull(),
+            )
         }.getOrNull()
     }
 
@@ -100,7 +100,8 @@ object AudioCacheManager {
         return withContext(Dispatchers.IO) {
             chapterLock(bookUrl, key).withLock {
                 val folders = bookFolders(treeUri, bookUrl)
-                val found = folders.map { removeCacheFiles(it, key) }.any { it }
+                var found = false
+                for (folder in folders) if (removeCacheFiles(folder, key)) found = true
                 found && folders.none { folder -> folder.entries().any { it.key == key } }
             }
         }
@@ -327,8 +328,8 @@ object AudioCacheManager {
         for (entry in folder.entries()) {
             if (entry.key != key || (keep != null && entry.audio?.uri == keep.uri)) continue
             if (entry.audio != null) {
-                entry.audio.delete()
-                if (entry.audio.exists()) continue
+                val deleted = entry.audio.asFile()?.delete() ?: entry.audio.asDocumentFile()?.delete()
+                if (deleted != true && entry.audio.exists()) continue
             }
             entry.marker.delete()
             found = true

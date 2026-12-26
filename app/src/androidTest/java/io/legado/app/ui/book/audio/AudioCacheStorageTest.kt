@@ -142,7 +142,12 @@ class AudioCacheStorageTest {
         try {
             withServer(Uri.fromFile(temp)) {
                 val first = chapters.first()
-                cache(first)
+                val initial = cache(first)
+                root.child("LegadoMeta").createFolderIfNotExist("备份_${book.name}")
+                markers.list()!!.single().writeText("invalid")
+                assertEquals(setOf(AudioCacheKey.from(first)), keys())
+                assertEquals(initial, uri(first))
+                assertNull(AudioCacheManager.getCachedAudio(folder, book.bookUrl, first)?.playUrl)
                 val original = root.child(book.name).child("第1章.mp3")
                 original.writeText("other file")
                 assertNull(uri(first))
