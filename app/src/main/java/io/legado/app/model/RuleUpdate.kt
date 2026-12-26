@@ -14,6 +14,7 @@ import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.requireSourceUrl
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import java.util.concurrent.ConcurrentHashMap
@@ -50,7 +51,12 @@ object RuleUpdate {
                     if (source.bookSourceUrl.isEmpty()) {
                         throw NoStackTraceException("不是书源")
                     }
+                    val blacklistedUrls = appDb.bookSourceBlacklistDao.getAll()
+                        .mapTo(HashSet()) { it.normalizedUrl }
                     lists.forEach { list ->
+                        if (BookSourceUrlNormalizer.normalize(list.bookSourceUrl) in blacklistedUrls) {
+                            return@forEach
+                        }
                         val localSource = appDb.bookSourceDao.getBookSourcePart(list.bookSourceUrl)
                         if (localSource == null || localSource.lastUpdateTime < list.lastUpdateTime) {
                             if (silentUpdate) {

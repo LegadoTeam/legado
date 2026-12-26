@@ -252,6 +252,15 @@
             android:launchMode="singleTop"
             android:screenOrientation="behind" />
         <activity
+            android:name=".ui.book.source.filter.SourceSimilarityFilterActivity"
+            android:launchMode="singleTop"
+            android:screenOrientation="behind"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+        <activity
+            android:name=".ui.book.source.blacklist.BookSourceBlacklistActivity"
+            android:launchMode="singleTop"
+            android:screenOrientation="behind" />
+        <activity
             android:name=".ui.autoTask.AutoTaskActivity"
             android:launchMode="singleTop"
             android:screenOrientation="behind" />
@@ -557,6 +566,9 @@
 
         <service
             android:name=".service.CheckSourceService"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".service.SourceSimilarityFilterService"
             android:foregroundServiceType="dataSync" />
         <service
             android:name=".service.CacheBookService"

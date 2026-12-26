@@ -19,6 +19,7 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookHighlight
 import io.legado.app.data.entities.BookMemo
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.Cookie
@@ -56,6 +57,7 @@ import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
 import io.legado.app.model.AutoTask
 import io.legado.app.model.BookCover
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AutoTaskScheduler
 import io.legado.app.ui.font.installFontFile
@@ -390,15 +392,7 @@ object Restore {
                 AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
             }
         }
-        fileToListT<BookSource>(path, "bookSource.json")?.let {
-            appDb.bookSourceDao.insert(*it.toTypedArray())
-        } ?: run {
-            val bookSourceFile = File(path, "bookSource.json")
-            if (bookSourceFile.exists()) {
-                val json = bookSourceFile.readText()
-                ImportOldData.importOldSource(json)
-            }
-        }
+        restoreBookSourcesAndBlacklist(path)
         fileToListT<RssSource>(path, "rssSources.json")?.let {
             appDb.rssSourceDao.insert(*it.toTypedArray())
         }
@@ -725,6 +719,57 @@ object Restore {
         }
     }
 
+    internal fun restoreBookSourcesAndBlacklist(
+        path: String,
+        db: AppDatabase = appDb,
+        parseLegacySources: (String) -> List<BookSource> = ImportOldData::fromOldBookSources,
+    ) {
+        val parsedSources: List<BookSource>? = fileToListT<BookSource>(path, "bookSource.json")
+            ?.filterNotNull()
+            ?: run {
+                val bookSourceFile = File(path, "bookSource.json")
+                if (bookSourceFile.exists()) {
+                    parseLegacySources(bookSourceFile.readText())
+                } else {
+                    null
+                }
+            }
+        val parsedBlacklist: List<BookSourceBlacklist?>? = kotlin.runCatching {
+            fileToListT<BookSourceBlacklist>(path, "bookSourceBlacklist.json")
+        }.onFailure {
+            AppLog.put("恢复书源黑名单失败\n${it.localizedMessage}", it)
+        }.getOrNull()
+
+        if (parsedSources == null && parsedBlacklist == null) return
+
+        kotlin.runCatching {
+            db.runInTransaction {
+                if (!parsedSources.isNullOrEmpty()) {
+                    db.bookSourceDao.insert(*parsedSources.toTypedArray())
+                }
+                val activeNormalizedUrls = db.bookSourceDao.allPart
+                    .mapNotNull { part ->
+                        BookSourceUrlNormalizer.normalize(part.bookSourceUrl)
+                            .takeIf { it.isNotEmpty() }
+                    }
+                    .toHashSet()
+                if (parsedBlacklist != null) {
+                    val reconciled = reconcileBookSourceBlacklistForRestore(
+                        backupEntries = parsedBlacklist,
+                        activeSourceNormalizedUrls = activeNormalizedUrls,
+                    )
+                    db.bookSourceBlacklistDao.replaceAll(reconciled)
+                } else if (parsedSources != null && activeNormalizedUrls.isNotEmpty()) {
+                    // 旧备份缺少 bookSourceBlacklist.json：保留本地其余黑名单，仅解除与当前可用书源冲突的条目
+                    db.bookSourceBlacklistDao.deleteByNormalizedUrls(activeNormalizedUrls)
+                }
+            }
+        }.onFailure {
+            AppLog.put("恢复书源与黑名单失败\n${it.localizedMessage}", it)
+            throw it
+        }
+    }
+
     private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {
         try {
             val file = File(path, fileName)
@@ -760,6 +805,32 @@ object Restore {
         }
     }
 
+}
+
+internal fun reconcileBookSourceBlacklistForRestore(
+    backupEntries: List<BookSourceBlacklist?>,
+    activeSourceNormalizedUrls: Set<String>,
+): List<BookSourceBlacklist> {
+    val deduped = LinkedHashMap<String, BookSourceBlacklist>()
+    for (entry in backupEntries) {
+        if (entry == null) continue
+        val rawUrl = entry.bookSourceUrl.orEmpty().ifBlank { entry.normalizedUrl.orEmpty() }.trim()
+        val normalized = BookSourceUrlNormalizer.normalize(rawUrl)
+        if (normalized.isEmpty() || normalized in activeSourceNormalizedUrls) continue
+        val sanitized = BookSourceBlacklist(
+            normalizedUrl = normalized,
+            bookSourceUrl = rawUrl,
+            bookSourceName = entry.bookSourceName.orEmpty(),
+            reason = entry.reason.orEmpty(),
+            detail = entry.detail.orEmpty(),
+            createdAt = entry.createdAt,
+        )
+        val existing = deduped[normalized]
+        if (existing == null || sanitized.createdAt > existing.createdAt) {
+            deduped[normalized] = sanitized
+        }
+    }
+    return deduped.values.toList()
 }
 
 internal fun applyLegacyHighlightStyles(json: String, highlights: List<BookHighlight>) {

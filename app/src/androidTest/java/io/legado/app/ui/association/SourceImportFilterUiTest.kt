@@ -40,9 +40,11 @@ import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.ui.code.CodeEditActivity
 import io.legado.app.ui.code.CodeTextTransfer
 import io.legado.app.ui.widget.code.EditSafety
@@ -97,7 +99,14 @@ class SourceImportFilterUiTest {
     }
 
     @After fun tearDown() {
-        urls.forEach { appDb.bookSourceDao.delete(it); appDb.rssSourceDao.delete(it) }
+        urls.forEach {
+            appDb.bookSourceDao.delete(it)
+            appDb.rssSourceDao.delete(it)
+            val normalized = BookSourceUrlNormalizer.normalize(it)
+            if (normalized.isNotEmpty()) {
+                appDb.bookSourceBlacklistDao.delete(normalized)
+            }
+        }
         appDb.replaceRuleDao.delete(rule)
         savedRules.forEach { appDb.replaceRuleDao.insert(it) }
         files.forEach { it.delete() }
@@ -115,6 +124,53 @@ class SourceImportFilterUiTest {
     @Test fun bookFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(false)
 
     @Test fun rssFilteringKeepsCandidatesThroughEditReplacementAndRecreation() = filtering(true)
+
+    @Test fun bookImportWithOnlyBlacklistedItemsKeepsSelectionAndAllowsBannerRestore() {
+        val blockedUrls = listOf(url("blocked-0"), url("blocked-1"))
+        appDb.bookSourceBlacklistDao.insert(
+            blockedUrls.mapIndexed { idx, rawUrl ->
+                BookSourceBlacklist(
+                    normalizedUrl = BookSourceUrlNormalizer.normalize(rawUrl),
+                    bookSourceUrl = rawUrl,
+                    bookSourceName = "Blacklisted $idx",
+                    reason = "LOW_SIMILARITY",
+                )
+            }
+        )
+        val candidates = listOf(
+            source(false, blockedUrls[0], "Blacklisted Alpha", "Blocked", "reason 0"),
+            source(false, blockedUrls[1], "Blacklisted Beta", "Blocked", "reason 1"),
+        )
+        withImport(false, candidates) { host ->
+            host.selection(false, false)
+            main {
+                assertTrue(host.view<TextView>(R.id.tv_blacklist_banner).isShown)
+                assertEquals(
+                    context.getString(R.string.select_all_count, 0, 2),
+                    host.view<TextView>(R.id.tv_footer_left).text.toString(),
+                )
+            }
+            // 未开启「仅看黑名单」时，批量全选不勾选黑名单项，保持原有选择不变
+            host.click(R.id.tv_footer_left)
+            host.selection(false, false)
+
+            // 过滤结果仅含黑名单项时，明确显示「选择结果」且批量点击不改变原有选择
+            host.query("Blacklisted", 0, 1)
+            host.footer(0, 2, 0, all = false)
+            host.click(R.id.tv_footer_left)
+            host.selection(false, false)
+
+            // 点击黑名单横幅切换至「仅看黑名单」后，允许显式全选/取消全选恢复
+            host.click(R.id.tv_blacklist_banner)
+            host.footer(0, 2, 0, all = false)
+            host.click(R.id.tv_footer_left)
+            host.selection(true, true)
+            host.footer(2, 2, 2, all = true)
+            host.click(R.id.tv_footer_left)
+            host.selection(false, false)
+            host.footer(0, 2, 0, all = false)
+        }
+    }
 
     @Test fun longPressEditsOnlyTheFilteredBookSourceAfterRecreation() = longPressEdit(false)
 
@@ -302,7 +358,8 @@ class SourceImportFilterUiTest {
                 assertTrue(host.view<TextView>(R.id.tv_msg).isShown)
                 assertFalse(host.view<View>(R.id.tv_footer_left).isEnabled)
             }
-            host.footer(0, 0, 2, all = true)
+            host.footer(0, 0, 2, all = rss)
+            host.selection(true, false, true)
             host.query("", 0, 1, 2)
             host.query("OnlyNeedle", 1)
             val preview = host.open(0, 1)

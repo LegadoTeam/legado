@@ -8,6 +8,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.exception.ContentEmptyException
+import io.legado.app.help.http.checkTransientHttpError
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.ConcurrentRateLimiter
@@ -90,6 +91,7 @@ object BookContent {
                     coroutineContext = currentCoroutineContext()
                 )
                 val res = analyzeUrl.getStrResponseAwait(jsStr = webJs) //控制并发访问
+                checkTransientHttpError(res)
                 res.body?.let { nextBody ->
                     contentData = analyzeContent(
                         book, nextUrl, res.url, nextBody, contentRule,
@@ -117,6 +119,7 @@ object BookContent {
                     coroutineContext = currentCoroutineContext()
                 )
                 val res = analyzeUrl.getStrResponseAwait() //控制并发访问
+                checkTransientHttpError(res)
                 analyzeContent(
                     book, urlStr, res.url, res.body!!, contentRule,
                     bookChapter, bookSource, mNextChapterUrl,

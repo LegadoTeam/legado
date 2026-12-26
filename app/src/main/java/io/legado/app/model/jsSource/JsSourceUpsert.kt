@@ -6,6 +6,7 @@ import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.clearExploreKindsCache
+import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.SharedJsScope
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.currentCoroutineContext
@@ -60,6 +61,9 @@ object JsSourceUpsert {
                 val old = openedSource ?: targetSource
                 val changed = prepareForSave(source, old)
                 if (!changed && old != null) {
+                    BookSourceUrlNormalizer.normalize(old.bookSourceUrl).takeIf { it.isNotEmpty() }?.let {
+                        appDb.bookSourceBlacklistDao.delete(it)
+                    }
                     return@withContext old
                 }
                 old?.let {
@@ -80,6 +84,9 @@ object JsSourceUpsert {
                     }
                 }
                 appDb.bookSourceDao.insert(source)
+                BookSourceUrlNormalizer.normalize(source.bookSourceUrl).takeIf { it.isNotEmpty() }?.let {
+                    appDb.bookSourceBlacklistDao.delete(it)
+                }
                 concurrentRecordMap.remove(source.bookSourceUrl)
                 source
             }

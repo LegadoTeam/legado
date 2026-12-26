@@ -43,9 +43,11 @@ import io.legado.app.model.Debug
 import io.legado.app.ui.association.ImportBookSourceDialog
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.book.search.SearchScope
+import io.legado.app.ui.book.source.blacklist.BookSourceBlacklistActivity
 import io.legado.app.ui.book.source.debug.BookSourceDebugActivity
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.edit.JsSourceEditActivity
+import io.legado.app.ui.book.source.filter.SourceSimilarityFilterActivity
 import io.legado.app.ui.config.CheckSourceConfig
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
@@ -328,6 +330,8 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
                 upBookSource(searchView.query?.toString())
             }
 
+            R.id.menu_similarity_filter -> SourceSimilarityFilterActivity.start(this)
+            R.id.menu_book_source_blacklist -> startActivity<BookSourceBlacklistActivity>()
             R.id.menu_help -> showHelp("SourceMBookHelp")
             R.id.menu_block_source_navigation -> {
                 AppConfig.blockSourceNavigation = !AppConfig.blockSourceNavigation
@@ -567,6 +571,14 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             R.id.menu_enable_explore -> viewModel.enableSelectExplore(adapter.selection)
             R.id.menu_disable_explore -> viewModel.disableSelectExplore(adapter.selection)
             R.id.menu_check_source -> checkSource()
+            R.id.menu_similarity_filter_selection -> {
+                val selected = adapter.selection
+                if (selected.isEmpty()) {
+                    toastOnUi("请先选择要过滤的书源")
+                } else {
+                    SourceSimilarityFilterActivity.start(this, selected)
+                }
+            }
             R.id.menu_top_sel -> viewModel.topSource(*adapter.selection.toTypedArray())
             R.id.menu_bottom_sel -> viewModel.bottomSource(*adapter.selection.toTypedArray())
             R.id.menu_add_group -> selectionAddToGroups()

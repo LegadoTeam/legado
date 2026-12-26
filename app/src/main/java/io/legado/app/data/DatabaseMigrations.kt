@@ -25,7 +25,51 @@ object DatabaseMigrations {
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_100_101, migration_104_105, migration_105_106, migration_106_107,
             migration_107_108, migration_108_109, migration_109_110, migration_112_113,
+            migration_113_114,
         )
+    }
+
+    private val migration_113_114 = object : Migration(113, 114) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `book_source_blacklist` (
+                `normalizedUrl` TEXT NOT NULL,
+                `bookSourceUrl` TEXT NOT NULL,
+                `bookSourceName` TEXT NOT NULL,
+                `reason` TEXT NOT NULL,
+                `detail` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`normalizedUrl`))""".trimIndent()
+            )
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `source_similarity_filter_records` (
+                `bookSourceUrl` TEXT NOT NULL,
+                `benchmarkHash` TEXT NOT NULL,
+                `sourceRevision` TEXT NOT NULL,
+                `sourceUpdateTime` INTEGER NOT NULL,
+                `status` TEXT NOT NULL,
+                `similarity` REAL NOT NULL,
+                `jaccard` REAL NOT NULL,
+                `containment` REAL NOT NULL,
+                `lengthRatio` REAL NOT NULL,
+                `candidateCleanLength` INTEGER NOT NULL,
+                `respondTime` INTEGER NOT NULL,
+                `matchedChapterTitle` TEXT NOT NULL,
+                `contentPreview` TEXT NOT NULL,
+                `contentFingerprint` INTEGER,
+                `detail` TEXT NOT NULL,
+                `checkedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`bookSourceUrl`),
+                FOREIGN KEY(`bookSourceUrl`) REFERENCES `book_sources`(`bookSourceUrl`)
+                ON UPDATE NO ACTION ON DELETE CASCADE)""".trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_source_similarity_filter_records_checkedAt` ON `source_similarity_filter_records` (`checkedAt`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_source_similarity_filter_records_status` ON `source_similarity_filter_records` (`status`)"
+            )
+        }
     }
 
     private val migration_112_113 = object : Migration(112, 113) {
