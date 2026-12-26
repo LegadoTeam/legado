@@ -107,6 +107,7 @@ class RssSourceEditActivity :
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        savedInstanceState?.getString(STATE_SOURCE_URL)?.let { intent.putExtra("sourceUrl", it) }
         pendingEditKey = savedInstanceState?.getString(STATE_PENDING_EDIT_KEY)
         pendingEditTabPosition = savedInstanceState?.getInt(STATE_PENDING_EDIT_TAB) ?: 0
         super.onCreate(savedInstanceState)
@@ -114,6 +115,7 @@ class RssSourceEditActivity :
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_SOURCE_URL, viewModel.rssSource?.sourceUrl)
         outState.putString(STATE_PENDING_EDIT_KEY, pendingEditKey)
         outState.putInt(STATE_PENDING_EDIT_TAB, pendingEditTabPosition)
     }
@@ -620,12 +622,18 @@ class RssSourceEditActivity :
     }
 
     private fun saveSource(onSuccess: (RssSource) -> Unit) {
+        val original = viewModel.rssSource
         val source = getRssSource()
+        // 查重和等待用户确认期间，另一笔保存可能已经完成，不能改用它的编辑对象。
+        val save: (RssSource?) -> Unit = { confirmedTarget ->
+            viewModel.save(original, source, confirmedTarget) { saved ->
+                intent.putExtra("sourceUrl", saved.sourceUrl)
+                onSuccess(saved)
+            }
+        }
         lifecycleScope.launch {
-            val editedUrl = viewModel.rssSource?.sourceUrl
-            if (source.sourceUrl == editedUrl) {
-                // URL 没改，不存在覆盖别人的问题
-                doSaveSource(source, onSuccess)
+            if (source.sourceUrl == original?.sourceUrl) {
+                save(null)
                 return@launch
             }
             val holder = queryUrlHolder(source.sourceUrl)
@@ -636,9 +644,9 @@ class RssSourceEditActivity :
             }
             val occupied = holder.getOrNull()
             if (occupied == null) {
-                doSaveSource(source, onSuccess)
+                save(null)
             } else {
-                confirmOverwrite(source, occupied, onSuccess)
+                confirmOverwrite(source, occupied, save)
             }
         }
     }
@@ -659,7 +667,7 @@ class RssSourceEditActivity :
     private fun confirmOverwrite(
         source: RssSource,
         occupied: RssSource,
-        onSuccess: (RssSource) -> Unit
+        save: (RssSource?) -> Unit
     ) {
         // URL 与其他订阅源重复时，保存会用当前源覆盖对方，先把覆盖关系说清楚
         alert(
@@ -680,25 +688,14 @@ class RssSourceEditActivity :
                     }
                     val current = holder.getOrNull()
                     when {
-                        current == null -> doSaveSource(source, onSuccess)
-                        isSameOccupied(current, occupied) -> doSaveSource(source, onSuccess)
-                        else -> confirmOverwrite(source, current, onSuccess)
+                        current == null -> save(null)
+                        isSameOccupied(current, occupied) -> save(occupied)
+                        else -> confirmOverwrite(source, current, save)
                     }
                 }
             }
             negativeButton(R.string.cancel)
         }
-    }
-
-    private fun isSameOccupied(current: RssSource, confirmed: RssSource): Boolean =
-        current.sourceUrl == confirmed.sourceUrl &&
-            fingerprint(current) == fingerprint(confirmed)
-
-    // 订阅源没有校验状态表，用整条记录的序列化结果认人，内容变了就重新提示
-    private fun fingerprint(source: RssSource): String = GSON.toJson(source)
-
-    private fun doSaveSource(source: RssSource, onSuccess: (RssSource) -> Unit) {
-        viewModel.save(source) { saved -> onSuccess(saved) }
     }
 
     private fun setSourceVariable() {
@@ -786,6 +783,7 @@ class RssSourceEditActivity :
     }
 
     private companion object {
+        const val STATE_SOURCE_URL = "editedSourceUrl"
         const val STATE_PENDING_EDIT_KEY = "pendingEditKey"
         const val STATE_PENDING_EDIT_TAB = "pendingEditTab"
     }

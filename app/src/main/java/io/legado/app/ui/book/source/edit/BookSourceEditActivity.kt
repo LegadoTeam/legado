@@ -129,15 +129,21 @@ class BookSourceEditActivity :
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        savedInstanceState?.getString(STATE_SOURCE_URL)?.let { intent.putExtra("sourceUrl", it) }
         pendingEditKey = savedInstanceState?.getString(STATE_PENDING_EDIT_KEY)
         pendingEditTabPosition = savedInstanceState?.getInt(STATE_PENDING_EDIT_TAB) ?: 0
-        redirectJsSourceUrl = intent.getStringExtra("sourceUrl")
-            ?.takeIf { appDb.bookSourceDao.hasJsSource(it) }
+        redirectJsSourceUrl = if (savedInstanceState == null) {
+            intent.getStringExtra("sourceUrl")?.takeIf { appDb.bookSourceDao.hasJsSource(it) }
+        } else {
+            savedInstanceState.getString(STATE_JS_REDIRECT)
+        }
         super.onCreate(savedInstanceState)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_JS_REDIRECT, redirectJsSourceUrl)
+        outState.putString(STATE_SOURCE_URL, viewModel.bookSource?.bookSourceUrl)
         outState.putString(STATE_PENDING_EDIT_KEY, pendingEditKey)
         outState.putInt(STATE_PENDING_EDIT_TAB, pendingEditTabPosition)
     }
@@ -156,6 +162,7 @@ class BookSourceEditActivity :
         initView()
         viewModel.initData(intent) {
             viewModel.bookSource?.takeIf { it.isJsSource() }?.let { source ->
+                redirectJsSourceUrl = source.bookSourceUrl
                 jsSourceEdit.launch {
                     putExtra("sourceUrl", source.bookSourceUrl)
                 }
@@ -319,12 +326,19 @@ class BookSourceEditActivity :
     }
 
     private fun saveSource(onSuccess: (BookSource) -> Unit) {
+        val original = viewModel.editing
         val source = getSource()
+        // 查重和等待用户确认期间，另一笔保存可能已经完成，不能改用它的编辑对象。
+        val save: (BookSourcePart?) -> Unit = { confirmedTarget ->
+            viewModel.save(original, source, confirmedTarget) { saved ->
+                intent.putExtra("sourceUrl", saved.bookSourceUrl)
+                setResult(RESULT_OK, Intent().putExtra("origin", saved.bookSourceUrl))
+                onSuccess(saved)
+            }
+        }
         lifecycleScope.launch {
-            val editedUrl = viewModel.bookSource?.bookSourceUrl
-            if (source.bookSourceUrl == editedUrl) {
-                // URL 没改，不存在覆盖别人的问题
-                doSaveSource(source, onSuccess)
+            if (source.bookSourceUrl == original?.source?.bookSourceUrl) {
+                save(null)
                 return@launch
             }
             val holder = queryUrlHolder(source.bookSourceUrl)
@@ -335,9 +349,9 @@ class BookSourceEditActivity :
             }
             val occupied = holder.getOrNull()
             if (occupied == null) {
-                doSaveSource(source, onSuccess)
+                save(null)
             } else {
-                confirmOverwrite(source, occupied, onSuccess)
+                confirmOverwrite(source, occupied, save)
             }
         }
     }
@@ -359,7 +373,7 @@ class BookSourceEditActivity :
     private fun confirmOverwrite(
         source: BookSource,
         occupied: BookSourcePart,
-        onSuccess: (BookSource) -> Unit
+        save: (BookSourcePart?) -> Unit
     ) {
         // URL 与其他书源重复时，保存会用当前书源覆盖对方，先把覆盖关系说清楚
         alert(
@@ -380,31 +394,13 @@ class BookSourceEditActivity :
                     }
                     val current = holder.getOrNull()
                     when {
-                        current == null -> doSaveSource(source, onSuccess)
-                        isSameOccupied(current, occupied) -> doSaveSource(source, onSuccess)
-                        else -> confirmOverwrite(source, current, onSuccess)
+                        current == null -> save(null)
+                        isSameOccupied(current, occupied) -> save(occupied)
+                        else -> confirmOverwrite(source, current, save)
                     }
                 }
             }
             negativeButton(R.string.cancel)
-        }
-    }
-
-    private fun isSameOccupied(current: BookSourcePart, confirmed: BookSourcePart): Boolean {
-        if (current.bookSourceUrl != confirmed.bookSourceUrl) return false
-        if (current.bookSourceName != confirmed.bookSourceName) return false
-        // 有校验记录时按 revision 认人，避免同名同时间但规则不同的源被当成原来那条
-        return if (current.sourceRevision.isNotBlank() || confirmed.sourceRevision.isNotBlank()) {
-            current.sourceRevision == confirmed.sourceRevision
-        } else {
-            current.lastUpdateTime == confirmed.lastUpdateTime
-        }
-    }
-
-    private fun doSaveSource(source: BookSource, onSuccess: (BookSource) -> Unit) {
-        viewModel.save(source) { saved ->
-            setResult(RESULT_OK, Intent().putExtra("origin", saved.bookSourceUrl))
-            onSuccess(saved)
         }
     }
 
@@ -1055,6 +1051,8 @@ class BookSourceEditActivity :
     }
 
     private companion object {
+        const val STATE_JS_REDIRECT = "jsRedirect"
+        const val STATE_SOURCE_URL = "editedSourceUrl"
         const val STATE_PENDING_EDIT_KEY = "pendingEditKey"
         const val STATE_PENDING_EDIT_TAB = "pendingEditTab"
     }

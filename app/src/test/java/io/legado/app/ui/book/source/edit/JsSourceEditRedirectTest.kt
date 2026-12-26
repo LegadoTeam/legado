@@ -38,14 +38,14 @@ class JsSourceEditRedirectTest {
 
     @Test
     fun `every successful source save notifies the result caller`() {
-        // 保存只从 doSaveSource 一个出口落库，入口处只决定要不要先弹确认框
+        // 确认框回调使用查重前捕获的编辑对象，只保留一个保存入口。
         assertEquals(1, "viewModel\\.save\\(".toRegex().findAll(activity).count())
         val savePath = activity.substringAfter("private fun saveSource")
             .substringBefore("private fun initView")
 
         assertTrue(savePath.contains("setResult(RESULT_OK"))
         assertTrue(savePath.contains("Intent().putExtra(\"origin\", saved.bookSourceUrl)"))
-        assertTrue(savePath.contains("viewModel.save(source)"))
+        assertTrue(savePath.contains("viewModel.save(original, source, confirmedTarget)"))
     }
 
     @Test
@@ -58,12 +58,13 @@ class JsSourceEditRedirectTest {
         val confirmBranch = savePath
             .substringAfter("positiveButton(R.string.overwrite_book_source_confirm)")
             .substringBefore("negativeButton(R.string.cancel)")
-        assertTrue(confirmBranch.contains("doSaveSource(source, onSuccess)"))
+        assertTrue(confirmBranch.contains("current == null -> save(null)"))
+        assertTrue(confirmBranch.contains("isSameOccupied(current, occupied) -> save(occupied)"))
         // 取消分支只关弹窗，不能触发保存
         val cancelBranch = savePath
             .substringAfter("negativeButton(R.string.cancel)")
-            .substringBefore("private fun doSaveSource")
-        assertFalse(cancelBranch.contains("doSaveSource"))
+            .substringBefore("private fun ")
+        assertFalse(cancelBranch.contains("save("))
     }
 
     @Test
@@ -75,7 +76,7 @@ class JsSourceEditRedirectTest {
             .substringAfter("if (holder.isFailure) {")
             .substringBefore("val occupied")
         assertTrue(failureBranch.contains("showUrlCheckFailed()"))
-        assertFalse(failureBranch.contains("doSaveSource"))
+        assertFalse(failureBranch.contains("save("))
     }
 
     @Test
@@ -88,10 +89,9 @@ class JsSourceEditRedirectTest {
             .substringBefore("negativeButton(R.string.cancel)")
         assertTrue(confirmBranch.contains("queryUrlHolder(source.bookSourceUrl)"))
         assertTrue(confirmBranch.contains("isSameOccupied(current, occupied)"))
-        assertTrue(confirmBranch.contains("confirmOverwrite(source, current, onSuccess)"))
+        assertTrue(confirmBranch.contains("confirmOverwrite(source, current, save)"))
         // 用带校验状态的视图查，按 revision 认人
         assertTrue(activity.contains("appDb.bookSourceDao.getBookSourcePart("))
-        assertTrue(activity.contains("current.sourceRevision == confirmed.sourceRevision"))
     }
 
     @Test
