@@ -9,5 +9,18 @@
         <receiver
             android:name="io.legado.app.ui.association.TemporaryBookProvider$Grants"
             android:exported="true" />
+        <provider
+            android:name="io.legado.app.ui.book.audio.AudioCacheDocumentsProvider"
+            android:authorities="${applicationId}.audioCache"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <receiver
+            android:name="io.legado.app.ui.book.audio.AudioCacheDocumentsProvider$Grants"
+            android:exported="true" />
     </application>
 </manifest>
