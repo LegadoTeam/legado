@@ -7,6 +7,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourceCheckState
+import io.legado.app.data.entities.Cache
+import io.legado.app.data.entities.RssSource
 import io.legado.app.utils.GSON
 import org.junit.After
 import org.junit.Assert.*
@@ -32,6 +34,32 @@ class BookSourceCheckStateTest {
     @After fun cleanUp() {
         database?.close()
         context.deleteDatabase(name)
+    }
+
+    @Test fun deletingSourceVariablesKeepsOtherBookAndRssSources() {
+        val db = open()
+        val deleted = "https://example.org/a_b%20"
+        val book = "${deleted}_book"
+        val feed = "${deleted}_feed"
+        db.bookSourceDao.insert(BookSource(bookSourceUrl = book, bookSourceName = "Book"))
+        db.rssSourceDao.insert(RssSource(sourceUrl = feed, sourceName = "Feed"))
+        val ownKeys = listOf("v_${deleted}_token", "v_${deleted}_session_cookie",
+            "userInfo_$deleted", "loginHeader_$deleted", "sourceVariable_$deleted", "infoMap_$deleted")
+        val otherKeys = listOf(
+            "v_${deleted}/book_token", "v_${deleted}2_token", "v_${book}_token", "v_${feed}_cookie",
+            "v_https://example.org/aXb%20_token", "v_https://example.org/a_bExtra20_token",
+            "v_https://example.org/A_b%20_token", "vX${deleted}_token", "sourceVariable_$book"
+        )
+        (ownKeys + otherKeys).forEach { db.cacheDao.insert(Cache(key = it, value = it)) }
+
+        db.cacheDao.deleteSourceVariables(deleted)
+
+        ownKeys.forEach { assertNull(it, db.cacheDao.get(it)) }
+        otherKeys.forEach { assertEquals(it, it, db.cacheDao.get(it)?.value) }
+        db.rssSourceDao.delete(feed)
+        db.cacheDao.deleteSourceVariables(feed)
+        assertNull(db.cacheDao.get("v_${feed}_cookie"))
+        assertNotNull(db.cacheDao.get("v_${book}_token"))
     }
 
     @Test fun completedAndInterruptedEntriesSurviveDatabaseReopen() {
