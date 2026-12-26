@@ -18,6 +18,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.databinding.ActivityFileManageBinding
 import io.legado.app.databinding.ItemFileBinding
 import io.legado.app.databinding.ItemPathPickerBinding
+import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.ui.file.utils.FilePickerIcon
 import io.legado.app.ui.widget.popupActionMenu
@@ -221,7 +222,21 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
                 danger("delete")
             }.show(view) { action ->
                 when (action) {
-                    "delete" -> viewModel.delFile(file)
+                    "delete" -> if (file.isFile) {
+                        viewModel.delFile(file)
+                    } else {
+                        askDeleteFolder(file)
+                    }
+                }
+            }
+        }
+
+        private fun askDeleteFolder(file: File) {
+            viewModel.countFiles(file) { count ->
+                alert(titleResource = R.string.delete) {
+                    setMessage(getString(R.string.delete_folder_with_files, count, file.name))
+                    okButton { viewModel.deleteFolder(file) }
+                    cancelButton { }
                 }
             }
         }

@@ -13,11 +13,11 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.utils.FileDoc
+import io.legado.app.utils.LogUtils
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.createFileIfNotExist
@@ -117,16 +117,14 @@ class AboutFragment : PreferenceFragmentCompat() {
         context?.selector(
             title = getString(R.string.save_log),
             items = listOf(
-                getString(R.string.default_path),
                 getString(R.string.select_folder),
                 getString(R.string.share_selected_source)
             )
         ) { _, index ->
             if (!isAdded) return@selector
             when (index) {
-                0 -> saveLogTo(Backup.backupPath)
-                1 -> selectBackupPath.launch {}
-                2 -> shareLogZip()
+                0 -> selectBackupPath.launch {}
+                1 -> shareLogZip()
             }
         }
     }
@@ -146,20 +144,45 @@ class AboutFragment : PreferenceFragmentCompat() {
         }
     }
 
+    private var sharedLogZip: File? = null
+
+    private fun logZipName(): String =
+        "logs-${LogUtils.getCurrentDateStr("yyyyMMdd-HHmmss")}.zip"
+
+    private fun cleanupTempLogZips() {
+        val dir = appCtx.externalCache
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && tempLogZipRegex.matches(file.name)) file.delete()
+        }
+    }
+
     private fun shareLogZip() {
         Coroutine.async {
             if (!AppConfig.recordLog) {
                 appCtx.toastOnUi("未开启日志记录，请去其他设置打开记录日志")
                 delay(3000)
             }
-            val zipFile = File(appCtx.externalCache, "logs.zip")
+            cleanupTempLogZips()
+            val zipFile = File(appCtx.externalCache, logZipName())
             zipLogs(zipFile)
             zipFile
         }.onSuccess { zipFile ->
-            if (isAdded) context?.share(zipFile, "application/zip")
+            if (isAdded) {
+                sharedLogZip = zipFile
+                context?.share(zipFile, "application/zip")
+            } else {
+                zipFile.delete()
+            }
         }.onError {
             AppLog.put("分享日志出错\n${it.localizedMessage}", it, true)
         }
+    }
+
+    override fun onDestroy() {
+        sharedLogZip?.delete()
+        sharedLogZip = null
+        cleanupTempLogZips()
+        super.onDestroy()
     }
 
     private fun createHeapDump() {
@@ -197,18 +220,20 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     private fun copyLogs(doc: FileDoc) {
-        val zipFile = File(appCtx.externalCache, "logs.zip")
-        zipLogs(zipFile)
-
-        doc.find("logs.zip")?.delete()
-
-        zipFile.inputStream().use { input ->
-            doc.createFileIfNotExist("logs.zip").openOutputStream().getOrNull()
-                ?.use {
-                    input.copyTo(it)
-                }
+        cleanupTempLogZips()
+        val zipFile = File(appCtx.externalCache, logZipName())
+        try {
+            zipLogs(zipFile)
+            doc.find(zipFile.name)?.delete()
+            zipFile.inputStream().use { input ->
+                doc.createFileIfNotExist(zipFile.name).openOutputStream().getOrNull()
+                    ?.use {
+                        input.copyTo(it)
+                    }
+            }
+        } finally {
+            zipFile.delete()
         }
-        zipFile.delete()
     }
 
     private fun copyHeapDump(doc: FileDoc): Boolean {
@@ -234,6 +259,10 @@ class AboutFragment : PreferenceFragmentCompat() {
         } catch (e: Exception) {
             AppLog.put("保存Logcat失败\n$e", e)
         }
+    }
+
+    companion object {
+        private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}\.zip$""")
     }
 
 }

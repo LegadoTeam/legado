@@ -150,11 +150,7 @@ class FileAssociationActivity :
             Intent.ACTION_SEND_MULTIPLE -> viewModel.dispatchSharedUris(
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             )
-            Intent.ACTION_SEND -> if (isSupportedSharedImportMimeType(intent.type)) {
-                dispatchSharedIntent(intent)
-            } else {
-                viewModel.reportInvalidSharedContent()
-            }
+            Intent.ACTION_SEND -> dispatchSharedIntent(intent)
 
             Intent.ACTION_VIEW -> intent.data?.let { data ->
                 dispatchUri(data) { viewModel.dispatchIntent(data) }
