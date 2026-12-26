@@ -75,6 +75,16 @@ class SharedImportAssociationTest {
     }
 
     @Test
+    fun `text branch rejects unsupported types while mislabeled book stream passes media gate`() {
+        assertFalse(isSupportedSharedImportMimeType("image/png"))
+        assertFalse(isSupportedSharedImportMimeType("video/mp4"))
+        assertTrue(isSupportedSharedImportMimeType("text/plain"))
+        assertTrue(isSupportedSharedImportMimeType("application/epub+zip"))
+        assertFalse(isRejectedSharedMimeType("application/epub+zip"))
+        assertFalse(isRejectedSharedMimeType("application/octet-stream"))
+    }
+
+    @Test
     fun `share target keeps search separate and routes stream or text to confirmation imports`() {
         val manifest = projectFile("src/main/AndroidManifest.xml")
         val activity = projectFile(
@@ -92,6 +102,8 @@ class SharedImportAssociationTest {
             .substringBefore("fun reportInvalidSharedContent()")
         val newIntent = activity.substringAfter("override fun onNewIntent(intent: Intent)")
             .substringBefore("private fun dispatchIntent(intent: Intent)")
+        val sharedIntent = activity.substringAfter("private fun dispatchSharedIntent(intent: Intent)")
+            .substringBefore("private fun dispatchUri(")
 
         assertTrue(manifest.contains("android:name=\".receiver.SharedReceiverActivity\""))
         assertTrue(manifest.contains("android:label=\"@string/receiving_shared_label\""))
@@ -110,8 +122,12 @@ class SharedImportAssociationTest {
         assertTrue(activity.contains("Intent.ACTION_VIEW"))
         assertTrue(activity.contains("viewModel.dispatchSharedUri(uri)"))
         assertTrue(activity.contains("viewModel.dispatchSharedText(text)"))
-        // 入口媒体类型闸：硬媒体拦截，其余类型放行交下游识别
-        assertTrue(activity.contains("isRejectedSharedMimeType(intent.type)"))
+        // 文件流分支：仅拦截硬媒体，误标 EPUB/octet-stream 放行交下游识别
+        assertTrue(sharedIntent.contains("isRejectedSharedMimeType(intent.type)"))
+        assertTrue(sharedIntent.contains("viewModel.dispatchSharedUri(uri)"))
+        // 文本分支：保留原有类型白名单限制，无关类型走无效内容反馈
+        assertTrue(sharedIntent.contains("isSupportedSharedImportMimeType(intent.type)"))
+        assertTrue(sharedIntent.contains("viewModel.dispatchSharedText(text)"))
         assertTrue(activity.contains("viewModel.reportInvalidSharedContent()"))
         assertTrue(newIntent.contains("toastOnUi(R.string.importing)"))
         assertFalse(newIntent.contains("dispatchIntent(intent)"))

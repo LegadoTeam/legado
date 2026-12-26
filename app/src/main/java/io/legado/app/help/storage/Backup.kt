@@ -117,7 +117,7 @@ object Backup {
 
     private const val TAG = "Backup"
 
-    private val tempLogZipRegex = Regex("""^logs-.*\.zip$""")
+    private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
     private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
 
     private fun getNowZipFileName(): String {

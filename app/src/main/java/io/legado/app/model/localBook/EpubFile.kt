@@ -360,8 +360,8 @@ class EpubFile(var book: Book) : AutoCloseable {
                         val resolved = URI(cssHref).resolve(encoded).toString()
                         URLDecoder.decode(resolved, "UTF-8")
                     }
-                }.getOrNull()
-            }?.takeIf { epubBook?.resources?.getByHref(it) != null }
+                }.getOrNull()?.takeIf { epubBook?.resources?.getByHref(it) != null }
+            }
         } ?: return
         val img = Jsoup.parseBodyFragment("<img src=\"$backgroundHref\" />").body().child(0)
         body.appendChild(img)

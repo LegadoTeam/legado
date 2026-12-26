@@ -176,7 +176,13 @@ class FileAssociationActivity :
                 }
             }
 
-            !text.isNullOrBlank() -> viewModel.dispatchSharedText(text)
+            !text.isNullOrBlank() -> {
+                if (isSupportedSharedImportMimeType(intent.type)) {
+                    viewModel.dispatchSharedText(text)
+                } else {
+                    viewModel.reportInvalidSharedContent()
+                }
+            }
 
             else -> viewModel.reportInvalidSharedContent()
         }

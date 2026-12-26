@@ -35,10 +35,14 @@ import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import splitties.init.appCtx
 import java.io.File
 
 class AboutFragment : PreferenceFragmentCompat() {
+
+    private val logZipMutex = Mutex()
 
     private val selectBackupPath = registerForActivityResult(HandleFileContract()) { result ->
         val uri = result.uri ?: return@registerForActivityResult
@@ -165,9 +169,11 @@ class AboutFragment : PreferenceFragmentCompat() {
                 delay(3000)
             }
             cleanupExpiredLogZips()
-            val zipFile = File.createTempFile("logs-", ".zip", appCtx.externalCache)
-            zipLogs(zipFile)
-            zipFile
+            logZipMutex.withLock {
+                val zipFile = newTempLogZipFile()
+                zipLogs(zipFile)
+                zipFile
+            }
         }.onSuccess { zipFile ->
             if (isAdded) {
                 context?.share(zipFile, "application/zip")
@@ -213,19 +219,36 @@ class AboutFragment : PreferenceFragmentCompat() {
         ZipUtils.zipFiles(arrayListOf(logFiles, crashFiles, logcatFile), zipFile)
     }
 
-    private fun copyLogs(doc: FileDoc) {
-        val zipFile = File.createTempFile("logs-", ".zip", appCtx.externalCache)
-        try {
-            zipLogs(zipFile)
-            val targetName = resolveConflictName(doc, logZipName())
-            val target = doc.createFileIfNotExist(targetName)
-            val out = target.openOutputStream().getOrThrow()
-            zipFile.inputStream().use { input ->
-                out.use { output -> input.copyTo(output) }
+    private suspend fun copyLogs(doc: FileDoc) {
+        logZipMutex.withLock {
+            val zipFile = newTempLogZipFile()
+            try {
+                zipLogs(zipFile)
+                val targetName = resolveConflictName(doc, logZipName())
+                val target = doc.createFileIfNotExist(targetName)
+                val out = target.openOutputStream().getOrThrow()
+                zipFile.inputStream().use { input ->
+                    out.use { output -> input.copyTo(output) }
+                }
+            } finally {
+                zipFile.delete()
             }
-        } finally {
-            zipFile.delete()
         }
+    }
+
+    private fun newTempLogZipFile(): File {
+        val dir = appCtx.externalCache
+        val base = logZipName()
+        val dot = base.lastIndexOf('.')
+        val stem = base.substring(0, dot)
+        val ext = base.substring(dot + 1)
+        var candidate = File(dir, base)
+        var i = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem-$i.$ext")
+            i++
+        }
+        return candidate
     }
 
     private fun resolveConflictName(doc: FileDoc, baseName: String): String {
@@ -267,7 +290,7 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     companion object {
-        private val tempLogZipRegex = Regex("""^logs-.*\.zip$""")
+        private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
         private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
     }
 
