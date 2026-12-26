@@ -539,6 +539,265 @@ class CodeSelectionUiTest {
         }
     }
 
+    @Test fun saveAfterTargetRulesChangeWithSameNameAndTime() = checkEditedSource("sameLabel")
+    @Test fun overwriteCancelThenConfirm() = checkEditedSource("accept")
+    @Test fun saveAtUnoccupiedBookAddressKeepsFeedData() = checkEditedSource("feed")
+    @Test fun saveWithRejectedInsertPreservesBothSources() = checkEditedSource("rollback")
+    @Test fun saveAfterTargetChangesDoesNotDestroyUnconfirmedSource() = checkEditedSource("stale")
+
+    @Test fun bookOriginalReplacedWhileConfirming() = checkEditedSource("original")
+    private fun checkEditedSource(mode: String) {
+        val id = UUID.randomUUID().toString()
+        val from = "https://first-$id.invalid"
+        val to = "https://second-$id.invalid"
+        val key = "sourceVariable_$to"
+        val keyA = "sourceVariable_$from"
+        val dao = appDb.bookSourceDao
+        val cache = appDb.cacheDao
+        val sql = appDb.openHelper.writableDatabase
+        val trigger = "deny_" + id.replace("-", "")
+        val savedHelpVersion = if (LocalConfig.contains("ruleHelpVersion")) LocalConfig.getInt("ruleHelpVersion", 0) else null
+        var host: ActivityScenario<BookSourceEditActivity>? = null
+        val a = BookSource(bookSourceUrl = from, bookSourceName = "Source A")
+        val b = BookSource(bookSourceUrl = to, bookSourceName = "Source B")
+        try {
+            LocalConfig.ruleHelpVersionIsLast
+            dao.insert(a)
+            if (mode == "feed") appDb.rssSourceDao.insert(RssSource(sourceUrl = to, sourceName = "Existing feed"))
+            else dao.insert(b)
+            cache.insert(io.legado.app.data.entities.Cache(key = key, value = "B-data"),
+                io.legado.app.data.entities.Cache(key = keyA, value = "A-data"))
+            val scenario = ActivityScenario.launchActivityForResult<BookSourceEditActivity>(
+                Intent(context, BookSourceEditActivity::class.java).putExtra("sourceUrl", from)
+            ).also { host = it }
+            await {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val list = activity.findViewById<RecyclerView>(R.id.recycler_view)
+                    val adapter = list.adapter as? BookSourceEditAdapter ?: return@onActivity
+                    val pos = adapter.editEntities.indexOfFirst { it.key == "bookSourceUrl" }
+                    if (pos < 0 || !activity.window.decorView.hasWindowFocus()) return@onActivity
+                    val holder = list.findViewHolderForAdapterPosition(pos) as? BookSourceEditAdapter.MyViewHolder
+                    if (holder == null) {
+                        list.scrollToPosition(pos)
+                    } else if (adapter.editEntities[pos].value == from) {
+                        holder.binding.editText.setText(to)
+                        ready = adapter.editEntities[pos].value == to
+                    }
+                }
+                ready
+            }
+            fun save() {
+                onView(withId(R.id.menu_save)).perform(click())
+                if (mode != "feed") {
+                    onView(withText(R.string.overwrite_book_source_confirm)).inRoot(isDialog()).check(matches(isDisplayed()))
+                }
+            }
+            save()
+            if (mode == "accept") {
+                SystemClock.sleep(350)
+                val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    File(context.getExternalFilesDir("ui-regression"), "source-confirm.png").outputStream().use {
+                        assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally { bitmap.recycle() }
+                onView(withText(R.string.cancel)).inRoot(isDialog()).perform(click())
+                instrumentation.waitForIdleSync()
+                assertEquals("Source A", dao.getBookSource(from)?.bookSourceName)
+                assertEquals("Source B", dao.getBookSource(to)?.bookSourceName)
+                assertEquals("A-data", cache.get(keyA)?.value)
+                assertEquals("B-data", cache.get(key)?.value)
+                save()
+            }
+            if (mode == "original") dao.insert(a.copy(searchUrl = "changed-during-confirmation"))
+            if (mode == "rollback") {
+                sql.execSQL("CREATE TRIGGER $trigger BEFORE INSERT ON book_sources WHEN NEW.bookSourceUrl = '$to' BEGIN SELECT RAISE(ABORT, 'intentional-write-rejection'); END")
+            }
+            if (mode == "stale") {
+                dao.insert(b.copy(bookSourceName = "Replacement C", lastUpdateTime = b.lastUpdateTime + 10100))
+            }
+            if (mode == "sameLabel") {
+                dao.insert(b.copy(searchUrl = "https://changed.invalid/"))
+            }
+            if (mode != "feed") {
+                onView(withText(R.string.overwrite_book_source_confirm)).inRoot(isDialog()).perform(click())
+            }
+            if (mode == "original" || mode == "rollback" || mode == "stale" || mode == "sameLabel") {
+                SystemClock.sleep(1500)
+                instrumentation.waitForIdleSync()
+                if (mode == "original") assertEquals("changed-during-confirmation", dao.getBookSource(from)?.searchUrl)
+                val actual = listOf(dao.getBookSource(from)?.bookSourceName, dao.getBookSource(to)?.bookSourceName,
+                    cache.get(keyA)?.value, cache.get(key)?.value)
+                assertEquals(mode, listOf("Source A", if (mode == "stale") "Replacement C" else "Source B", "A-data", "B-data"), actual)
+                if (mode == "stale" || mode == "sameLabel") {
+                    val expectedName = if (mode == "stale") "Replacement C" else "Source B"
+                    onView(withText(context.getString(R.string.overwrite_book_source_message, "Source A", expectedName)))
+                        .inRoot(isDialog()).check(matches(isDisplayed()))
+                    onView(withText(R.string.cancel)).inRoot(isDialog()).perform(click())
+                    assertEquals(expectedName, dao.getBookSource(to)?.bookSourceName)
+                }
+            } else {
+                await { dao.getBookSource(to)?.bookSourceName == "Source A" }
+                assertNull(dao.getBookSource(from))
+                assertNull(cache.get(keyA))
+                if (mode == "feed") assertEquals("B-data", cache.get(key)?.value)
+                else assertEquals("B-data", cache.get(key)?.value)
+                await { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+                assertEquals(android.app.Activity.RESULT_OK, scenario.result.resultCode)
+                assertEquals(to, scenario.result.resultData?.getStringExtra("origin"))
+            }
+        } finally {
+            sql.execSQL("DROP TRIGGER IF EXISTS $trigger")
+            instrumentation.runOnMainSync {
+                ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<BookSourceEditActivity>().filter { it.intent.getStringExtra("sourceUrl") == from }
+                    .forEach { activity ->
+                        val adapter = activity.findViewById<RecyclerView>(R.id.recycler_view).adapter as? BookSourceEditAdapter
+                        adapter?.editEntities?.find { it.key == "bookSourceUrl" }?.value = from
+                    }
+            }
+            host?.close()
+            dao.delete(from)
+            dao.delete(to)
+            appDb.rssSourceDao.delete(to)
+            cache.delete(key)
+            cache.delete(keyA)
+            LocalConfig.edit().apply {
+                if (savedHelpVersion == null) remove("ruleHelpVersion") else putInt("ruleHelpVersion", savedHelpVersion)
+            }.commit()
+        }
+    }
+
+    @Test fun rssSaveAfterTargetRulesChangeWithSameNameAndTime() = checkEditedRssSource("sameLabel")
+    @Test fun rssOverwriteCancelThenConfirm() = checkEditedRssSource("accept")
+    @Test fun rssSaveAtUnoccupiedBookAddressKeepsFeedData() = checkEditedRssSource("feed")
+    @Test fun rssSaveWithRejectedInsertPreservesBothSources() = checkEditedRssSource("rollback")
+    @Test fun rssSaveAfterTargetChangesDoesNotDestroyUnconfirmedSource() = checkEditedRssSource("stale")
+
+    @Test fun rssOriginalReplacedWhileConfirming() = checkEditedRssSource("original")
+    private fun checkEditedRssSource(mode: String) {
+        val id = UUID.randomUUID().toString()
+        val from = "https://first-$id.invalid"
+        val to = "https://second-$id.invalid"
+        val key = "sourceVariable_$to"
+        val keyA = "sourceVariable_$from"
+        val dao = appDb.rssSourceDao
+        val cache = appDb.cacheDao
+        val sql = appDb.openHelper.writableDatabase
+        val trigger = "deny_" + id.replace("-", "")
+        val savedHelpVersion = if (LocalConfig.contains("ruleHelpVersion")) LocalConfig.getInt("ruleHelpVersion", 0) else null
+        var host: ActivityScenario<io.legado.app.ui.rss.source.edit.RssSourceEditActivity>? = null
+        val a = RssSource(sourceUrl = from, sourceName = "Source A")
+        val b = RssSource(sourceUrl = to, sourceName = "Source B")
+        try {
+            LocalConfig.ruleHelpVersionIsLast
+            dao.insert(a)
+            if (mode == "feed") appDb.bookSourceDao.insert(BookSource(bookSourceUrl = to, bookSourceName = "Existing book source"))
+            else dao.insert(b)
+            cache.insert(io.legado.app.data.entities.Cache(key = key, value = "B-data"),
+                io.legado.app.data.entities.Cache(key = keyA, value = "A-data"))
+            val scenario = ActivityScenario.launchActivityForResult<io.legado.app.ui.rss.source.edit.RssSourceEditActivity>(
+                Intent(context, io.legado.app.ui.rss.source.edit.RssSourceEditActivity::class.java).putExtra("sourceUrl", from)
+            ).also { host = it }
+            await {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val list = activity.findViewById<RecyclerView>(R.id.recycler_view)
+                    val adapter = list.adapter as? io.legado.app.ui.rss.source.edit.RssSourceEditAdapter ?: return@onActivity
+                    val pos = adapter.editEntities.indexOfFirst { it.key == "sourceUrl" }
+                    if (pos < 0 || !activity.window.decorView.hasWindowFocus()) return@onActivity
+                    val holder = list.findViewHolderForAdapterPosition(pos) as? io.legado.app.ui.rss.source.edit.RssSourceEditAdapter.EditTextViewHolder
+                    if (holder == null) {
+                        list.scrollToPosition(pos)
+                    } else if (adapter.editEntities[pos].value == from) {
+                        holder.binding.editText.setText(to)
+                        ready = adapter.editEntities[pos].value == to
+                    }
+                }
+                ready
+            }
+            fun save() {
+                onView(withId(R.id.menu_save)).perform(click())
+                if (mode != "feed") {
+                    onView(withText(R.string.overwrite_book_source_confirm)).inRoot(isDialog()).check(matches(isDisplayed()))
+                }
+            }
+            save()
+            if (mode == "accept") {
+                SystemClock.sleep(350)
+                val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    File(context.getExternalFilesDir("ui-regression"), "rss-confirm.png").outputStream().use {
+                        assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally { bitmap.recycle() }
+                onView(withText(R.string.cancel)).inRoot(isDialog()).perform(click())
+                instrumentation.waitForIdleSync()
+                assertEquals("Source A", dao.getByKey(from)?.sourceName)
+                assertEquals("Source B", dao.getByKey(to)?.sourceName)
+                assertEquals("A-data", cache.get(keyA)?.value)
+                assertEquals("B-data", cache.get(key)?.value)
+                save()
+            }
+            if (mode == "original") dao.insert(a.copy(ruleArticles = "changed-during-confirmation"))
+            if (mode == "rollback") {
+                sql.execSQL("CREATE TRIGGER $trigger BEFORE INSERT ON rssSources WHEN NEW.sourceUrl = '$to' BEGIN SELECT RAISE(ABORT, 'intentional-write-rejection'); END")
+            }
+            if (mode == "stale") {
+                dao.insert(b.copy(sourceName = "Replacement C", lastUpdateTime = b.lastUpdateTime + 10100))
+            }
+            if (mode == "sameLabel") {
+                dao.insert(b.copy(ruleArticles = "tag.article"))
+            }
+            if (mode != "feed") {
+                onView(withText(R.string.overwrite_book_source_confirm)).inRoot(isDialog()).perform(click())
+            }
+            if (mode == "original" || mode == "rollback" || mode == "stale" || mode == "sameLabel") {
+                SystemClock.sleep(1500)
+                instrumentation.waitForIdleSync()
+                if (mode == "original") assertEquals("changed-during-confirmation", dao.getByKey(from)?.ruleArticles)
+                val actual = listOf(dao.getByKey(from)?.sourceName, dao.getByKey(to)?.sourceName,
+                    cache.get(keyA)?.value, cache.get(key)?.value)
+                assertEquals(mode, listOf("Source A", if (mode == "stale") "Replacement C" else "Source B", "A-data", "B-data"), actual)
+                if (mode == "stale" || mode == "sameLabel") {
+                    val expectedName = if (mode == "stale") "Replacement C" else "Source B"
+                    onView(withText(context.getString(R.string.overwrite_book_source_message, "Source A", expectedName)))
+                        .inRoot(isDialog()).check(matches(isDisplayed()))
+                    onView(withText(R.string.cancel)).inRoot(isDialog()).perform(click())
+                    assertEquals(expectedName, dao.getByKey(to)?.sourceName)
+                }
+            } else {
+                await { dao.getByKey(to)?.sourceName == "Source A" }
+                assertNull(dao.getByKey(from))
+                assertNull(cache.get(keyA))
+                if (mode == "feed") assertEquals("B-data", cache.get(key)?.value)
+                else assertEquals("B-data", cache.get(key)?.value)
+                await { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+                assertEquals(android.app.Activity.RESULT_OK, scenario.result.resultCode)
+            }
+        } finally {
+            sql.execSQL("DROP TRIGGER IF EXISTS $trigger")
+            instrumentation.runOnMainSync {
+                ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<io.legado.app.ui.rss.source.edit.RssSourceEditActivity>().filter { it.intent.getStringExtra("sourceUrl") == from }
+                    .forEach { activity ->
+                        val adapter = activity.findViewById<RecyclerView>(R.id.recycler_view).adapter as? io.legado.app.ui.rss.source.edit.RssSourceEditAdapter
+                        adapter?.editEntities?.find { it.key == "sourceUrl" }?.value = from
+                    }
+            }
+            host?.close()
+            dao.delete(from)
+            dao.delete(to)
+            appDb.bookSourceDao.delete(to)
+            cache.delete(key)
+            cache.delete(keyA)
+            LocalConfig.edit().apply {
+                if (savedHelpVersion == null) remove("ruleHelpVersion") else putInt("ruleHelpVersion", savedHelpVersion)
+            }.commit()
+        }
+    }
+
     @Test fun oversizedJsLibOpensFromItsSourceFieldAndSavesWithoutLosingText() {
         val url = "https://large-jslib-${UUID.randomUUID()}.invalid"
         // SQLite's UTF-16 binding consumes a leading BOM before the editor ever sees it.
