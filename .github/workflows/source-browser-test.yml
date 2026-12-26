@@ -22,6 +22,8 @@ on:
       - 'app/src/main/res/layout/dialog_book_memo.xml'
       - 'app/src/main/res/layout/view_read_menu.xml'
       - 'app/src/main/java/io/legado/app/help/storage/Backup.kt'
+      - 'app/src/main/java/io/legado/app/ui/about/AboutFragment.kt'
+      - 'app/src/main/res/xml/about.xml'
       - 'app/src/main/java/io/legado/app/ui/config/BackupConfigFragment.kt'
       - 'app/src/main/java/io/legado/app/ui/config/OtherConfigFragment.kt'
       - 'app/src/main/res/xml/pref_config_backup.xml'

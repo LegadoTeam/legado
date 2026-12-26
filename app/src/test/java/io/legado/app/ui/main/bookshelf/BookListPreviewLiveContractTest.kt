@@ -47,9 +47,10 @@ class BookListPreviewLiveContractTest {
         // 已设备份目录时，保存日志仍默认写入备份目录
         assertTrue(about.contains("AppConfig.backupPath"))
         assertTrue(about.contains("saveLogTo(backupPath)"))
-        // 未配置时的默认路径入口写入内部暂存目录，不改写全局备份目录
+        // 未配置时使用备份设置页显示的默认目录，不能把成品存进备份临时目录
         assertTrue(about.contains("R.string.default_path"))
-        assertTrue(about.contains("saveLogTo(Backup.backupPath)"))
+        assertTrue(about.contains("saveLogTo(appCtx.externalFiles.absolutePath)"))
+        assertFalse(about.contains("saveLogTo(Backup.backupPath)"))
     }
 
     private fun projectFile(pathInApp: String): File =

@@ -13,7 +13,6 @@ import io.legado.app.constant.AppLog
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.TextDialog
@@ -25,6 +24,7 @@ import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.delete
 import io.legado.app.utils.externalCache
+import io.legado.app.utils.externalFiles
 import io.legado.app.utils.find
 import io.legado.app.utils.list
 import io.legado.app.utils.openInputStream
@@ -127,7 +127,7 @@ class AboutFragment : PreferenceFragmentCompat() {
         ) { _, index ->
             if (!isAdded) return@selector
             when (index) {
-                0 -> saveLogTo(Backup.backupPath)
+                0 -> saveLogTo(appCtx.externalFiles.absolutePath)
                 1 -> selectBackupPath.launch {}
                 2 -> shareLogZip()
             }
