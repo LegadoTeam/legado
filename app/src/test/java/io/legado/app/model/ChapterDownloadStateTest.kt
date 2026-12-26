@@ -1,5 +1,7 @@
 package io.legado.app.model
 
+import io.legado.app.help.book.ContentSaveKey
+import io.legado.app.help.book.ContentSaveToken
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,6 +13,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChapterDownloadStateTest {
+    @Test
+    fun onlyTheCurrentReadingWaiterCanReleaseItsLayoutBeforeCompletion() {
+        val state = ChapterDownloadState()
+        state.enqueue(0..0)
+        val ticket = checkNotNull(state.claimManual(0))
+        val first = ContentSaveToken(ContentSaveKey("book", 0), "folder", 1L)
+        val replacement = first.copy()
+        state.claimRead(0, first)
+        state.claimRead(0, replacement)
+        state.claimRead(0) // Independent speech does not own a reader layout.
+        state.cancelLayoutWait(ticket, first)
+        assertSame(replacement, ticket.waitingLayoutToken)
+        state.cancelLayoutWait(ticket, replacement)
+        assertNull(ticket.waitingLayoutToken)
+        state.claimRead(0, replacement)
+        assertTrue(state.finish(ticket, Result.success("chapter")))
+        state.cancelLayoutWait(ticket, replacement)
+        assertEquals(first, ticket.waitingLayoutToken)
+        assertNotEquals(first.copy(version = 2L), ticket.waitingLayoutToken)
+    }
+
     @Test
     fun `terminal shelf failure cannot consume an explicit request that joined in flight`() {
         val state = ChapterDownloadState()

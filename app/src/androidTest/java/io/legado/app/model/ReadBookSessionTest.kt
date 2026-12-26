@@ -11,11 +11,14 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.help.book.BookHelp
+import io.legado.app.ui.book.read.page.entities.TextPage
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -28,6 +31,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class ReadBookSessionTest : ReadBook.CallBack {
@@ -159,6 +163,50 @@ class ReadBookSessionTest : ReadBook.CallBack {
         }
         assertEquals(0L, completed.count)
         assertTrue(BookHelp.getContent(a, chapter(a))?.contains("Content from /A") == true)
+    }
+
+    @Test fun manualDownloadDeliversOneLayoutAndKeepsTheWaitingReadersCallback() {
+        prefs.edit().putInt(PreferKey.preDownloadNum, 0).commit()
+        val first = checkNotNull(appDb.bookChapterDao.getChapter(a.bookUrl, 0))
+        val layouts = AtomicInteger()
+        val callbacks = AtomicInteger()
+        instrumentation.runOnMainSync {
+            if (ChapterProvider.viewWidth == 0) {
+                val display = instrumentation.targetContext.resources.displayMetrics
+                ChapterProvider.upViewSize(display.widthPixels, display.heightPixels)
+            }
+            ReadBook.callBack = object : ReadBook.CallBack by this@ReadBookSessionTest {
+                override fun onLayoutPageCompleted(index: Int, page: TextPage) {
+                    if (page.chapterIndex == 0 && index == 0) layouts.incrementAndGet()
+                }
+            }
+        }
+        val gate = CountDownLatch(1)
+        responseGate = gate
+        val model = CacheBook.getOrCreate(source, a)
+        model.addDownload(0, 0)
+        runBlocking {
+            val manual = async(Dispatchers.IO) { coroutineScope { model.download(this, Dispatchers.IO) } }
+            try {
+                assertEquals("/A/0", requests.poll(5, SECONDS))
+                val (ticket, owner) = model.downloads.claimRead(0)
+                assertFalse("Manual download must already own chapter 0", owner)
+                ReadBook.loadContent(0, resetPageOffset = true) { callbacks.incrementAndGet() }
+                withTimeout(5_000) { while (ticket.waitingLayoutToken == null) delay(10) }
+            } finally {
+                gate.countDown()
+            }
+            withTimeout(10_000) {
+                manual.await()
+                ReadBook.downloadScope.coroutineContext[Job]!!.children.toList().joinAll()
+                ReadBook.coroutineContext[Job]!!.children.toList().joinAll()
+            }
+        }
+        assertTrue(BookHelp.getContent(a, first)?.contains("Content from /A/0") == true)
+        assertTrue("Only one HTTP request is expected", requests.isEmpty())
+        assertTrue(ReadBook.curTextChapter?.isCompleted == true)
+        assertEquals("layouts=${layouts.get()} successes=${callbacks.get()}", 1, layouts.get())
+        assertEquals(1, callbacks.get())
     }
 
     @Test fun manualCacheAfterExitSavesTextWithoutRestartingTheReader() {

@@ -286,7 +286,7 @@ object CacheBook {
                     BookHelp.isContentSaveCurrent(contentToken)) {
                     ReadBook.downloadedChapters.add(chapter.index)
                     ReadBook.downloadFailChapters.remove(chapter.index)
-                    if (notifyReader) downloadFinish(requestBook, chapter, ChapterLoadResult(content),
+                    if (notifyReader) downloadFinish(ticket, requestBook, chapter, ChapterLoadResult(content),
                         contentToken = contentToken)
                 }
             }
@@ -383,7 +383,7 @@ object CacheBook {
                 } catch (e: Exception) {
                     delay(1000)
                     if (onError(ticket, requestBook, chapter, e, contentToken) && !refreshingResources) {
-                        downloadFinish(requestBook, chapter, ChapterLoadResult.downloadFailure(e),
+                        downloadFinish(ticket, requestBook, chapter, ChapterLoadResult.downloadFailure(e),
                             contentToken = contentToken)
                     }
                 }
@@ -502,14 +502,20 @@ object CacheBook {
                 }
                 val (model, claim) = synchronized(CacheBook) {
                     val current = cacheBookMap.getOrPut(book.bookUrl) { this }
-                    current to current.downloads.claimRead(chapter.index)
+                    val layoutToken = if (reader != null) contentToken else null
+                    current to current.downloads.claimRead(chapter.index, layoutToken)
                 }
                 val (ticket, owner) = claim
                 val requestBook = reader?.book ?: model.book
                 val source = reader?.source ?: model.bookSource
                 if (!owner) {
                     // Cancelling a waiter does not cancel the independent producer/result.
-                    val result = ticket.result.await() ?: continue
+                    val result = try {
+                        ticket.result.await() ?: continue
+                    } catch (e: CancellationException) {
+                        if (reader != null) model.downloads.cancelLayoutWait(ticket, contentToken)
+                        throw e
+                    }
                     if (!BookHelp.isContentSaveCurrent(contentToken)) continue
                     if (model.needsResourceRefresh(requestBook, chapter)) continue
                     BookHelp.getContent(requestBook, chapter)?.let { return ChapterLoadResult(it) }
@@ -558,11 +564,14 @@ object CacheBook {
         }
 
         private fun downloadFinish(
+            ticket: ChapterDownloadState.Ticket,
             requestBook: Book,
             chapter: BookChapter,
             content: ChapterLoadResult,
             contentToken: ContentSaveToken,
         ) {
+            // A refresh publishes a new token. Only suppress a duplicate of the awaited revision.
+            if (ticket.waitingLayoutToken == contentToken) return
             if (ReadBook.book?.bookUrl == requestBook.bookUrl && BookHelp.isContentSaveCurrent(contentToken)) {
                 ReadBook.contentLoadFinish(
                     requestBook, chapter, content,
