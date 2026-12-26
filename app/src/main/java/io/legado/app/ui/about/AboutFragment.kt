@@ -144,15 +144,17 @@ class AboutFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private var sharedLogZip: File? = null
-
     private fun logZipName(): String =
         "logs-${LogUtils.getCurrentDateStr("yyyyMMdd-HHmmss")}.zip"
 
-    private fun cleanupTempLogZips() {
-        val dir = appCtx.externalCache
-        dir.listFiles()?.forEach { file ->
-            if (file.isFile && tempLogZipRegex.matches(file.name)) file.delete()
+    private fun cleanupExpiredLogZips() {
+        val now = System.currentTimeMillis()
+        appCtx.externalCache.listFiles()?.forEach { file ->
+            if (file.isFile && tempLogZipRegex.matches(file.name) &&
+                now - file.lastModified() > EXPIRE_LOG_ZIP_MS
+            ) {
+                file.delete()
+            }
         }
     }
 
@@ -162,13 +164,12 @@ class AboutFragment : PreferenceFragmentCompat() {
                 appCtx.toastOnUi("未开启日志记录，请去其他设置打开记录日志")
                 delay(3000)
             }
-            cleanupTempLogZips()
+            cleanupExpiredLogZips()
             val zipFile = File(appCtx.externalCache, logZipName())
             zipLogs(zipFile)
             zipFile
         }.onSuccess { zipFile ->
             if (isAdded) {
-                sharedLogZip = zipFile
                 context?.share(zipFile, "application/zip")
             } else {
                 zipFile.delete()
@@ -176,13 +177,6 @@ class AboutFragment : PreferenceFragmentCompat() {
         }.onError {
             AppLog.put("分享日志出错\n${it.localizedMessage}", it, true)
         }
-    }
-
-    override fun onDestroy() {
-        sharedLogZip?.delete()
-        sharedLogZip = null
-        cleanupTempLogZips()
-        super.onDestroy()
     }
 
     private fun createHeapDump() {
@@ -220,7 +214,6 @@ class AboutFragment : PreferenceFragmentCompat() {
     }
 
     private fun copyLogs(doc: FileDoc) {
-        cleanupTempLogZips()
         val zipFile = File(appCtx.externalCache, logZipName())
         try {
             zipLogs(zipFile)
@@ -263,6 +256,7 @@ class AboutFragment : PreferenceFragmentCompat() {
 
     companion object {
         private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}\.zip$""")
+        private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
     }
 
 }

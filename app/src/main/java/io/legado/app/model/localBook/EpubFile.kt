@@ -324,10 +324,13 @@ class EpubFile(var book: Book) : AutoCloseable {
         if (visibleText.isNotBlank()) return
         val backgroundHref = linkedStylesheets(res).firstNotNullOfOrNull { (cssHref, css) ->
             classes.firstNotNullOfOrNull { cls ->
-                backgroundImageUrl(css, cls)?.let { url ->
-                    val resolved = URI(cssHref).resolve(url).toString()
-                    URLDecoder.decode(resolved, "UTF-8")
-                }
+                runCatching {
+                    backgroundImageUrl(css, cls)?.let { url ->
+                        val encoded = url.trim().replace(" ", "%20")
+                        val resolved = URI(cssHref).resolve(encoded).toString()
+                        URLDecoder.decode(resolved, "UTF-8")
+                    }
+                }.getOrNull()
             }?.takeIf { epubBook?.resources?.getByHref(it) != null }
         } ?: return
         val img = Jsoup.parseBodyFragment("<img src=\"$backgroundHref\" />").body().child(0)
@@ -354,11 +357,18 @@ class EpubFile(var book: Book) : AutoCloseable {
 
     private fun backgroundImageUrl(css: String, cls: String): String? {
         cssRuleRegex.findAll(css).forEach { match ->
-            val selectorTokens = match.groupValues[1].split(cssClassTokenRegex)
-            if (!selectorTokens.contains(cls)) return@forEach
+            if (!selectorMatchesBody(match.groupValues[1].trim(), cls)) return@forEach
             bgImageRegex.find(match.groupValues[2])?.let { return it.groupValues[1] }
         }
         return null
+    }
+
+    private fun selectorMatchesBody(selector: String, cls: String): Boolean {
+        val element = Regex("^[A-Za-z0-9-]+").find(selector)?.value.orEmpty()
+        if (element.isNotEmpty() && element != "body") return false
+        val tokens = selector.split(cssClassTokenRegex)
+            .filter { it.isNotBlank() && it != element }
+        return tokens.contains(cls)
     }
 
     private fun getImage(href: String): InputStream? {

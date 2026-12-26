@@ -118,6 +118,7 @@ object Backup {
     private const val TAG = "Backup"
 
     private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}\.zip$""")
+    private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
 
     private fun getNowZipFileName(): String {
         val backupDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
@@ -530,9 +531,12 @@ object Backup {
             FileUtils.delete(backupPath)
             File(zipFilePath).takeIf { it.isFile }?.delete()
             File(appCtx.cacheDir, "lan_backup").deleteRecursively()
-            // 清理上次退出前未删除的日志分享临时压缩包（仅时间戳命名，旧固定名不清理）
+            // 清理超过保留时间的日志压缩包（仅时间戳命名，旧固定名不清理；最近的包保留）
+            val now = System.currentTimeMillis()
             appCtx.externalCache.listFiles()?.forEach { file ->
-                if (file.isFile && tempLogZipRegex.matches(file.name)) {
+                if (file.isFile && tempLogZipRegex.matches(file.name) &&
+                    now - file.lastModified() > EXPIRE_LOG_ZIP_MS
+                ) {
                     file.delete()
                 }
             }

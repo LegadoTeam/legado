@@ -83,13 +83,16 @@ class ImportBookActivity : BaseImportBookActivity<ImportBookViewModel>(),
         lifecycleScope.launch {
             initView()
             initEvent()
-            // 手动选过应用默认目录且其中仍有书：跳过保存目录与浏览目录弹窗，直接进入应用目录
+            // 手动选过应用默认目录且其中仍有书、且已有可用保存位置：跳过保存目录设置
             val savedApp = AppConfig.importBookPath == LocalBookStorage.APP_FOLDER
-            if (!savedApp || !appDirHasBooks()) {
-                if (savedApp) {
-                    // 目录被删或为空：自愈标记，回到原有保存/浏览流程
-                    AppConfig.importBookPath = null
-                }
+            val hasBooks = appDirHasBooks()
+            if (savedApp && !hasBooks) {
+                // 目录被删或为空：自愈标记，回到原有保存/浏览流程
+                AppConfig.importBookPath = null
+            }
+            val skipStorage = savedApp && hasBooks &&
+                !AppConfig.defaultBookTreeUri.isNullOrBlank()
+            if (!skipStorage) {
                 if (setBookStorage() && AppConfig.importBookPath.isNullOrBlank()) {
                     AppConfig.importBookPath = AppConfig.defaultBookTreeUri
                 }

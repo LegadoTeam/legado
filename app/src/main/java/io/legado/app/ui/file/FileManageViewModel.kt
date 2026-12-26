@@ -2,8 +2,9 @@ package io.legado.app.ui.file
 
 import android.app.Application
 import androidx.lifecycle.MutableLiveData
+import io.legado.app.R
 import io.legado.app.base.BaseViewModel
-import io.legado.app.utils.FileUtils
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.toastOnUi
 import java.io.File
 
@@ -40,10 +41,15 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
         }
     }
 
-    /** 删除文件（不加确认）。 */
+    /** 删除文件（非递归，不加确认）。 */
     fun delFile(file: File) {
         execute {
-            FileUtils.delete(file, true)
+            if (!file.exists()) return@execute
+            if (file.isDirectory()) {
+                // 后台执行前路径已变成目录，不能绕过目录确认直接递归删除
+                throw NoStackTraceException(context.getString(R.string.wrong_format))
+            }
+            if (!deleteSingle(file)) throw NoStackTraceException("删除失败")
         }.onSuccess {
             upFiles(lastDir)
         }.onError {
@@ -63,7 +69,7 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
     }
 
     private fun countFilesRecursive(dir: File): Int {
-        val children = dir.listFiles() ?: return 0
+        val children = dir.listFiles() ?: throw NoStackTraceException("无法读取目录")
         var count = 0
         children.forEach { child ->
             count += if (child.isFile) 1 else countFilesRecursive(child)
@@ -71,15 +77,34 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
         return count
     }
 
-    /** 递归删除整个文件夹。 */
+    /** 递归删除整个文件夹（确认后调用）。 */
     fun deleteFolder(file: File) {
         execute {
-            FileUtils.delete(file, true)
+            if (!file.exists()) return@execute
+            if (file.isFile) throw NoStackTraceException(context.getString(R.string.wrong_format))
+            if (!deleteRecursively(file)) throw NoStackTraceException("删除失败")
         }.onSuccess {
             upFiles(lastDir)
         }.onError {
             context.toastOnUi(it.localizedMessage)
         }
+    }
+
+    private fun deleteRecursively(file: File): Boolean {
+        if (file.isFile) return deleteSingle(file)
+        val children = file.listFiles() ?: return false
+        children.forEach { child ->
+            if (!deleteRecursively(child)) return false
+        }
+        return deleteSingle(file)
+    }
+
+    private fun deleteSingle(file: File): Boolean {
+        if (file.delete()) return true
+        // EBUSY 兜底：先重命名再删除
+        val to = File(file.absolutePath + System.currentTimeMillis())
+        file.renameTo(to)
+        return to.delete()
     }
 
 }

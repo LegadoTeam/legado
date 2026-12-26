@@ -233,6 +233,11 @@ class FileManageActivity : VMBaseActivity<ActivityFileManageBinding, FileManageV
 
         private fun askDeleteFolder(file: File) {
             viewModel.countFiles(file) { count ->
+                if (count == 0) {
+                    // 空文件夹或只有空子文件夹：直接删除，不弹确认框
+                    viewModel.deleteFolder(file)
+                    return@countFiles
+                }
                 alert(titleResource = R.string.delete) {
                     setMessage(getString(R.string.delete_folder_with_files, count, file.name))
                     okButton { viewModel.deleteFolder(file) }

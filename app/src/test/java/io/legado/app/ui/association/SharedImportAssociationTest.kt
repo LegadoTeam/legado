@@ -64,6 +64,16 @@ class SharedImportAssociationTest {
     }
 
     @Test
+    fun `hard media mime types are rejected before import dispatch`() {
+        assertTrue(isRejectedSharedMimeType("image/png"))
+        assertTrue(isRejectedSharedMimeType("video/mp4"))
+        assertTrue(isRejectedSharedMimeType("audio/mpeg"))
+        assertFalse(isRejectedSharedMimeType("application/epub+zip"))
+        assertFalse(isRejectedSharedMimeType("application/octet-stream"))
+        assertFalse(isRejectedSharedMimeType(null))
+    }
+
+    @Test
     fun `share target keeps search separate and routes stream or text to confirmation imports`() {
         val manifest = projectFile("src/main/AndroidManifest.xml")
         val activity = projectFile(
