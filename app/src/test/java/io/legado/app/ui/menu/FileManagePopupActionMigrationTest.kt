@@ -18,6 +18,7 @@ class FileManagePopupActionMigrationTest {
         assertContains(source, "danger(\"delete\")")
         assertContains(source, "viewModel.delFile(file)")
         assertContains(source, "askDeleteFolder(file)")
+        assertContains(source, "viewModel.deleteIfEmptyFolder(file)")
     }
 
     @Test

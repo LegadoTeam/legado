@@ -344,13 +344,15 @@ class EpubFile(var book: Book) : AutoCloseable {
             doc.getElementsByTag("link")
                 .filter { it.attr("rel").contains("stylesheet", ignoreCase = true) }
                 .mapNotNull { link ->
-                    val href = link.attr("href")
-                    if (href.isBlank()) return@mapNotNull null
-                    val resolvedHref = URLDecoder.decode(
-                        URI(res.href).resolve(href).toString(), "UTF-8"
-                    )
-                    val css = resources.getByHref(resolvedHref) ?: return@mapNotNull null
-                    resolvedHref to String(css.data, mCharset)
+                    runCatching {
+                        val href = link.attr("href")
+                        if (href.isBlank()) return@runCatching null
+                        val resolvedHref = URLDecoder.decode(
+                            URI(res.href).resolve(href).toString(), "UTF-8"
+                        )
+                        val css = resources.getByHref(resolvedHref) ?: return@runCatching null
+                        resolvedHref to String(css.data, mCharset)
+                    }.getOrNull()
                 }
         }.getOrDefault(emptyList())
     }
@@ -364,11 +366,16 @@ class EpubFile(var book: Book) : AutoCloseable {
     }
 
     private fun selectorMatchesBody(selector: String, cls: String): Boolean {
-        val element = Regex("^[A-Za-z0-9-]+").find(selector)?.value.orEmpty()
+        val s = selector.trim()
+        if (s.isBlank()) return false
+        // 后代/组合选择器不作用在 body 自身上
+        if (Regex("\\s").containsMatchIn(s)) return false
+        val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
         if (element.isNotEmpty() && element != "body") return false
-        val tokens = selector.split(cssClassTokenRegex)
+        val classes = s.split(cssClassTokenRegex)
             .filter { it.isNotBlank() && it != element }
-        return tokens.contains(cls)
+        // 只接受单个类名精确匹配，避免 body.plate.dark、body.plate .icon 误命中
+        return classes.size == 1 && classes.first() == cls
     }
 
     private fun getImage(href: String): InputStream? {

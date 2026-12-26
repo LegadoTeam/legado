@@ -77,12 +77,14 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
         return count
     }
 
-    /** 递归删除整个文件夹（确认后调用）。 */
-    fun deleteFolder(file: File) {
+    /**
+     * 空目录分支：删除前重新枚举，出现新文件时跳过本次删除，文件夹原样保留。
+     */
+    fun deleteIfEmptyFolder(file: File) {
         execute {
-            if (!file.exists()) return@execute
-            if (file.isFile) throw NoStackTraceException(context.getString(R.string.wrong_format))
-            if (!deleteRecursively(file)) throw NoStackTraceException("删除失败")
+            if (!file.exists() || file.isFile) return@execute
+            if (!file.listFiles().isNullOrEmpty()) return@execute
+            deleteSingle(file)
         }.onSuccess {
             upFiles(lastDir)
         }.onError {
@@ -90,21 +92,30 @@ class FileManageViewModel(application: Application) : BaseViewModel(application)
         }
     }
 
-    private fun deleteRecursively(file: File): Boolean {
-        if (file.isFile) return deleteSingle(file)
-        val children = file.listFiles() ?: return false
-        children.forEach { child ->
-            if (!deleteRecursively(child)) return false
+    /** 递归删除整个文件夹（确认后调用）；删不掉的占用项跳过保留，其余照常删除。 */
+    fun deleteFolder(file: File) {
+        execute {
+            if (!file.exists()) return@execute
+            if (file.isFile) throw NoStackTraceException(context.getString(R.string.wrong_format))
+            deleteRecursively(file)
+        }.onSuccess { allDeleted ->
+            if (!allDeleted) context.toastOnUi(context.getString(R.string.delete_partial_failed))
+            upFiles(lastDir)
+        }.onError {
+            context.toastOnUi(it.localizedMessage)
         }
-        return deleteSingle(file)
     }
 
-    private fun deleteSingle(file: File): Boolean {
-        if (file.delete()) return true
-        // EBUSY 兜底：先重命名再删除
-        val to = File(file.absolutePath + System.currentTimeMillis())
-        file.renameTo(to)
-        return to.delete()
+    private fun deleteRecursively(dir: File): Boolean {
+        if (dir.isFile) return deleteSingle(dir)
+        val children = dir.listFiles() ?: return false
+        var allDeleted = true
+        children.forEach { child ->
+            if (!deleteRecursively(child)) allDeleted = false
+        }
+        return deleteSingle(dir) && allDeleted
     }
+
+    private fun deleteSingle(file: File): Boolean = file.delete()
 
 }

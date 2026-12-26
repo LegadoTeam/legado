@@ -217,15 +217,27 @@ class AboutFragment : PreferenceFragmentCompat() {
         val zipFile = File(appCtx.externalCache, logZipName())
         try {
             zipLogs(zipFile)
-            doc.find(zipFile.name)?.delete()
+            val targetName = resolveConflictName(doc, zipFile.name)
+            val target = doc.createFileIfNotExist(targetName)
+            val out = target.openOutputStream().getOrThrow()
             zipFile.inputStream().use { input ->
-                doc.createFileIfNotExist(zipFile.name).openOutputStream().getOrNull()
-                    ?.use {
-                        input.copyTo(it)
-                    }
+                out.use { output -> input.copyTo(output) }
             }
         } finally {
             zipFile.delete()
+        }
+    }
+
+    private fun resolveConflictName(doc: FileDoc, baseName: String): String {
+        val dot = baseName.lastIndexOf('.')
+        val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+        val ext = if (dot > 0) baseName.substring(dot + 1) else ""
+        if (doc.find(baseName, 5) == null) return baseName
+        var i = 1
+        while (true) {
+            val candidate = if (ext.isEmpty()) "$stem-$i" else "$stem-$i.$ext"
+            if (doc.find(candidate, 5) == null) return candidate
+            i++
         }
     }
 

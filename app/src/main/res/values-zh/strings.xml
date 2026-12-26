@@ -1040,6 +1040,7 @@
     <string name="accent_background_diff">强调色不能和背景颜色相似</string>
     <string name="accent_text_diff">强调色不能和文字颜色相似</string>
     <string name="wrong_format">格式不对</string>
+    <string name="delete_partial_failed">部分文件删除失败</string>
     <string name="error">错误</string>
     <string name="show_brightness_view">显示亮度调节控件</string>
     <string name="language">语言</string>

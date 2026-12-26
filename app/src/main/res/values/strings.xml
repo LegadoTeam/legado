@@ -1043,6 +1043,7 @@
     <string name="accent_background_diff">Need Difference between accent and background color </string>
     <string name="accent_text_diff">Need Difference between accent and text color</string>
     <string name="wrong_format">Wrong format</string>
+    <string name="delete_partial_failed">Some files could not be deleted</string>
     <string name="error">Error</string>
     <string name="show_brightness_view">Show brightness widget</string>
     <string name="language">Language</string>

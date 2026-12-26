@@ -40,14 +40,14 @@ class BookListPreviewLiveContractTest {
     }
 
     @Test
-    fun `save log default path option is removed`() {
+    fun `save log keeps backup directory as default save target`() {
         val about = projectFile(
             "src/main/java/io/legado/app/ui/about/AboutFragment.kt"
         ).readText()
-        // 默认路径选项已移除，保存日志不再直接引用内部 Backup.backupPath
+        // 已设备份目录时，保存日志仍默认写入备份目录
+        assertTrue(about.contains("AppConfig.backupPath"))
+        assertTrue(about.contains("saveLogTo(backupPath)"))
         assertFalse(about.contains("saveLogTo(Backup.backupPath)"))
-        assertFalse(about.contains("saveLogTo(appCtx.externalFiles.absolutePath)"))
-        assertFalse(about.contains("请去其他设置里打开"))
     }
 
     private fun projectFile(pathInApp: String): File =

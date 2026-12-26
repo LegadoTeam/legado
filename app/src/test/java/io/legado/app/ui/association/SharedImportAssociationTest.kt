@@ -109,6 +109,9 @@ class SharedImportAssociationTest {
         assertTrue(activity.contains("Intent.ACTION_VIEW"))
         assertTrue(activity.contains("viewModel.dispatchSharedUri(uri)"))
         assertTrue(activity.contains("viewModel.dispatchSharedText(text)"))
+        // 入口媒体类型闸：硬媒体拦截，其余类型放行交下游识别
+        assertTrue(activity.contains("isRejectedSharedMimeType(intent.type)"))
+        assertTrue(activity.contains("viewModel.reportInvalidSharedContent()"))
         assertTrue(newIntent.contains("toastOnUi(R.string.importing)"))
         assertFalse(newIntent.contains("dispatchIntent(intent)"))
         assertTrue(activity.contains("if (viewModel.shouldDispatchInitialIntent())"))
