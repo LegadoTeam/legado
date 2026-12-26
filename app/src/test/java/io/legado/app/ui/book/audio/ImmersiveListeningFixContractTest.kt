@@ -45,6 +45,7 @@ class ImmersiveListeningFixContractTest {
         val service = readProjectFile("src/main/java/io/legado/app/service/TTSReadAloudService.kt")
         val base = readProjectFile("src/main/java/io/legado/app/service/BaseReadAloudService.kt")
         assertTrue(service.contains("private fun shouldStopOnEmptyChapter(): Boolean"))
+        assertTrue(service.contains("SINGLE_LOOP) return true"))
         assertTrue(service.contains("consecutiveSilentChapters >= chapterCount"))
         assertTrue(base.contains("consecutiveSilentChapters = if (chapterHasReadableText) 0 else consecutiveSilentChapters + 1"))
     }

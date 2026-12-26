@@ -13,8 +13,10 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.dialogs.SelectItem
+import io.legado.app.model.AudioPlay
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.audio.ImmersiveListenState
 import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.buildMainHandler
@@ -217,12 +219,13 @@ class TTSReadAloudService : BaseReadAloudService() {
         }
     }
 
-    /** 本章无可读内容时，是否应当终止：连续静音推进达到一轮章节上限才停，避免列表/随机空转。 */
+    /** 本章无可读内容时，是否应当终止：单章循环本章立即停；列表/随机连续静音走完一轮才停。 */
     private fun shouldStopOnEmptyChapter(): Boolean {
         if (!immersiveListenActive) return false
+        if (ImmersiveListenState.playMode == AudioPlay.PlayMode.SINGLE_LOOP) return true
         val chapterCount = ReadBook.simulatedChapterSize
         if (chapterCount <= 0) return false
-        // 单章循环 chapterCount=1；其余模式连续静音走完一轮即终止，不重复计算随机目标
+        // 列表循环/随机模式连续静音走完一轮即终止，不重复计算随机目标
         return consecutiveSilentChapters >= chapterCount
     }
 
