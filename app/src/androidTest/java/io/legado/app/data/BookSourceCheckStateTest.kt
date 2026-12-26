@@ -11,8 +11,13 @@ import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.config.SourceConfig
+import io.legado.app.model.jsSource.JsSourceUpsert
+import io.legado.app.ui.book.source.edit.clearMovedBookSourceState
 import io.legado.app.ui.book.source.edit.saveEditedBookSource
 import io.legado.app.utils.GSON
+import io.legado.app.web.mcp.McpSourceStore
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -145,6 +150,67 @@ class BookSourceCheckStateTest {
         assertEquals("Moved", db.bookSourceDao.getBookSource(new)?.bookSourceName)
         assertNotNull(db.bookSourceDao.getCheckState(new))
         assertEquals("target", db.cacheDao.get("sourceVariable_$new")?.value)
+    }
+
+    @Test fun onlyMovingABookSourceClearsItsVotes() {
+        val url = "https://$name.invalid"
+        try {
+            SourceConfig.setBookScore(url, "Title", "Author", 1)
+            clearMovedBookSourceState(url, url)
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+            assertEquals(1, SourceConfig.getSourceScore(url))
+
+            clearMovedBookSourceState(url, "$url/moved")
+            assertEquals(0, SourceConfig.getBookScore(url, "Title", "Author"))
+            assertEquals(0, SourceConfig.getSourceScore(url))
+        } finally {
+            SourceConfig.removeSource(url)
+        }
+    }
+
+    @Test fun savingScriptsAndDeclarativeRulesAtTheSameAddressKeepsVotes() = runBlocking {
+        val url = "https://$name.invalid"
+        val js = """
+            var config = { bookSourceUrl: "$url", bookSourceName: "Script" };
+            function search(key, page) { return []; }
+            function getChapters(book) { return []; }
+            function getContent(chapter, book) { return "content"; }
+        """.trimIndent()
+        try {
+            appDb.bookSourceDao.insert(BookSource(bookSourceUrl = url, bookSourceName = "Original"))
+            SourceConfig.setBookScore(url, "Title", "Author", 1)
+            JsSourceUpsert.save(js, url)
+            assertEquals("Script", appDb.bookSourceDao.getBookSource(url)?.bookSourceName)
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+            McpSourceStore.saveDeclarative("""{"bookSourceUrl":"$url","bookSourceName":"Rules"}""")
+            assertEquals("Rules", appDb.bookSourceDao.getBookSource(url)?.bookSourceName)
+            assertEquals(1, SourceConfig.getSourceScore(url))
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+        } finally {
+            appDb.bookSourceDao.delete(url)
+            SourceConfig.removeSource(url)
+        }
+    }
+
+    @Test fun movingABookSourceKeepsLoginAndVariablesForTheFeedAtItsOldAddress() {
+        val db = open()
+        val url = "https://shared.invalid"
+        val book = BookSource(bookSourceUrl = url, bookSourceName = "Book")
+        val opened = db.saveEditedBookSource(null, book, null)
+        db.rssSourceDao.insert(RssSource(sourceUrl = url, sourceName = "Feed"))
+        val keys = listOf("v_${url}_token", "userInfo_$url", "loginHeader_$url",
+            "sourceVariable_$url", "infoMap_$url")
+        keys.forEach { db.cacheDao.insert(Cache(it, it)) }
+
+        db.saveEditedBookSource(opened, book.copy(bookSourceUrl = "$url/moved"), null)
+
+        assertNull(db.bookSourceDao.getBookSource(url))
+        assertEquals("Feed", db.rssSourceDao.getByKey(url)?.sourceName)
+        keys.forEach { assertEquals(it, db.cacheDao.get(it)?.value) }
+
+        db.rssSourceDao.delete(url)
+        db.cacheDao.deleteSourceVariables(url)
+        keys.forEach { assertNull(it, db.cacheDao.get(it)) }
     }
 
     @Test fun deletingSourceVariablesKeepsOtherBookAndRssSources() {

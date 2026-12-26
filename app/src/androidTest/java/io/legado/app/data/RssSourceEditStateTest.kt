@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssSource
@@ -89,6 +90,23 @@ class RssSourceEditStateTest {
         assertNull(db.rssArticleDao.get(old.sourceUrl, "article", "news"))
         assertNull(db.cacheDao.get("sourceVariable_${old.sourceUrl}"))
         assertEquals(edited.sourceName, db.rssSourceDao.getByKey(target.sourceUrl)?.sourceName)
+        assertEquals(old.sourceName, db.rssStarDao.get(target.sourceUrl, "star")?.title)
+        assertEquals(old.sourceName, db.rssArticleDao.get(target.sourceUrl, "article", "news")?.title)
+    }
+
+    @Test
+    fun movingAFeedKeepsLoginAndVariablesForTheBookSourceAtItsOldAddress() {
+        val url = old.sourceUrl
+        db.bookSourceDao.insert(BookSource(bookSourceUrl = url, bookSourceName = "Book"))
+        val keys = listOf("v_${url}_token", "userInfo_$url", "loginHeader_$url", "infoMap_$url")
+        keys.forEach { db.cacheDao.insert(Cache(it, it)) }
+
+        db.saveEditedRssSource(old, edited, null)
+
+        assertNull(db.rssSourceDao.getByKey(url))
+        assertEquals("Book", db.bookSourceDao.getBookSource(url)?.bookSourceName)
+        assertEquals(old.sourceName, db.cacheDao.get("sourceVariable_$url")?.value)
+        keys.forEach { assertEquals(it, db.cacheDao.get(it)?.value) }
         assertEquals(old.sourceName, db.rssStarDao.get(target.sourceUrl, "star")?.title)
         assertEquals(old.sourceName, db.rssArticleDao.get(target.sourceUrl, "article", "news")?.title)
     }

@@ -80,13 +80,7 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
 
             // 配置、脚本和发现缓存无法随数据库回滚，提交成功后再清理。
             if (previous != null) {
-                val oldUrl = previous.bookSourceUrl
-                if (oldUrl != source.bookSourceUrl) {
-                    clearSharedGlobalStateBySourceKey(BookSource::class.java, oldUrl)
-                    AppCacheManager.clearSourceVariables()
-                }
-                runCatchingCancellable { SourceConfig.removeSource(oldUrl) }
-                    .onFailure { it.printOnDebug() }
+                clearMovedBookSourceState(previous.bookSourceUrl, saved.bookSourceUrl)
                 if (changed && previous.exploreUrl != source.exploreUrl) {
                     runCatchingCancellable { previous.clearExploreKindsCache() }
                         .onFailure { it.printOnDebug() }
@@ -174,6 +168,15 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
         return rule
     }
 
+}
+
+internal fun clearMovedBookSourceState(oldUrl: String, newUrl: String) {
+    // 同址保存（包括登录、调试前的保存）保留用户的换源评分。
+    if (oldUrl == newUrl) return
+    clearSharedGlobalStateBySourceKey(BookSource::class.java, oldUrl)
+    AppCacheManager.clearSourceVariables()
+    runCatchingCancellable { SourceConfig.removeSource(oldUrl) }
+        .onFailure { it.printOnDebug() }
 }
 
 // BookSourcePart.equals 只比较地址。校验状态和响应耗时会在后台更新，不代表用户改了书源。

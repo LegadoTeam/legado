@@ -32,24 +32,27 @@ interface CacheDao {
     )
     fun getRuntimeSourceCaches(now: Long): List<Cache>
 
+    // 书源和订阅源共用地址时，最后一个使用者移除后才能清理登录信息和变量。
     // v_<source>_<name> uses literal separators. If another separator is present in
     // the remaining name, prefer a longer registered source over the shorter prefix.
     @Query(
-        """delete from caches where (
-            substr(`key`, 1, length(:key) + 3) = 'v_' || :key || '_'
-            and (instr(substr(`key`, length(:key) + 4), '_') = 0 or (
-                not exists (select 1 from book_sources
-                    where length(bookSourceUrl) > length(:key)
-                    and substr(caches.`key`, 1, length(bookSourceUrl) + 3) = 'v_' || bookSourceUrl || '_')
-                and not exists (select 1 from rssSources
-                    where length(sourceUrl) > length(:key)
-                    and substr(caches.`key`, 1, length(sourceUrl) + 3) = 'v_' || sourceUrl || '_')
-            ))
-        )
-        or `key` = 'userInfo_' || :key
-        or `key` = 'loginHeader_' || :key
-        or `key` = 'sourceVariable_' || :key
-        or `key` = 'infoMap_' || :key"""
+        """delete from caches
+        where not exists (select 1 from book_sources where bookSourceUrl = :key)
+        and not exists (select 1 from rssSources where sourceUrl = :key)
+        and (
+            `key` in ('userInfo_' || :key, 'loginHeader_' || :key, 'sourceVariable_' || :key, 'infoMap_' || :key)
+            or (
+                substr(`key`, 1, length(:key) + 3) = 'v_' || :key || '_'
+                and (instr(substr(`key`, length(:key) + 4), '_') = 0 or (
+                    not exists (select 1 from book_sources
+                        where length(bookSourceUrl) > length(:key)
+                        and substr(caches.`key`, 1, length(bookSourceUrl) + 3) = 'v_' || bookSourceUrl || '_')
+                    and not exists (select 1 from rssSources
+                        where length(sourceUrl) > length(:key)
+                        and substr(caches.`key`, 1, length(sourceUrl) + 3) = 'v_' || sourceUrl || '_')
+                ))
+            )
+        )"""
     )
     fun deleteSourceVariables(key: String)
 
