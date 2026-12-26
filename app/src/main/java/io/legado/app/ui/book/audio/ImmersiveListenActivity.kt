@@ -158,8 +158,8 @@ class ImmersiveListenActivity :
                 }
                 if (trustCenter) {
                     val entry = lyricViewX.getLyricEntryList().getOrNull(center)
-                    dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
-                        .coerceIn(0, last)
+                    val display = entry?.let { (it.time / 1000L).toInt() } ?: center
+                    dragLineIndex = rawDisplayIndex(display).coerceIn(0, last)
                     dragBoundary = when (dragLineIndex) {
                         0 -> -1
                         last -> 1
@@ -320,11 +320,9 @@ class ImmersiveListenActivity :
         }
         subtitlePager.onPageChanged = { showingList ->
             if (!showingList) {
-                // 切回封面页时清除拖拽横线与百分比，并直接重置 LyricViewX 的时间线，
-                // 避免 ACTION_CANCEL 后其内置横线还要等 3 秒才消失
+                // 切回封面页：结束拖拽态并清掉横线/百分比，再归位到当前锚点；
+                // 不再重载歌词——重载会把库重置回首行，章末停住后应停在末行而不是顶部
                 hideDragPercentImmediately()
-                val entries = lyricViewX.getLyricEntryList()
-                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
                 lyricViewX.post { forceLyricToCurrent() }
             }
         }
@@ -467,7 +465,8 @@ class ImmersiveListenActivity :
                     val center = lyricCenterLine()
                     if (center >= 0) {
                         val entry = lyricViewX.getLyricEntryList().getOrNull(center)
-                        dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
+                        val display = entry?.let { (it.time / 1000L).toInt() } ?: center
+                        dragLineIndex = rawDisplayIndex(display)
                             .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
                         dragBoundary = when (dragLineIndex) {
                             0 -> -1
@@ -824,15 +823,15 @@ class ImmersiveListenActivity :
             dragBoundary = 0
             hideDragPercentImmediately()
             loadSubtitles(rows, key)
-        } else if (lyricOn && anchorParagraph >= 0) {
+        } else if (lyricOn && anchorDisplay >= 0) {
             if (lyricSnapPending) {
                 // 拖动字幕点击播放后，忽略跳转过程中的中间进度，冻结在目标锚点，避免来回乱滚
                 if (currentSpeechParagraph == pendingSeekParagraph) {
                     lyricSnapPending = false
-                    lyricViewX.updateTime(anchorParagraph * 1000L, true)
+                    lyricViewX.updateTime(anchorDisplay * 1000L, true)
                 }
             } else {
-                lyricViewX.updateTime(anchorParagraph * 1000L, false)
+                lyricViewX.updateTime(anchorDisplay * 1000L, false)
             }
         }
     }
@@ -842,13 +841,18 @@ class ImmersiveListenActivity :
         return paragraphProgressPercent(index, currentParagraphs.size)
     }
 
+    /** 圆形页条目按显示行号编码；浮层百分比/跳转需要原始段下标，经映射换回。 */
+    private fun rawDisplayIndex(display: Int): Int = displayToRaw.getOrNull(display) ?: display
+
     private fun positionLyric() {
-        if (!lyricOn || lyricPositioned || lyricSnapPending || anchorParagraph < 0) return
+        if (!lyricOn || lyricPositioned || lyricSnapPending) return
+        val current = anchorParagraph.takeIf { it in currentParagraphs.indices } ?: return
+        val anchorDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: return
         lyricPositioned = true
         // 先跳到目标段前几段，再短距离滚动到目标段，保留滚动动画但大幅缩短滚动时间
-        val startLine = (anchorParagraph - 4).coerceAtLeast(0)
+        val startLine = (anchorDisplay - 4).coerceAtLeast(0)
         lyricViewX.updateTime(startLine * 1000L, true)
-        lyricViewX.updateTime(anchorParagraph * 1000L, false)
+        lyricViewX.updateTime(anchorDisplay * 1000L, false)
     }
 
     private fun hideDragPercentImmediately() {
@@ -869,9 +873,14 @@ class ImmersiveListenActivity :
     private fun forceLyricToCurrent() {
         if (!lyricOn || currentParagraphs.isEmpty()) return
         val current = anchorParagraph.takeIf { it in currentParagraphs.indices } ?: return
-        val nudge = if (current > 0) current - 1 else (current + 1).coerceAtMost(currentParagraphs.lastIndex)
+        var currentDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: -1
+        if (currentDisplay < 0) {
+            currentDisplay = displayToRaw.indexOfLast { it <= current }.takeIf { it >= 0 } ?: return
+        }
+        val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
+        val nudge = if (currentDisplay > 0) currentDisplay - 1 else (currentDisplay + 1).coerceAtMost(lastDisplay)
         lyricViewX.updateTime(nudge * 1000L, true)
-        lyricViewX.updateTime(current * 1000L, true)
+        lyricViewX.updateTime(currentDisplay * 1000L, true)
     }
 
     private fun loadSubtitles(rows: List<SubtitleRow>, key: String) {
@@ -886,15 +895,15 @@ class ImmersiveListenActivity :
             rows.map { it.isEntry },
         )
         val lrc = buildString {
-            rows.forEach { row ->
+            rows.forEachIndexed { display, row ->
                 // LyricUtil.parseLrc 会跳过时间戳后为空的行，用零宽空格占位保证条目与自然段一一对应
                 val displayText = row.text.ifEmpty { "\u200B" }
                 append(
                     String.format(
                         Locale.ROOT,
                         "[%02d:%02d.00]%s\n",
-                        row.paragraphIndex / 60,
-                        row.paragraphIndex % 60,
+                        display / 60,
+                        display % 60,
                         displayText,
                     )
                 )
@@ -912,8 +921,10 @@ class ImmersiveListenActivity :
                     setTimelineTextColor(accentColor)
                     setDraggable(true, object : OnPlayClickListener {
                         override fun onPlayClick(time: Long): Boolean {
-                            val index = (time / 1000L).toInt().coerceIn(0, currentParagraphs.lastIndex)
-                            seekToParagraphIndex(index)
+                            if (displayToRaw.isEmpty()) return true
+                            val display = (time / 1000L).toInt().coerceIn(0, displayToRaw.lastIndex)
+                            val raw = displayToRaw.getOrNull(display) ?: return true
+                            seekToParagraphIndex(raw)
                             return true
                         }
                     })

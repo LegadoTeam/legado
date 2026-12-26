@@ -115,6 +115,23 @@ class ImmersiveListeningFixContractTest {
         assertTrue(pager.contains("val lit = active && !entry"))
     }
 
+    @Test
+    fun `lyric entries use continuous display index and click maps back to raw`() {
+        val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
+
+        // 歌词条目按显示行号编码，不再用跳号的原始段下标做时间戳
+        assertTrue(activity.contains("rows.forEachIndexed { display, row ->"))
+        assertTrue(activity.contains("display / 60,"))
+        assertTrue(activity.contains("display % 60,"))
+        // 点击条目起播时经映射换回原始段下标
+        assertTrue(activity.contains("val display = (time / 1000L).toInt().coerceIn(0, displayToRaw.lastIndex)"))
+        assertTrue(activity.contains("val raw = displayToRaw.getOrNull(display) ?: return true"))
+        // 归位统一走显示行号
+        assertTrue(activity.contains("val anchorDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: return"))
+        // 切回封面仅归位到当前锚点，不再在 onPageChanged 里重载歌词
+        assertTrue(activity.contains("lyricViewX.post { forceLyricToCurrent() }"))
+    }
+
     private fun readProjectFile(pathInApp: String): String {
         val candidates = listOf(File(pathInApp), File("app/$pathInApp"))
         return candidates.first { it.isFile }.readText()
