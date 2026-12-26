@@ -4,17 +4,19 @@ import android.app.Application
 import android.content.Intent
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.AppCacheManager
 import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.RuleComplete
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.okHttpClient
-import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.clearExploreKindsCache
+import io.legado.app.help.source.clearSharedGlobalStateBySourceKey
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.model.SharedJsScope
 import io.legado.app.utils.GSON
@@ -26,6 +28,7 @@ import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.jsonPath
 import io.legado.app.utils.printOnDebug
+import io.legado.app.utils.runCatchingCancellable
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers
 
@@ -54,27 +57,32 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
             if (source.bookSourceUrl.isBlank() || source.bookSourceName.isBlank()) {
                 throw NoStackTraceException(context.getString(R.string.non_null_name_url))
             }
-            val oldSource = bookSource ?: BookSource()
-            if (!source.equal(oldSource)) {
-                source.lastUpdateTime = System.currentTimeMillis()
-                if (oldSource.exploreUrl != source.exploreUrl) {
-                    oldSource.clearExploreKindsCache()
-                }
-                if (oldSource.jsLib != source.jsLib) {
-                    SharedJsScope.remove(oldSource.jsLib)
-                }
-            }
-            bookSource?.let {
-                if (it.bookSourceUrl != source.bookSourceUrl) {
-                    SourceHelp.deleteBookSource(it.bookSourceUrl)
-                } else {
-                    appDb.bookSourceDao.delete(it)
-                    SourceConfig.removeSource(it.bookSourceUrl)
-                }
-            }
-            appDb.bookSourceDao.insert(source)
+            val previous = bookSource
+            val changed = !source.equal(previous ?: BookSource())
+            if (changed) source.lastUpdateTime = System.currentTimeMillis()
+
+            appDb.saveEditedBookSource(previous?.bookSourceUrl, source)
             bookSource = source
-            concurrentRecordMap.remove(source.bookSourceUrl) //删除并发限制缓存
+            concurrentRecordMap.remove(source.bookSourceUrl)
+
+            // 配置、脚本和发现缓存无法随数据库回滚，提交成功后再清理。
+            if (previous != null) {
+                val oldUrl = previous.bookSourceUrl
+                if (oldUrl != source.bookSourceUrl) {
+                    clearSharedGlobalStateBySourceKey(BookSource::class.java, oldUrl)
+                    AppCacheManager.clearSourceVariables()
+                }
+                runCatchingCancellable { SourceConfig.removeSource(oldUrl) }
+                    .onFailure { it.printOnDebug() }
+                if (changed && previous.exploreUrl != source.exploreUrl) {
+                    runCatchingCancellable { previous.clearExploreKindsCache() }
+                        .onFailure { it.printOnDebug() }
+                }
+                if (changed && previous.jsLib != source.jsLib) {
+                    runCatchingCancellable { SharedJsScope.remove(previous.jsLib) }
+                        .onFailure { it.printOnDebug() }
+                }
+            }
             source
         }.onSuccess {
             success?.invoke(it)
@@ -152,4 +160,15 @@ class BookSourceEditViewModel(application: Application) : BaseViewModel(applicat
         return rule
     }
 
+}
+
+internal fun AppDatabase.saveEditedBookSource(previousUrl: String?, source: BookSource) {
+    runInTransaction {
+        if (previousUrl != null && previousUrl != source.bookSourceUrl) {
+            bookSourceDao.delete(previousUrl)
+            cacheDao.deleteSourceVariables(previousUrl)
+        }
+        // 同址保存由 REPLACE 更新书源和校验状态，保留登录信息和变量。
+        bookSourceDao.insert(source)
+    }
 }

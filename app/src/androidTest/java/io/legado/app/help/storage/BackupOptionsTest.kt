@@ -49,6 +49,8 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.localBook.RestoredLocalBooks
+import io.legado.app.ui.about.AboutActivity
+import io.legado.app.ui.about.AboutFragment
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.ReadBookViewModel
 import io.legado.app.ui.config.BackupConfigFragment
@@ -56,6 +58,7 @@ import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
 import io.legado.app.utils.GSON
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalCache
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
@@ -501,6 +504,71 @@ class BackupOptionsTest {
         val received = File(directory, "received.zip").apply { writeBytes(checkNotNull(upload)) }
         assertArchive(received)
         assertArrayEquals(defaultArchive.readBytes(), received.readBytes())
+    }
+
+    @Test fun defaultLogExportSurvivesBackupCleanupWithoutChangingTheSelectedFolder() {
+        preferences.edit().remove(PreferKey.backupPath).putBoolean(PreferKey.recordLog, true).commit()
+        val logs = File(context.externalCache, "logs").apply { mkdirs() }
+        val marker = File.createTempFile("export-", ".txt", logs)
+        val content = UUID.randomUUID().toString()
+        val existing = context.externalFiles.listFiles().orEmpty().toSet()
+        fun exports(folder: File) = folder.listFiles().orEmpty().filter {
+            it !in existing && it.name.startsWith("logs-") && it.extension == "zip"
+        }
+        fun readMarker(file: File) = ZipFile(file).use { zip ->
+            val entry = checkNotNull(zip.getEntry("logs/${marker.name}"))
+            zip.getInputStream(entry).bufferedReader().use { it.readText() }
+        }
+        fun awaitExport(folder: File): File {
+            await {
+                val file = exports(folder).singleOrNull() ?: return@await false
+                // The destination becomes visible before the ZIP has finished copying.
+                runCatching { readMarker(file) }.getOrNull() == content
+            }
+            return exports(folder).single()
+        }
+        try {
+            marker.writeText(content)
+            ActivityScenario.launch(AboutActivity::class.java).use { about ->
+                fun saveLogs() = about.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager
+                        .findFragmentById(R.id.fl_fragment) as AboutFragment
+                    fragment.onPreferenceTreeClick(checkNotNull(fragment.findPreference<Preference>("saveLog")))
+                }
+                saveLogs()
+                onView(withText(R.string.default_path)).inRoot(isDialog()).perform(click())
+                val saved = awaitExport(context.externalFiles)
+                assertFalse(preferences.contains(PreferKey.backupPath))
+                val temporary = File(Backup.backupPath, marker.name)
+                temporary.parentFile!!.mkdirs()
+                temporary.writeText(content)
+                Backup.clearCache()
+                assertFalse(temporary.exists())
+                assertEquals(content, readMarker(saved))
+
+                runBlocking { Backup.backupLocked(context, null, uploadWebDav = false) }
+                assertArchive(defaultArchive)
+                ZipFile(defaultArchive).use { backup ->
+                    assertFalse(backup.entries().asSequence().any {
+                        it.name.startsWith("logs/") || it.name == "logcat.txt" || it.name == saved.name
+                    })
+                }
+                assertEquals(content, marker.readText())
+                assertFalse(File(context.externalFiles, "logs/${marker.name}").exists())
+                assertFalse(File(context.externalFiles, "logcat.txt").exists())
+                assertEquals(content, readMarker(saved))
+
+                AppConfig.backupPath = directory.absolutePath
+                saveLogs()
+                awaitExport(directory)
+                assertEquals(listOf(saved), exports(context.externalFiles))
+            }
+        } finally {
+            marker.delete()
+            exports(context.externalFiles).filter {
+                runCatching { readMarker(it) }.getOrNull() == content
+            }.forEach { it.delete() }
+        }
     }
 
     @Test fun settingsDialogKeepsTargetsIntervalAndEnablementAndMovesPasswordAboveActualPath() {

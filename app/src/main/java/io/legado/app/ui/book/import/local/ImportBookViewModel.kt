@@ -181,7 +181,7 @@ class ImportBookViewModel(application: Application) : BaseViewModel(application)
                     else -> item.name.matches(bookFileRegex) || item.name.matches(archiveFileRegex)
                 }
             }
-            dataCallback?.setItems(docList!!, shelfFiles)
+            dataCallback?.setItems(docList ?: arrayListOf(), shelfFiles)
         }.onError {
             context.toastOnUi("获取文件列表出错\n${it.localizedMessage}")
         }

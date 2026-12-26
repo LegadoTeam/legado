@@ -36,6 +36,11 @@ class EpubFile(var book: Book) : AutoCloseable {
 
     companion object : BaseLocalBookParse {
         private val cache = CloseableCache<EpubFile>()
+        private val cssRuleRegex = "([^{}]+)\\{([^{}]*)\\}".toRegex()
+        private val bgImageRegex =
+            "background-image\\s*:\\s*url\\(\\s*['\"]?([^'\")]+)['\"]?\\s*\\)".toRegex(
+                RegexOption.IGNORE_CASE
+            )
 
         @Synchronized
         private fun getEFile(book: Book): EpubFile {
@@ -329,8 +334,70 @@ class EpubFile(var book: Book) : AutoCloseable {
             val resolvedHref = URLDecoder.decode(URI(href).resolve(src).toString(), "UTF-8")
             it.attr("src", resolvedHref)
         }
+        recoverBackgroundImage(res, bodyElement)
         return bodyElement
     }
+
+    /**
+     * 部分扉页/占位章没有内联文字与图片，整幅插图写在外部样式表的 body 类选择器
+     * `background-image` 上。清洗后正文既无可视文字又无内联图时，从关联样式表恢复
+     * 背景图并合成内联 `<img>`，避免被当成空章节返回“加载正文失败”。
+     */
+    private fun recoverBackgroundImage(res: Resource, body: Element) {
+        val classes = body.classNames().filter { it.isNotBlank() }
+        if (classes.isEmpty()) return
+        if (body.select("img").isNotEmpty()) return
+        val probe = body.clone()
+        probe.select("title,[style*=display:none]").remove()
+        val visibleText = probe.text().replace("\u00A0", "").trim()
+        if (visibleText.isNotBlank()) return
+        val backgroundHref = linkedStylesheets(res).firstNotNullOfOrNull { (cssHref, css) ->
+            classes.firstNotNullOfOrNull { cls ->
+                runCatching {
+                    backgroundImageUrl(css, cls)?.let { url ->
+                        val encoded = url.trim().replace(" ", "%20")
+                        val resolved = URI(cssHref).resolve(encoded).toString()
+                        URLDecoder.decode(resolved, "UTF-8")
+                    }
+                }.getOrNull()?.takeIf { epubBook?.resources?.getByHref(it) != null }
+            }
+        } ?: return
+        val img = Jsoup.parseBodyFragment("<img src=\"$backgroundHref\" />").body().child(0)
+        body.appendChild(img)
+    }
+
+    private fun linkedStylesheets(res: Resource): List<Pair<String, String>> {
+        val resources = epubBook?.resources ?: return emptyList()
+        return runCatching {
+            val doc = Jsoup.parse(String(res.data, mCharset))
+            doc.getElementsByTag("link")
+                .filter { it.attr("rel").contains("stylesheet", ignoreCase = true) }
+                .mapNotNull { link ->
+                    runCatching {
+                        val href = link.attr("href")
+                        if (href.isBlank()) return@runCatching null
+                        val resolvedHref = URLDecoder.decode(
+                            URI(res.href).resolve(href).toString(), "UTF-8"
+                        )
+                        val css = resources.getByHref(resolvedHref) ?: return@runCatching null
+                        resolvedHref to String(css.data, mCharset)
+                    }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun backgroundImageUrl(css: String, cls: String): String? {
+        cssRuleRegex.findAll(css).forEach { match ->
+            if (!selectorMatchesBody(match.groupValues[1].trim(), cls)) return@forEach
+            // 规则体里已注释停用的背景图不能参与匹配，先剥掉块注释
+            val declaration = cssCommentRegex.replace(match.groupValues[2], "")
+            bgImageRegex.find(declaration)?.let { return it.groupValues[1] }
+        }
+        return null
+    }
+
+    private fun selectorMatchesBody(selector: String, cls: String): Boolean =
+        bodySelectorClass(selector) == cls
 
     private fun getImage(href: String): InputStream? {
         if (href == "cover.jpeg") return epubBook?.coverImage?.inputStream
@@ -554,4 +621,25 @@ class EpubFile(var book: Book) : AutoCloseable {
         }
     }
 
+}
+
+private val cssClassTokenRegex = "[^a-zA-Z0-9_-]".toRegex()
+private val cssCommentRegex = "/\\*.*?\\*/".toRegex(RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * 解析 CSS 选择器，返回 body 选择器上的单个类名；非 body、组合/后代/子/相邻/伪类、ID、属性选择器返回 null。
+ * 先剥掉块注释，避免注释和换行被并入选择器分组导致规则被跳过。
+ */
+internal fun bodySelectorClass(selector: String): String? {
+    val s = cssCommentRegex.replace(selector, "").trim()
+    if (s.isBlank()) return null
+    if (Regex("\\s").containsMatchIn(s)) return null
+    if (s.contains('#') || s.contains('[')) return null
+    // 子/相邻/兄弟组合器、伪类与通配选择器都不作用在 body 的单个类名上
+    if (s.contains('>') || s.contains('+') || s.contains('~') ||
+        s.contains(':') || s.contains('*') || s.contains(',')) return null
+    val element = Regex("^[A-Za-z0-9-]+").find(s)?.value.orEmpty()
+    if (element.isNotEmpty() && element != "body") return null
+    val classes = s.split(cssClassTokenRegex).filter { it.isNotBlank() && it != element }
+    return classes.singleOrNull()
 }

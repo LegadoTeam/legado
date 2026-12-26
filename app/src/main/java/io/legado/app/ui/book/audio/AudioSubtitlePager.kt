@@ -41,7 +41,9 @@ class AudioSubtitlePager(
     /** 分页切换回调：true 表示切到完整字幕页，false 表示切回封面页。 */
     var onPageChanged: ((Boolean) -> Unit)? = null
     private var lines: List<String> = emptyList()
+    private var entryFlags: List<Boolean> = emptyList()
     private var activeIndex = -1
+    private var scrollAnchorIndex = -1
     private var chapterSwitching = false
     private var userInteracting = false
     /** 正在平滑滚向的行号：同一目标滚动期间不重复发起，避免冲过头再弹回。 */
@@ -143,46 +145,70 @@ class AudioSubtitlePager(
         chapterSwitching = false
     }
 
-    fun setSubtitles(newLines: List<String>) {
-        if (lines == newLines) return
+    fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList()) {
+        if (lines == newLines && entryFlags == newEntryFlags) return
         lines = newLines
+        entryFlags = if (newEntryFlags.size == newLines.size) newEntryFlags else emptyList()
         subtitleAdapter.notifyDataSetChanged()
         // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
         // 导致复用同一预加载封面视图时发生重复 attach。
         pager.setSwipeAllowed(lines.isNotEmpty())
         if (lines.isEmpty()) {
             activeIndex = -1
+            scrollAnchorIndex = -1
             if (pager.currentItem != 0) pager.setCurrentItem(0, false)
             subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         } else if (activeIndex !in lines.indices) {
             activeIndex = -1
+            scrollAnchorIndex = -1
             subtitleBinding.rvSubtitleList.scrollToPosition(0)
         }
     }
 
-    fun setActiveIndex(index: Int, scrollToActive: Boolean = false) {
+    /**
+     * @param index 当前应当停留/定位的字幕行（显示下标）；
+     * @param showHighlight 是否点亮高亮。停止态仍锚定到目标行，但不点亮任何一行。
+     */
+    fun setActiveIndex(index: Int, scrollToActive: Boolean = false, showHighlight: Boolean = true) {
         // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
         if (chapterSwitching) return
-        // 章节标题那类空白行不参与实时高亮：点它可以播，但不点亮任何一行
-        if (index in lines.indices && lines[index].isBlank()) {
-            if (activeIndex == -1) return
-            val previous = activeIndex
+        if (index in lines.indices) scrollAnchorIndex = index
+        if (index !in lines.indices) {
             activeIndex = -1
-            updateHighlight(previous, active = false)
-            alignHighlights(-1)
             return
         }
-        if (index !in lines.indices || (index == activeIndex && !scrollToActive)) return
-        val previous = activeIndex
-        activeIndex = index
-        // 直接更新 ViewHolder 高亮，不调用 notifyItemChanged：
-        // 避免高亮切换触发 RecyclerView 重新布局，与平滑滚动叠加造成选中段落和其他段落不同步
-        updateHighlight(previous, active = false)
-        updateHighlight(index, active = true)
-        // 以 adapterPosition 为准整体对齐一次，避免旧 holder 被回收后残留第二个选中
-        alignHighlights(index)
-        // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
-        subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
+        // 章节标题/章首入口行与其余空白行不参与实时高亮：点它可以播，但不点亮任何一行；
+        // 定位锚点照常滚动到该行，避免拖到开头时列表停在第一段正文
+        val entryRow = entryFlags.getOrNull(index) == true
+        val blankRow = lines[index].isBlank()
+        val targetHighlight = if (showHighlight && !entryRow && !blankRow) index else -1
+        if (targetHighlight == activeIndex && targetHighlight != -1 && !scrollToActive) {
+            scrollIfRequested(scrollToActive)
+            return
+        }
+        if (targetHighlight !in lines.indices) {
+            if (activeIndex != -1) {
+                val previous = activeIndex
+                activeIndex = -1
+                updateHighlight(previous, active = false)
+                alignHighlights(-1)
+            }
+        } else if (targetHighlight != activeIndex) {
+            val previous = activeIndex
+            activeIndex = targetHighlight
+            // 直接更新 ViewHolder 高亮，不调用 notifyItemChanged：
+            // 避免高亮切换触发 RecyclerView 重新布局，与平滑滚动叠加造成选中段落和其他段落不同步
+            updateHighlight(previous, active = false)
+            updateHighlight(activeIndex, active = true)
+            // 以 adapterPosition 为准整体对齐一次，避免旧 holder 被回收后残留第二个选中
+            alignHighlights(activeIndex)
+            // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
+            subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
+        }
+        scrollIfRequested(scrollToActive)
+    }
+
+    private fun scrollIfRequested(scrollToActive: Boolean) {
         val idle = !userInteracting &&
             SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
         if (scrollToActive || (isShowingSubtitleList && idle)) {
@@ -232,13 +258,14 @@ class AudioSubtitlePager(
 
     private fun scheduleAutoReturn() {
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
-        if (isShowingSubtitleList && activeIndex in lines.indices) {
+        // 定位行独立于高亮下标：停止后高亮被清空不能影响空闲归位
+        if (isShowingSubtitleList && scrollAnchorIndex in lines.indices) {
             subtitleBinding.rvSubtitleList.postDelayed(autoReturnToActive, IDLE_RETURN_MS)
         }
     }
 
     private fun scrollToActive(smooth: Boolean) {
-        val index = activeIndex
+        val index = scrollAnchorIndex
         if (index !in lines.indices) return
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
@@ -299,7 +326,7 @@ class AudioSubtitlePager(
         }
 
         override fun onBindViewHolder(holder: SubtitleViewHolder, position: Int) {
-            holder.bind(lines[position], position == activeIndex)
+            holder.bind(lines[position], position == activeIndex, entryFlags.getOrNull(position) == true)
         }
     }
 
@@ -316,9 +343,16 @@ class AudioSubtitlePager(
             binding.root.context,
             R.color.md_white_1000,
         )
+        private val rippleForeground = binding.root.context.obtainStyledAttributes(
+            intArrayOf(android.R.attr.selectableItemBackground)
+        ).let { ta -> ta.getDrawable(0).also { ta.recycle() } }
+        private var entry = false
 
-        fun bind(text: String, active: Boolean) {
+        fun bind(text: String, active: Boolean, entry: Boolean) {
+            this.entry = entry
             binding.tvSubtitleItem.apply {
+                // 按压波纹与当前朗读位置分开处理：入口行无波纹
+                foreground = if (entry) null else rippleForeground
                 this.text = text.ifEmpty { " " }
                 setOnClickListener {
                     // 换章期间旧行仍可见但时间轴已失效，点击不能再用旧时间跳转
@@ -336,11 +370,12 @@ class AudioSubtitlePager(
         }
 
         fun setActive(active: Boolean) {
+            val lit = active && !entry
             binding.tvSubtitleItem.apply {
                 // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
-                setTextColor(if (active) accent else normalTextColor)
+                setTextColor(if (lit) accent else normalTextColor)
                 typeface = android.graphics.Typeface.DEFAULT
-                background = if (active) highlight else null
+                background = if (lit) highlight else null
             }
         }
     }

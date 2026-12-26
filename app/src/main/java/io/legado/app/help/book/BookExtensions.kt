@@ -177,12 +177,13 @@ fun Book.getLocalUri(): Uri {
         }
     }
 
-    // 查找添加本地选择的目录
-    if (!importBookDir.isNullOrBlank() && defaultBookDir != importBookDir) {
-        val treeUri = if (importBookDir.isUri()) {
-            importBookDir.toUri()
+    // 查找添加本地选择的目录（应用目录标记需解析到真实存储目录）
+    val resolvedImportDir = LocalBookStorage.resolveFolder(importBookDir)
+    if (!resolvedImportDir.isNullOrBlank() && defaultBookDir != resolvedImportDir) {
+        val treeUri = if (resolvedImportDir.isUri()) {
+            resolvedImportDir.toUri()
         } else {
-            Uri.fromFile(File(importBookDir))
+            Uri.fromFile(File(resolvedImportDir))
         }
         val treeFileDoc = FileDoc.fromUri(treeUri, true)
         val fileDoc = treeFileDoc.find(originName, 5, 100)

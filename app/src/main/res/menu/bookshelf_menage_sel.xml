@@ -59,6 +59,6 @@
 
     <item
         android:id="@+id/menu_share_book_list"
-        android:title="@string/share_book_list" />
+        android:title="@string/share_selected_book_list" />
 
 </menu>

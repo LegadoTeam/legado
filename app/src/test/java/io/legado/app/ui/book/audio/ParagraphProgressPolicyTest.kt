@@ -87,7 +87,7 @@ class ParagraphProgressPolicyTest {
         // 段落数超过 100 时多段共用同一百分比，没移动滑块不能跳到别的段
         assertTrue(activity.contains("private var dragStartProgress = -1"))
         assertTrue(stopTracking.contains("if (seekBar.progress == dragStartProgress)"))
-        assertTrue(stopTracking.contains("binding.playerProgress.progress = percent"))
+        assertTrue(stopTracking.contains("if (seekBar.progress != percent) seekBar.progress = percent"))
     }
 
     @Test
