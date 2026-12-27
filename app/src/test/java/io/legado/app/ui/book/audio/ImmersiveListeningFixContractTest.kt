@@ -135,6 +135,24 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("paragraphPercent(rawDisplayIndex(dragLineIndex))"))
     }
 
+    @Test
+    fun `chapter switch after service stopped cold-starts playback instead of relying on guard`() {
+        val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
+
+        // 上下张都先按服务是否在跑分流：在跑走原 prev/next，销毁后走冷启动 helper
+        assertTrue(activity.contains("if (BaseReadAloudService.isRun) {\n                ReadAloud.nextChapter(this)"))
+        assertTrue(activity.contains("if (BaseReadAloudService.isRun) {\n                ReadAloud.prevChapter(this)"))
+        // 冷启动 helper：开章 → 恢复跟随 → 起播，与目录跳转同款流程
+        assertTrue(activity.contains("private fun playChapterFromStart(targetIndex: Int)"))
+        assertTrue(activity.contains("ReadBook.openChapter(targetIndex, 0, navigation = true, success = {"))
+        assertTrue(activity.contains("ReadAloud.restoreReadAloudFollow()"))
+        assertTrue(activity.contains("ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)"))
+        // 下一张边界按章节数兜底，末章不会被唤起
+        assertTrue(activity.contains("target < ReadBook.simulatedChapterSize"))
+        // 上一张边界按 0 兜底
+        assertTrue(activity.contains("target >= 0"))
+    }
+
     private fun readProjectFile(pathInApp: String): String {
         val candidates = listOf(File(pathInApp), File("app/$pathInApp"))
         return candidates.first { it.isFile }.readText()

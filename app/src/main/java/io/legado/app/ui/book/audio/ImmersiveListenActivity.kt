@@ -597,11 +597,21 @@ class ImmersiveListenActivity :
         }
         binding.ivSkipNext.setOnClickListener {
             hideDragPercentImmediately()
-            ReadAloud.nextChapter(this)
+            if (BaseReadAloudService.isRun) {
+                ReadAloud.nextChapter(this)
+            } else {
+                val target = ReadBook.durChapterIndex + 1
+                if (target < ReadBook.simulatedChapterSize) playChapterFromStart(target)
+            }
         }
         binding.ivSkipPrevious.setOnClickListener {
             hideDragPercentImmediately()
-            ReadAloud.prevChapter(this)
+            if (BaseReadAloudService.isRun) {
+                ReadAloud.prevChapter(this)
+            } else {
+                val target = ReadBook.durChapterIndex - 1
+                if (target >= 0) playChapterFromStart(target)
+            }
         }
         binding.ivChapter.setOnClickListener {
             ReadBook.book?.let { tocActivityResult.launch(it.bookUrl) }
@@ -614,6 +624,19 @@ class ImmersiveListenActivity :
             BaseReadAloudService.isRun -> ReadAloud.resume(this)
             else -> ReadAloud.play(this, play = true)
         }
+    }
+
+    /**
+     * 朗读服务已停止销毁时，直接打开目标章并冷启动起播。
+     * 此时 [BaseReadAloudService.isRun] 为 false，模型层 prev/next 守卫不会发意图，
+     * 走章节目录跳转同款流程：开章 → 恢复跟随 → 起播。
+     */
+    private fun playChapterFromStart(targetIndex: Int) {
+        ReadBook.openChapter(targetIndex, 0, navigation = true, success = {
+            ReadAloud.restoreReadAloudFollow()
+            ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)
+            upChapterInfo()
+        })
     }
 
     private fun upPlayState() {
