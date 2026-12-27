@@ -129,11 +129,27 @@ class SourceSimilarityDuplicateClusteringTest {
         assertEquals(0, fake.duplicateClusterId)
         assertEquals(0, fake.duplicateClusterSize)
 
-        // 验证预览三分组：保留 / 禁用·重复 / 删除·不符
+        // 验证预览分组：通过·保留 / 通过·重复 / 待复核 / 内容不符
         val allClustered = clustered.values.toList()
         assertEquals(2, allClustered.count { SimilarityResultFilter.RECOMMEND_KEEP.matches(it) })
         assertEquals(2, allClustered.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) })
-        assertEquals(1, allClustered.count { SimilarityResultFilter.RECOMMEND_DELETE.matches(it) })
+        assertEquals(1, allClustered.count { SimilarityResultFilter.CONTENT_MISMATCH.matches(it) })
+        assertEquals(0, allClustered.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+
+        val reviewItems = listOf(
+            makeItem("https://timeout.test", "超时源", status = SimilarityFilterStatus.NETWORK_OR_ERROR),
+            makeItem("https://nochapter.test", "缺章源", status = SimilarityFilterStatus.CHAPTER_NOT_FOUND),
+            SimilarityFilterItemResult(
+                source = BookSourcePart(
+                    bookSourceUrl = "https://login.test",
+                    bookSourceName = "登录源",
+                    hasLoginUrl = true,
+                ),
+                status = SimilarityFilterStatus.LOW_SIMILARITY,
+            ),
+        )
+        assertEquals(3, reviewItems.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+        assertEquals(0, reviewItems.count { SimilarityResultFilter.CONTENT_MISMATCH.matches(it) })
     }
 
     @Test

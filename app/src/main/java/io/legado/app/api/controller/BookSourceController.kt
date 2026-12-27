@@ -8,7 +8,6 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.model.jsSource.JsSourceUpsert.PayloadIssue
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
@@ -43,10 +42,6 @@ object BookSourceController {
                 returnData.setErrorMsg("源名称和URL不能为空")
             } else {
                 appDb.bookSourceDao.insert(bookSource)
-                val normalized = BookSourceUrlNormalizer.normalize(bookSource.bookSourceUrl)
-                if (normalized.isNotEmpty()) {
-                    appDb.bookSourceBlacklistDao.delete(normalized)
-                }
                 returnData.setData("")
             }
         } else {
@@ -69,12 +64,6 @@ object BookSourceController {
             SourceHelp.replaceBookSources(okSources)
         } else {
             okSources.forEach { appDb.bookSourceDao.insert(it) }
-        }
-        val normalizedUrls = okSources.mapNotNull {
-            BookSourceUrlNormalizer.normalize(it.bookSourceUrl).ifEmpty { null }
-        }
-        if (normalizedUrls.isNotEmpty()) {
-            appDb.bookSourceBlacklistDao.deleteByNormalizedUrls(normalizedUrls)
         }
         return ReturnData().setData(okSources)
     }

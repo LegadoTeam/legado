@@ -21,8 +21,6 @@ import io.legado.app.help.source.SourceHelp
 import io.legado.app.model.ReadBook
 import io.legado.app.model.RuleUpdate
 import io.legado.app.model.jsSource.JsSourceConfig
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
-import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.isJsonArray
@@ -54,64 +52,12 @@ internal fun resolveImportBookSourceStatus(
     )
 }
 
-internal data class BoundManualSelection(
-    val normalizedUrl: String,
-    val selected: Boolean,
-)
-
-internal fun resolveBoundManualSelection(
-    previous: BoundManualSelection?,
-    currentUrl: String,
-): BoundManualSelection? {
-    val currentNormalized = BookSourceUrlNormalizer.normalize(currentUrl)
-    if (previous == null || previous.normalizedUrl.isEmpty() || currentNormalized.isEmpty()) {
-        return null
-    }
-    // 用户明确取消勾选的同一行，修改/替换 URL 后继续保持未选中；
-    // 旧的手动勾选（同意）仅在归一化 URL 未变化时沿用，换 URL 时丢弃以免绕过黑名单或误覆写其他书源。
-    if (!previous.selected) {
-        return BoundManualSelection(
-            normalizedUrl = currentNormalized,
-            selected = false,
-        )
-    }
-    return previous.takeIf { it.normalizedUrl == currentNormalized }
-}
-
 internal fun resolveImportSourceSelection(
     status: ImportBookSourceStatus,
     manualSelection: Boolean?,
     selectExisting: Boolean = false,
-    isBlacklisted: Boolean = false,
 ): Boolean {
-    return manualSelection ?: when {
-        selectExisting -> true
-        isBlacklisted -> false
-        else -> status.shouldSelect
-    }
-}
-
-internal fun isBulkSelectableImportSource(
-    canImport: Boolean,
-    isBlacklisted: Boolean,
-    includeBlacklisted: Boolean,
-): Boolean {
-    return canImport && (includeBlacklisted || !isBlacklisted)
-}
-
-internal fun isAllBulkSelectableSelected(
-    indices: Iterable<Int>,
-    isBulkSelectable: (Int) -> Boolean,
-    isSelected: (Int) -> Boolean,
-): Boolean {
-    var hasSelectable = false
-    for (index in indices) {
-        if (isBulkSelectable(index)) {
-            hasSelectable = true
-            if (!isSelected(index)) return false
-        }
-    }
-    return hasSelectable
+    return manualSelection ?: (selectExisting || status.shouldSelect)
 }
 
 class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
@@ -123,7 +69,6 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     var groupName: String? = AppConfig.importLastGroup(groupType)
         .takeIf { AppConfig.importRememberGroup }
     var searchQuery = ""
-    var onlyBlacklisted = false
     val errorLiveData = MutableLiveData<String>()
     val successLiveData = MutableLiveData<Int>()
     val sourceUpdatePending = MutableLiveData(false)
@@ -137,9 +82,7 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     val selectStatus = arrayListOf<Boolean>()
     val newSourceStatus = arrayListOf<Boolean>()
     val updateSourceStatus = arrayListOf<Boolean>()
-    val blacklistedStatus = arrayListOf<Boolean>()
-    val blacklistReasons = arrayListOf<String?>()
-    private val manualSelections = arrayListOf<BoundManualSelection?>()
+    private val manualSelections = arrayListOf<Boolean?>()
     private var importStarted = false
     var automaticSourceReplacement = AppConfig.importReplaceSource
         private set
@@ -147,41 +90,35 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     val useSourceReplacement: Boolean
         get() = automaticSourceReplacement || manualRuleIds.isNotEmpty()
 
-    val blacklistedCount: Int
-        get() = blacklistedStatus.count { it }
-
-    fun isBlacklisted(index: Int): Boolean = blacklistedStatus.getOrNull(index) == true
-
-    fun blacklistReason(index: Int): String? = blacklistReasons.getOrNull(index)
-
-    fun isBulkSelectable(index: Int, includeBlacklisted: Boolean = onlyBlacklisted): Boolean {
-        return isBulkSelectableImportSource(
-            canImport = canImportSource(index),
-            isBlacklisted = isBlacklisted(index),
-            includeBlacklisted = includeBlacklisted,
-        )
-    }
-
     val isSelectAll: Boolean
-        get() = isAllBulkSelectableSelected(
-            indices = selectStatus.indices,
-            isBulkSelectable = { isBulkSelectable(it, includeBlacklisted = false) },
-            isSelected = { selectStatus[it] },
-        )
+        get() {
+            selectStatus.forEachIndexed { index, selected ->
+                if (canImportSource(index) && !selected) {
+                    return false
+                }
+            }
+            return true
+        }
 
     val isSelectAllNew: Boolean
-        get() = isAllBulkSelectableSelected(
-            indices = newSourceStatus.indices.filter { newSourceStatus[it] },
-            isBulkSelectable = { isBulkSelectable(it, includeBlacklisted = false) },
-            isSelected = { selectStatus[it] },
-        )
+        get() {
+            newSourceStatus.forEachIndexed { index, b ->
+                if (b && canImportSource(index) && !selectStatus[index]) {
+                    return false
+                }
+            }
+            return true
+        }
 
     val isSelectAllUpdate: Boolean
-        get() = isAllBulkSelectableSelected(
-            indices = updateSourceStatus.indices.filter { updateSourceStatus[it] },
-            isBulkSelectable = { isBulkSelectable(it, includeBlacklisted = false) },
-            isSelected = { selectStatus[it] },
-        )
+        get() {
+            updateSourceStatus.forEachIndexed { index, b ->
+                if (b && canImportSource(index) && !selectStatus[index]) {
+                    return false
+                }
+            }
+            return true
+        }
 
     val selectCount: Int
         get() {
@@ -236,36 +173,12 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
             }
             // Once confirmed, finish publication even if the dialog is destroyed after the DB write.
             withContext(NonCancellable) {
-                val insertedSources = SourceHelp.insertBookSourceReturningInserted(selectSource)
-                val insertedNormalizedUrls = insertedSources
-                    .map { BookSourceUrlNormalizer.normalize(it.bookSourceUrl) }
-                    .filter { it.isNotEmpty() }
-                val restoredCount = if (insertedNormalizedUrls.isNotEmpty()) {
-                    val existingBlacklisted = appDb.bookSourceBlacklistDao
-                        .getByNormalizedUrls(insertedNormalizedUrls)
-                    if (existingBlacklisted.isNotEmpty()) {
-                        appDb.bookSourceBlacklistDao.deleteByNormalizedUrls(
-                            existingBlacklisted.map { it.normalizedUrl }
-                        )
-                    }
-                    existingBlacklisted.size
-                } else {
-                    0
-                }
+                SourceHelp.insertBookSource(*selectSource.toTypedArray())
                 ContentProcessor.upReplaceRules()
                 val source = reimportSourceUrl?.takeIf { url ->
-                    insertedSources.any { it.bookSourceUrl == url }
+                    selectSource.any { it.bookSourceUrl == url }
                 }?.let { appDb.bookSourceDao.getBookSource(it) }
                 withContext(Main) {
-                    if (restoredCount > 0) {
-                        context.toastOnUi(
-                            context.getString(
-                                R.string.import_blacklist_restored,
-                                insertedSources.size,
-                                restoredCount,
-                            )
-                        )
-                    }
                     val current = ReadBook.book
                     if (source != null && current != null && current.bookUrl == reimportBookUrl &&
                         current.origin == reimportSourceUrl) {
@@ -392,57 +305,35 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     ) {
         val savedManualSelections = manualSelections.toList()
         executeLazy {
-            val blacklistMap = appDb.bookSourceBlacklistDao.getAll()
-                .associateBy { it.normalizedUrl }
             allSources.map { source ->
                 val localSource = appDb.bookSourceDao.getBookSourcePart(source.bookSourceUrl)
                 val status = resolveImportBookSourceStatus(
                     source.lastUpdateTime,
                     localSource?.lastUpdateTime,
                 )
-                val blacklistEntry = blacklistMap[BookSourceUrlNormalizer.normalize(source.bookSourceUrl)]
-                Triple(localSource, status, blacklistEntry)
+                localSource to status
             }
         }.onSuccess { comparisons ->
             checkSources.clear()
             selectStatus.clear()
             newSourceStatus.clear()
             updateSourceStatus.clear()
-            blacklistedStatus.clear()
-            blacklistReasons.clear()
             manualSelections.clear()
-            comparisons.forEachIndexed { index, (localSource, status, blacklistEntry) ->
-                val boundManualSelection = if (preserveManualSelections) {
-                    resolveBoundManualSelection(
-                        previous = savedManualSelections.getOrNull(index),
-                        currentUrl = allSources[index].bookSourceUrl,
-                    )
+            comparisons.forEachIndexed { index, (localSource, status) ->
+                val manualSelection = if (preserveManualSelections) {
+                    savedManualSelections.getOrNull(index)
                 } else {
                     null
                 }
-                val isBlacklisted = blacklistEntry != null
                 checkSources.add(localSource)
-                blacklistedStatus.add(isBlacklisted)
-                blacklistReasons.add(
-                    blacklistEntry?.let { entry ->
-                        entry.detail.ifBlank { entry.reason }.takeIf { it.isNotBlank() }
-                    }
-                )
                 selectStatus.add(
                     canImportSource(index) &&
-                        resolveImportSourceSelection(
-                            status = status,
-                            manualSelection = boundManualSelection?.selected,
-                            selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl,
-                            isBlacklisted = isBlacklisted,
-                        )
+                        resolveImportSourceSelection(status, manualSelection,
+                            selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl)
                 )
                 newSourceStatus.add(status.isNew)
                 updateSourceStatus.add(status.isUpdate)
-                manualSelections.add(boundManualSelection)
-            }
-            if (blacklistedCount == 0) {
-                onlyBlacklisted = false
+                manualSelections.add(manualSelection)
             }
             successLiveData.value = allSources.size
         }.onError {
@@ -455,15 +346,10 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
     }
 
     fun setSelection(index: Int, selected: Boolean) {
-        if (index !in selectStatus.indices || index !in manualSelections.indices || index !in allSources.indices) return
+        if (index !in selectStatus.indices || index !in manualSelections.indices) return
         if (sourceUpdatePending.value == true || !canImportSource(index)) return
         selectStatus[index] = selected
-        val normalizedUrl = BookSourceUrlNormalizer.normalize(allSources[index].bookSourceUrl)
-        manualSelections[index] = if (normalizedUrl.isNotEmpty()) {
-            BoundManualSelection(normalizedUrl = normalizedUrl, selected = selected)
-        } else {
-            null
-        }
+        manualSelections[index] = selected
     }
 
     fun updateSource(index: Int, source: BookSource) {
@@ -478,47 +364,17 @@ class ImportBookSourceViewModel(app: Application) : BaseViewModel(app) {
                 activeSource.lastUpdateTime,
                 localSource?.lastUpdateTime,
             )
-            val blacklistEntry = appDb.bookSourceBlacklistDao.getByNormalizedUrl(
-                BookSourceUrlNormalizer.normalize(activeSource.bookSourceUrl)
-            )
-            listOf(candidate, localSource, editedStatus, blacklistEntry)
-        }.onSuccess { result ->
+            Triple(candidate, localSource, editedStatus)
+        }.onSuccess { (candidate, localSource, editedStatus) ->
             if (index !in allSources.indices) return@onSuccess
-            val candidate = result[0] as BookSourceImportCandidate
-            val localSource = result[1] as BookSourcePart?
-            val editedStatus = result[2] as ImportBookSourceStatus
-            val blacklistEntry = result[3] as io.legado.app.data.entities.BookSourceBlacklist?
-            val isBlacklisted = blacklistEntry != null
             sourceCandidates[index] = candidate
             allSources[index] = candidate.source(useSourceReplacement)
             checkSources[index] = localSource
-            if (index in blacklistedStatus.indices) {
-                blacklistedStatus[index] = isBlacklisted
-            }
-            if (index in blacklistReasons.indices) {
-                blacklistReasons[index] = blacklistEntry?.let { entry ->
-                    entry.detail.ifBlank { entry.reason }.takeIf { it.isNotBlank() }
-                }
-            }
-            val boundManualSelection = resolveBoundManualSelection(
-                previous = manualSelections.getOrNull(index),
-                currentUrl = allSources[index].bookSourceUrl,
-            )
-            if (index in manualSelections.indices) {
-                manualSelections[index] = boundManualSelection
-            }
             selectStatus[index] = canImportSource(index) &&
-                resolveImportSourceSelection(
-                    status = editedStatus,
-                    manualSelection = boundManualSelection?.selected,
-                    selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl,
-                    isBlacklisted = isBlacklisted,
-                )
+                resolveImportSourceSelection(editedStatus, manualSelections[index],
+                    selectExisting = reimportSourceUrl == allSources[index].bookSourceUrl)
             newSourceStatus[index] = editedStatus.isNew
             updateSourceStatus[index] = editedStatus.isUpdate
-            if (blacklistedCount == 0) {
-                onlyBlacklisted = false
-            }
             successLiveData.value = allSources.size
         }.onError {
             errorLiveData.value = "ImportError:${it.localizedMessage}"

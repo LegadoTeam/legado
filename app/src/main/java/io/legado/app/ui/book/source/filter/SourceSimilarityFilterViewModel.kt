@@ -4,13 +4,11 @@ import android.app.Application
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.appDb
-import io.legado.app.data.entities.BookSourceBlacklist
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.help.IntentData
 import io.legado.app.help.source.BookSourceRevisionTarget
 import io.legado.app.help.source.RevisionCheckedBatchResult
 import io.legado.app.help.source.SourceHelp
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.similarity.SimilarityFilterItemResult
 import io.legado.app.model.similarity.SimilarityFilterSessionState
 import io.legado.app.model.similarity.SimilarityFilterStatus
@@ -30,7 +28,8 @@ enum class SimilarityResultFilter {
     ALL,
     RECOMMEND_KEEP,
     RECOMMEND_DISABLE,
-    RECOMMEND_DELETE,
+    NEEDS_REVIEW,
+    CONTENT_MISMATCH,
     PASSED,
     BOOK_NOT_FOUND,
     CHAPTER_NOT_FOUND,
@@ -43,7 +42,8 @@ enum class SimilarityResultFilter {
         ALL -> true
         RECOMMEND_KEEP -> item.status == SimilarityFilterStatus.PASSED && !item.isDuplicate
         RECOMMEND_DISABLE -> item.status == SimilarityFilterStatus.PASSED && item.isDuplicate
-        RECOMMEND_DELETE -> item.status.isContentMismatch
+        NEEDS_REVIEW -> isNeedsManualReview(item)
+        CONTENT_MISMATCH -> !isNeedsManualReview(item) && item.status.isContentMismatch
         PASSED -> item.status == SimilarityFilterStatus.PASSED
         BOOK_NOT_FOUND -> item.status == SimilarityFilterStatus.BOOK_NOT_FOUND
         CHAPTER_NOT_FOUND -> item.status == SimilarityFilterStatus.CHAPTER_NOT_FOUND
@@ -52,6 +52,16 @@ enum class SimilarityResultFilter {
         NETWORK_OR_ERROR -> item.status == SimilarityFilterStatus.NETWORK_OR_ERROR
         UNSUPPORTED_NO_SEARCH -> item.status == SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH
     }
+}
+
+/**
+ * 超时/异常、需登录、找不到章节、无搜索规则（含单节与整章缺乏可比性）归入待复核分组。
+ */
+internal fun isNeedsManualReview(item: SimilarityFilterItemResult): Boolean {
+    return item.source.hasLoginUrl ||
+        item.status == SimilarityFilterStatus.NETWORK_OR_ERROR ||
+        item.status == SimilarityFilterStatus.CHAPTER_NOT_FOUND ||
+        item.status == SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH
 }
 
 data class SelectDuplicateResult(
@@ -259,7 +269,6 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
 
     private val _bookshelfCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val bookshelfCounts: StateFlow<Map<String, Int>> = _bookshelfCounts.asStateFlow()
-    private var bookshelfLoaded = false
 
     private val _selectedActionUrls = MutableStateFlow<Set<String>>(emptySet())
     val selectedActionUrls: StateFlow<Set<String>> = _selectedActionUrls.asStateFlow()
@@ -267,10 +276,7 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
     private val _actionInProgress = MutableStateFlow(false)
     val actionInProgress: StateFlow<Boolean> = _actionInProgress.asStateFlow()
 
-    private val userTouchedUrls = HashSet<String>()
-    private val autoEvaluatedUrls = HashSet<String>()
-    private val autoEvaluatedDuplicateUrls = HashSet<String>()
-    private var lastAutoProcessedSessionId: Long = -1L
+    private var lastSyncedSessionId: Long = -1L
 
     @Volatile
     private var startInProgress = false
@@ -286,91 +292,33 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         return true
     }
 
-    fun updateBookshelfCounts(
-        counts: Map<String, Int>,
-        sessionId: Long,
-        currentResults: List<SimilarityFilterItemResult>,
-        finished: Boolean = false,
-    ) {
-        val firstLoad = !bookshelfLoaded
-        bookshelfLoaded = true
+    fun updateBookshelfCounts(counts: Map<String, Int>) {
         _bookshelfCounts.value = counts
-        if (firstLoad && sessionId > 0L && currentResults.isNotEmpty()) {
-            syncDefaultSelections(sessionId, currentResults, finished)
-            return
-        }
-        // 若书架引用发生变化，移除尚未手动触碰的在用源默认勾选
-        val current = _selectedActionUrls.value
-        val pruned = current.filterNot { url ->
-            url !in userTouchedUrls && (counts[url] ?: 0) > 0
-        }.toSet()
-        if (pruned.size != current.size) {
-            _selectedActionUrls.value = pruned
-        }
     }
 
     /**
-     * 增量自动勾选默认应清理的内容不符源与聚类重复源（等待首帧书架引用加载完成，并严格保护书架在用源与需登录源）。
+     * 第一版仅提供预览分组与人工选择，不按阈值自动勾选任何书源；
+     * 仅在切换过滤会话时清空旧选择，并移除已不在当前结果中的无效勾选。
      */
-    fun syncDefaultSelections(
+    fun syncSessionSelection(
         sessionId: Long,
         results: List<SimilarityFilterItemResult>,
-        finished: Boolean = false,
     ) {
-        if (sessionId != lastAutoProcessedSessionId) {
-            lastAutoProcessedSessionId = sessionId
-            userTouchedUrls.clear()
-            autoEvaluatedUrls.clear()
-            autoEvaluatedDuplicateUrls.clear()
+        if (sessionId != lastSyncedSessionId) {
+            lastSyncedSessionId = sessionId
             _selectedActionUrls.value = emptySet()
+            return
         }
-        if (!bookshelfLoaded) return
-
-        val shelf = _bookshelfCounts.value
-        val next = LinkedHashSet(_selectedActionUrls.value)
-        var changed = false
-
-        for (item in results) {
-            val url = item.source.bookSourceUrl
-            if (url in userTouchedUrls) continue
-            val isProtected = item.source.hasLoginUrl || (shelf[url] ?: 0) > 0
-            if (autoEvaluatedUrls.add(url)) {
-                if (item.status.isContentMismatch && !isProtected && next.add(url)) {
-                    changed = true
-                }
-            }
-            if (finished && item.status == SimilarityFilterStatus.PASSED) {
-                if (item.isDuplicate) {
-                    if (autoEvaluatedDuplicateUrls.add(url) &&
-                        !item.duplicateMatchReason.isCrossSiteAdvisory &&
-                        !isProtected &&
-                        item.source.enabled &&
-                        canSelectPassedClusterMember(item, results, next) &&
-                        next.add(url)
-                    ) {
-                        changed = true
-                    }
-                } else {
-                    // 若删除或停用旧代表源后该源晋升为聚类最佳代表，且用户未手动勾选过，则自动取消勾选予以保留
-                    if (next.remove(url)) {
-                        changed = true
-                    }
-                }
-            }
-        }
-        if (next.isNotEmpty()) {
-            val validUrls = results.mapTo(HashSet(results.size * 4 / 3 + 1)) { it.source.bookSourceUrl }
-            if (next.retainAll(validUrls)) {
-                changed = true
-            }
-        }
-        if (changed) {
-            _selectedActionUrls.value = next
+        val current = _selectedActionUrls.value
+        if (current.isEmpty()) return
+        val validUrls = results.mapTo(HashSet(results.size * 4 / 3 + 1)) { it.source.bookSourceUrl }
+        val retained = current.filterTo(LinkedHashSet()) { it in validUrls }
+        if (retained.size != current.size) {
+            _selectedActionUrls.value = retained
         }
     }
 
     fun toggleActionSelection(url: String, checked: Boolean) {
-        userTouchedUrls.add(url)
         val next = LinkedHashSet(_selectedActionUrls.value)
         if (checked) next.add(url) else next.remove(url)
         _selectedActionUrls.value = next
@@ -383,23 +331,15 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         val allSelected = visibleUrls.all { it in current }
         val next = LinkedHashSet(current)
         if (allSelected) {
-            visibleUrls.forEach {
-                userTouchedUrls.add(it)
-                next.remove(it)
-            }
+            visibleUrls.forEach { next.remove(it) }
         } else {
-            visibleUrls.forEach {
-                userTouchedUrls.add(it)
-                next.add(it)
-            }
+            visibleUrls.forEach { next.add(it) }
         }
         _selectedActionUrls.value = next
     }
 
     fun clearActionSelection() {
-        val current = _selectedActionUrls.value
-        if (current.isEmpty()) return
-        userTouchedUrls.addAll(current)
+        if (_selectedActionUrls.value.isEmpty()) return
         _selectedActionUrls.value = emptySet()
     }
 
@@ -411,8 +351,6 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
             bookshelfCounts = _bookshelfCounts.value,
         )
         if (result.added > 0) {
-            val newlyAdded = next - current
-            userTouchedUrls.addAll(newlyAdded)
             _selectedActionUrls.value = next
         }
         return result
@@ -474,108 +412,6 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
         }
     }
 
-    fun deleteSelectedOnly(
-        snapshot: ConfirmedBatchActionSnapshot,
-        onScopeChanged: () -> Unit,
-        onDone: (result: RevisionCheckedBatchResult) -> Unit,
-        onError: (Throwable) -> Unit,
-    ) {
-        if (_actionInProgress.value || SourceSimilarityFilterManager.isRunning) return
-        if (!isBatchActionSnapshotStillValid(
-                snapshot = snapshot,
-                currentState = SourceSimilarityFilterManager.state.value,
-                currentSelectedUrls = _selectedActionUrls.value,
-            )
-        ) {
-            onScopeChanged()
-            return
-        }
-        _actionInProgress.value = true
-        execute {
-            val revisionTargets = snapshot.targets.map { target ->
-                BookSourceRevisionTarget(
-                    bookSourceUrl = target.bookSourceUrl,
-                    expectedRevision = target.expectedRevision,
-                )
-            }
-            SourceHelp.deleteBookSourcesIfRevisionMatches(revisionTargets)
-        }.onSuccess { batchResult ->
-            onBatchDeleteCompleted(snapshot.sessionId, batchResult)
-            onDone(batchResult)
-        }.onError {
-            onError(it)
-        }.onFinally {
-            _actionInProgress.value = false
-        }
-    }
-
-    fun deleteAndBlacklistSelected(
-        snapshot: ConfirmedBatchActionSnapshot,
-        onScopeChanged: () -> Unit,
-        onDone: (result: RevisionCheckedBatchResult) -> Unit,
-        onError: (Throwable) -> Unit,
-    ) {
-        if (_actionInProgress.value || SourceSimilarityFilterManager.isRunning) return
-        if (!isBatchActionSnapshotStillValid(
-                snapshot = snapshot,
-                currentState = SourceSimilarityFilterManager.state.value,
-                currentSelectedUrls = _selectedActionUrls.value,
-            )
-        ) {
-            onScopeChanged()
-            return
-        }
-        _actionInProgress.value = true
-        execute {
-            val now = System.currentTimeMillis()
-            val revisionTargets = snapshot.targets.map { target ->
-                val normalized = BookSourceUrlNormalizer.normalize(target.bookSourceUrl)
-                val blacklistEntry = if (normalized.isNotEmpty()) {
-                    BookSourceBlacklist(
-                        normalizedUrl = normalized,
-                        bookSourceUrl = target.bookSourceUrl,
-                        bookSourceName = target.bookSourceName,
-                        reason = target.status.name,
-                        detail = target.detail,
-                        createdAt = now,
-                    )
-                } else {
-                    null
-                }
-                BookSourceRevisionTarget(
-                    bookSourceUrl = target.bookSourceUrl,
-                    expectedRevision = target.expectedRevision,
-                    blacklistEntry = blacklistEntry,
-                )
-            }
-            SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(revisionTargets)
-        }.onSuccess { batchResult ->
-            onBatchDeleteCompleted(snapshot.sessionId, batchResult)
-            onDone(batchResult)
-        }.onError {
-            onError(it)
-        }.onFinally {
-            _actionInProgress.value = false
-        }
-    }
-
-    private fun onBatchDeleteCompleted(sessionId: Long, result: RevisionCheckedBatchResult) {
-        val removedFromDb = result.succeededUrls + result.skippedMissingUrls
-        preselectedTextSources = preselectedTextSources?.filterNot { it.bookSourceUrl in removedFromDb }
-        if (SourceSimilarityFilterManager.state.value.sessionId != sessionId) return
-        val handledAndSkipped = result.succeededUrls + result.skippedUrls
-        // 必须先加入 userTouchedUrls，防止后续状态更新触发 syncDefaultSelections 重新自动勾选
-        userTouchedUrls.addAll(handledAndSkipped)
-        _selectedActionUrls.value = _selectedActionUrls.value - handledAndSkipped
-        if (removedFromDb.isNotEmpty()) {
-            SourceSimilarityFilterManager.removeDeletedSources(removedFromDb)
-        }
-        val staleUrls = result.skippedChangedUrls + result.skippedInvalidRevisionUrls
-        if (staleUrls.isNotEmpty()) {
-            SourceSimilarityFilterManager.markStaleChangedSources(staleUrls)
-        }
-    }
-
     fun disableSelected(
         snapshot: ConfirmedBatchActionSnapshot,
         onScopeChanged: () -> Unit,
@@ -609,8 +445,6 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
             }
             if (SourceSimilarityFilterManager.state.value.sessionId == snapshot.sessionId) {
                 val handledAndSkipped = batchResult.succeededUrls + batchResult.skippedUrls
-                // 必须先加入 userTouchedUrls，防止状态更新触发 syncDefaultSelections 重新自动勾选
-                userTouchedUrls.addAll(handledAndSkipped)
                 _selectedActionUrls.value = _selectedActionUrls.value - handledAndSkipped
                 if (batchResult.succeededUrls.isNotEmpty()) {
                     SourceSimilarityFilterManager.markDisabledSources(batchResult.succeededUrls)

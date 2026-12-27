@@ -6,7 +6,6 @@ import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.jsSource.JsSourceUpsert
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 
@@ -17,10 +16,6 @@ internal object McpSourceStore {
             val source = parseDeclarative(text)
             val old = appDb.bookSourceDao.getBookSource(source.bookSourceUrl)
             if (!JsSourceUpsert.prepareForSave(source, old) && old != null) {
-                val normalized = BookSourceUrlNormalizer.normalize(old.bookSourceUrl)
-                if (normalized.isNotEmpty()) {
-                    appDb.bookSourceBlacklistDao.delete(normalized)
-                }
                 return@withSaveLock old
             }
 
@@ -34,10 +29,6 @@ internal object McpSourceStore {
             }
             // 同址由 Room 在事务中替换记录，保留用户的换源评分。
             appDb.bookSourceDao.insert(source)
-            val normalized = BookSourceUrlNormalizer.normalize(source.bookSourceUrl)
-            if (normalized.isNotEmpty()) {
-                appDb.bookSourceBlacklistDao.delete(normalized)
-            }
             concurrentRecordMap.remove(source.bookSourceUrl)
             source
         }

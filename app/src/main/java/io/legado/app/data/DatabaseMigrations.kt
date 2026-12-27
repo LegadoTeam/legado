@@ -32,16 +32,6 @@ object DatabaseMigrations {
     private val migration_113_114 = object : Migration(113, 114) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL(
-                """CREATE TABLE IF NOT EXISTS `book_source_blacklist` (
-                `normalizedUrl` TEXT NOT NULL,
-                `bookSourceUrl` TEXT NOT NULL,
-                `bookSourceName` TEXT NOT NULL,
-                `reason` TEXT NOT NULL,
-                `detail` TEXT NOT NULL,
-                `createdAt` INTEGER NOT NULL,
-                PRIMARY KEY(`normalizedUrl`))""".trimIndent()
-            )
-            db.execSQL(
                 """CREATE TABLE IF NOT EXISTS `source_similarity_filter_records` (
                 `bookSourceUrl` TEXT NOT NULL,
                 `benchmarkHash` TEXT NOT NULL,
@@ -54,6 +44,8 @@ object DatabaseMigrations {
                 `lengthRatio` REAL NOT NULL,
                 `candidateCleanLength` INTEGER NOT NULL,
                 `respondTime` INTEGER NOT NULL,
+                `matchedBookName` TEXT NOT NULL,
+                `matchedAuthor` TEXT NOT NULL,
                 `matchedChapterTitle` TEXT NOT NULL,
                 `contentPreview` TEXT NOT NULL,
                 `contentFingerprint` INTEGER,

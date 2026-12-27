@@ -18,7 +18,6 @@ import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.clearSharedGlobalStateBySourceKey
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.model.SharedJsScope
 import io.legado.app.utils.GSON
@@ -213,8 +212,5 @@ internal fun AppDatabase.saveEditedBookSource(
     }
     if (current != null) source.respondTime = current.respondTime
     bookSourceDao.insert(source)
-    BookSourceUrlNormalizer.normalize(source.bookSourceUrl).takeIf { it.isNotEmpty() }?.let {
-        bookSourceBlacklistDao.delete(it)
-    }
     checkNotNull(bookSourceDao.getBookSourcePart(targetUrl))
 })

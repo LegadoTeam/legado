@@ -2,13 +2,10 @@ package io.legado.app.ui.book.source.filter
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -25,7 +22,6 @@ import io.legado.app.databinding.DialogSimilarityContentCompareBinding
 import io.legado.app.help.IntentData
 import io.legado.app.help.source.RevisionCheckedBatchResult
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.theme.Selector
 import io.legado.app.model.similarity.BenchmarkValidationError
 import io.legado.app.model.similarity.ContentNormalizer
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
@@ -36,15 +32,11 @@ import io.legado.app.model.similarity.SourceSimilarityFilterConfig
 import io.legado.app.model.similarity.SourceSimilarityFilterManager
 import io.legado.app.model.similarity.TextSimilarity
 import io.legado.app.model.similarity.validateBenchmarkInputs
-import io.legado.app.ui.book.source.blacklist.BookSourceBlacklistActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.recycler.VerticalDivider
-import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.applyNavigationBarPadding
-import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getClipText
-import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.gone
 import io.legado.app.utils.hideSoftInput
 import io.legado.app.utils.inputStream
@@ -66,7 +58,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 
 /**
- * 书源相似度过滤专属页面（支持基准配置、前台服务进度监控、分组预览、正文对比及确认禁用/删除/拉黑）。
+ * 书源相似度过滤专属页面（第一版聚焦同章相似度打分、差异预览与人工选择后仅禁用）。
  */
 class SourceSimilarityFilterActivity :
     VMBaseActivity<ActivitySourceSimilarityFilterBinding, SourceSimilarityFilterViewModel>(),
@@ -114,23 +106,9 @@ class SourceSimilarityFilterActivity :
         binding.svConfig.clipToPadding = false
         binding.svConfig.applyNavigationBarPadding(withInitialPadding = true)
         binding.llActionBar.applyNavigationBarPadding(withInitialPadding = true)
-        setupDangerActionButtons()
         setupConfigForm(loadDraftAsync = savedInstanceState == null)
         setupResultViews()
         observeFlows()
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.source_similarity_filter, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == R.id.menu_book_source_blacklist) {
-            startActivity<BookSourceBlacklistActivity>()
-            return true
-        }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -152,34 +130,6 @@ class SourceSimilarityFilterActivity :
             viewModel.showConfigForce = true
             renderUiState(lastSessionState)
         }
-    }
-
-    private fun setupDangerActionButtons() {
-        val radiusPx = 4.dpToPx()
-        val errorColor = getCompatColor(R.color.error)
-        val disabledColor = getCompatColor(R.color.disabled)
-        val pressedOverlay = getCompatColor(R.color.transparent30)
-
-        binding.btnDeleteOnly.background = Selector.shapeBuild()
-            .setCornerRadius(radiusPx)
-            .setStrokeWidth(1.dpToPx())
-            .setDefaultStrokeColor(errorColor)
-            .setDisabledStrokeColor(disabledColor)
-            .setPressedBgColor(pressedOverlay)
-            .create()
-        binding.btnDeleteOnly.setTextColor(
-            Selector.colorBuild()
-                .setDefaultColor(errorColor)
-                .setDisabledColor(disabledColor)
-                .create()
-        )
-
-        binding.btnDeleteBlacklist.background = Selector.shapeBuild()
-            .setCornerRadius(radiusPx)
-            .setDefaultBgColor(errorColor)
-            .setPressedBgColor(ColorUtils.darkenColor(errorColor))
-            .create()
-        binding.btnDeleteBlacklist.setTextColor(Color.WHITE)
     }
 
     private fun setupConfigForm(loadDraftAsync: Boolean) {
@@ -425,7 +375,8 @@ class SourceSimilarityFilterActivity :
             binding.chipAll to SimilarityResultFilter.ALL,
             binding.chipRecommendKeep to SimilarityResultFilter.RECOMMEND_KEEP,
             binding.chipRecommendDisable to SimilarityResultFilter.RECOMMEND_DISABLE,
-            binding.chipRecommendDelete to SimilarityResultFilter.RECOMMEND_DELETE,
+            binding.chipNeedsReview to SimilarityResultFilter.NEEDS_REVIEW,
+            binding.chipContentMismatch to SimilarityResultFilter.CONTENT_MISMATCH,
             binding.chipPassed to SimilarityResultFilter.PASSED,
             binding.chipBookNotFound to SimilarityResultFilter.BOOK_NOT_FOUND,
             binding.chipChapterNotFound to SimilarityResultFilter.CHAPTER_NOT_FOUND,
@@ -495,14 +446,6 @@ class SourceSimilarityFilterActivity :
         binding.btnDisableSelected.setOnClickListener {
             confirmDisableSelected()
         }
-
-        binding.btnDeleteOnly.setOnClickListener {
-            confirmDeleteOnly()
-        }
-
-        binding.btnDeleteBlacklist.setOnClickListener {
-            confirmDeleteAndBlacklist()
-        }
     }
 
     private fun clearFocusAndHideKeyboard() {
@@ -519,12 +462,7 @@ class SourceSimilarityFilterActivity :
                 .flowOn(IO)
                 .flowWithLifecycle(lifecycle)
                 .collect { counts ->
-                    viewModel.updateBookshelfCounts(
-                        counts = counts,
-                        sessionId = lastSessionState.sessionId,
-                        currentResults = lastSessionState.results,
-                        finished = lastSessionState.finished,
-                    )
+                    viewModel.updateBookshelfCounts(counts)
                     adapter.updateSelectionAndBadges(viewModel.selectedActionUrls.value, counts)
                 }
         }
@@ -552,10 +490,9 @@ class SourceSimilarityFilterActivity :
                 .collect { state ->
                     lastSessionState = state
                     if (state.sessionId > 0L) {
-                        viewModel.syncDefaultSelections(
+                        viewModel.syncSessionSelection(
                             sessionId = state.sessionId,
                             results = state.results,
-                            finished = state.finished,
                         )
                     }
                     renderUiState(state)
@@ -747,11 +684,12 @@ class SourceSimilarityFilterActivity :
         val noSearch = countsByStatus[SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH] ?: 0
         val keepCount = state.results.count { SimilarityResultFilter.RECOMMEND_KEEP.matches(it) }
         val dupCount = state.results.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) }
-        val mismatchCount = state.results.count { SimilarityResultFilter.RECOMMEND_DELETE.matches(it) }
+        val reviewCount = state.results.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) }
+        val mismatchCount = state.results.count { SimilarityResultFilter.CONTENT_MISMATCH.matches(it) }
 
         binding.tvSummaryCounts.text = if (state.finished) {
             buildString {
-                append("保留 $keepCount · 重复去重 $dupCount · 不符 $mismatchCount（通过 $passed · 异常 $err")
+                append("保留 $keepCount · 重复 $dupCount · 待复核 $reviewCount · 不符 $mismatchCount（通过 $passed")
                 if (noSearch > 0) {
                     append(" · 无搜索 $noSearch")
                 }
@@ -769,7 +707,8 @@ class SourceSimilarityFilterActivity :
         binding.chipAll.text = "全部(${state.results.size})"
         binding.chipRecommendKeep.text = "${getString(R.string.similarity_filter_group_keep)}($keepCount)"
         binding.chipRecommendDisable.text = "${getString(R.string.similarity_filter_group_disable)}($dupCount)"
-        binding.chipRecommendDelete.text = "${getString(R.string.similarity_filter_group_delete)}($mismatchCount)"
+        binding.chipNeedsReview.text = "${getString(R.string.similarity_filter_group_review)}($reviewCount)"
+        binding.chipContentMismatch.text = "${getString(R.string.similarity_filter_group_mismatch)}($mismatchCount)"
         binding.chipPassed.text = "${SimilarityFilterStatus.PASSED.label(this)}($passed)"
         binding.chipBookNotFound.text = "${SimilarityFilterStatus.BOOK_NOT_FOUND.label(this)}($noBook)"
         binding.chipChapterNotFound.text = "${SimilarityFilterStatus.CHAPTER_NOT_FOUND.label(this)}($noChapter)"
@@ -790,6 +729,8 @@ class SourceSimilarityFilterActivity :
             item.source.bookSourceName.lowercase().contains(query) ||
                 item.source.bookSourceUrl.lowercase().contains(query) ||
                 item.hostKey.lowercase().contains(query) ||
+                item.matchedBookName.lowercase().contains(query) ||
+                item.matchedAuthor.lowercase().contains(query) ||
                 item.matchedChapterTitle.lowercase().contains(query) ||
                 item.duplicateHint.lowercase().contains(query)
         }
@@ -881,9 +822,6 @@ class SourceSimilarityFilterActivity :
         }
 
         binding.btnDisableSelected.isEnabled = enabled
-        binding.btnDeleteOnly.isEnabled = enabled
-        binding.btnDeleteBlacklist.isEnabled = enabled
-        binding.btnDeleteBlacklist.alpha = if (enabled) 1f else 0.45f
     }
 
     private fun buildSelectionBreakdown(targets: List<ConfirmedBatchActionTarget>): String {
@@ -895,26 +833,15 @@ class SourceSimilarityFilterActivity :
         return if (parts.isEmpty()) "" else "\n包含：${parts.joinToString(" · ")}"
     }
 
-    private fun buildDeleteRiskWarnings(
+    private fun buildDisableRiskWarnings(
         snapshot: ConfirmedBatchActionSnapshot,
         allResults: List<SimilarityFilterItemResult>,
-        includeLoginAndPassed: Boolean = true,
     ): String {
         val targets = snapshot.targets
         val shelfCounts = viewModel.bookshelfCounts.value
         val inShelfCount = targets.count { (shelfCounts[it.bookSourceUrl] ?: 0) > 0 }
         val depletedClusterCount = countDepletedEnabledClusters(allResults, snapshot.targetUrls)
-        val loginCount = if (includeLoginAndPassed) targets.count { it.hasLoginUrl } else 0
-        val passedKeepCount = if (includeLoginAndPassed) {
-            targets.count { it.status == SimilarityFilterStatus.PASSED && !it.isDuplicate }
-        } else {
-            0
-        }
-        val passedDupCount = if (includeLoginAndPassed) {
-            targets.count { it.status == SimilarityFilterStatus.PASSED && it.isDuplicate }
-        } else {
-            0
-        }
+        val loginCount = targets.count { it.hasLoginUrl }
         val warnings = buildList {
             if (inShelfCount > 0) {
                 add("⚠️ 注意：包含 $inShelfCount 个书架书籍正在使用的书源！")
@@ -924,12 +851,6 @@ class SourceSimilarityFilterActivity :
             }
             if (loginCount > 0) {
                 add("⚠️ 注意：包含 $loginCount 个需要登录的书源。")
-            }
-            if (passedKeepCount > 0) {
-                add("⚠️ 注意：包含 $passedKeepCount 个已通过校验的聚类保留最佳源！")
-            }
-            if (passedDupCount > 0) {
-                add("⚠️ 注意：包含 $passedDupCount 个已通过校验的重复源（建议仅禁用而非删除）。")
             }
         }
         return if (warnings.isEmpty()) "" else "\n\n" + warnings.joinToString("\n")
@@ -954,15 +875,9 @@ class SourceSimilarityFilterActivity :
         val snapshot = viewModel.captureBatchActionSnapshot(sessionSnapshotState) ?: return
 
         val message = buildString {
-            append("将禁用已勾选的 ${snapshot.targets.size} 个书源（不会删除，也不会加入黑名单）。")
+            append("将禁用已勾选的 ${snapshot.targets.size} 个书源（不会删除书源）。")
             append(buildSelectionBreakdown(snapshot.targets))
-            append(
-                buildDeleteRiskWarnings(
-                    snapshot = snapshot,
-                    allResults = sessionSnapshotState.results,
-                    includeLoginAndPassed = false,
-                )
-            )
+            append(buildDisableRiskWarnings(snapshot, sessionSnapshotState.results))
         }
 
         alert(title = "确认仅禁用书源", message = message) {
@@ -982,90 +897,17 @@ class SourceSimilarityFilterActivity :
         }
     }
 
-    private fun confirmDeleteOnly() {
-        if (lastSessionState.running || viewModel.actionInProgress.value) return
-        val sessionSnapshotState = lastSessionState
-        val snapshot = viewModel.captureBatchActionSnapshot(sessionSnapshotState) ?: return
-
-        val message = buildString {
-            append("确定删除已勾选的 ${snapshot.targets.size} 个书源吗？")
-            append(buildSelectionBreakdown(snapshot.targets))
-            append("\n\n仅从本地书源列表删除，不会加入黑名单，后续导入时仍可正常恢复。")
-            append(
-                buildDeleteRiskWarnings(
-                    snapshot = snapshot,
-                    allResults = sessionSnapshotState.results,
-                )
-            )
-        }
-
-        alert(title = "确认仅删除书源", message = message) {
-            positiveButton("确认仅删除") {
-                viewModel.deleteSelectedOnly(
-                    snapshot = snapshot,
-                    onScopeChanged = {
-                        handleBatchScopeChanged(snapshot.sessionId, ::confirmDeleteOnly)
-                    },
-                    onDone = { result ->
-                        toastOnUi(formatBatchActionToast("删除", result))
-                    },
-                    onError = { toastOnUi("删除书源失败: ${it.localizedMessage}") },
-                )
-            }
-            noButton()
-        }
-    }
-
-    private fun confirmDeleteAndBlacklist() {
-        if (lastSessionState.running || viewModel.actionInProgress.value) return
-        val sessionSnapshotState = lastSessionState
-        val snapshot = viewModel.captureBatchActionSnapshot(sessionSnapshotState) ?: return
-
-        val message = buildString {
-            append("确定删除已勾选的 ${snapshot.targets.size} 个书源并加入黑名单吗？")
-            append(buildSelectionBreakdown(snapshot.targets))
-            append("\n\n加入黑名单后，后续一键导入或订阅更新时将自动跳过这些书源（你仍可在导入弹窗中手动勾选恢复，或在黑名单管理页移除）。")
-            append(
-                buildDeleteRiskWarnings(
-                    snapshot = snapshot,
-                    allResults = sessionSnapshotState.results,
-                )
-            )
-        }
-
-        alert(title = "确认删除并加入黑名单", message = message) {
-            positiveButton("确认删除并加黑") {
-                viewModel.deleteAndBlacklistSelected(
-                    snapshot = snapshot,
-                    onScopeChanged = {
-                        handleBatchScopeChanged(snapshot.sessionId, ::confirmDeleteAndBlacklist)
-                    },
-                    onDone = { result ->
-                        toastOnUi(formatBatchActionToast("删除并拉黑", result))
-                    },
-                    onError = { toastOnUi("删除并拉黑失败: ${it.localizedMessage}") },
-                )
-            }
-            noButton()
-        }
-    }
-
     private fun formatBatchActionToast(
         actionLabel: String,
         result: RevisionCheckedBatchResult,
     ): String {
-        val conflictNote = if (result.skippedBlacklistConflictCount > 0) {
-            "，其中 ${result.skippedBlacklistConflictCount} 个因存在同键保留源已跳过加黑"
-        } else {
-            ""
-        }
         return when {
             result.skippedCount == 0 ->
-                "已$actionLabel ${result.succeededCount} 个书源$conflictNote"
+                "已$actionLabel ${result.succeededCount} 个书源"
             result.succeededCount == 0 ->
                 "未$actionLabel 书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
             else ->
-                "已$actionLabel ${result.succeededCount} 个书源$conflictNote，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
+                "已$actionLabel ${result.succeededCount} 个书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
         }
     }
 
@@ -1076,8 +918,19 @@ class SourceSimilarityFilterActivity :
     override fun onItemClick(item: SimilarityFilterItemResult) {
         val dialogBinding = DialogSimilarityContentCompareBinding.inflate(layoutInflater)
         val statusLabel = item.status.label(this)
-        dialogBinding.tvCompareHeader.text =
-            "${item.source.bookSourceName} · ${item.matchedChapterTitle.ifBlank { statusLabel }}"
+        val matchedBookInfo = buildString {
+            if (item.matchedBookName.isNotBlank()) {
+                append("《${item.matchedBookName}》")
+                if (item.matchedAuthor.isNotBlank()) {
+                    append(" / ${item.matchedAuthor}")
+                }
+            }
+        }
+        dialogBinding.tvCompareHeader.text = buildList {
+            add(item.source.bookSourceName.ifBlank { item.source.bookSourceUrl })
+            if (matchedBookInfo.isNotBlank()) add(matchedBookInfo)
+            add(item.matchedChapterTitle.ifBlank { statusLabel })
+        }.joinToString(" · ")
         dialogBinding.tvCompareMetrics.text = when (item.status) {
             SimilarityFilterStatus.PASSED,
             SimilarityFilterStatus.LOW_SIMILARITY -> buildString {

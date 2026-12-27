@@ -43,7 +43,6 @@ import io.legado.app.model.Debug
 import io.legado.app.ui.association.ImportBookSourceDialog
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.book.search.SearchScope
-import io.legado.app.ui.book.source.blacklist.BookSourceBlacklistActivity
 import io.legado.app.ui.book.source.debug.BookSourceDebugActivity
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.edit.JsSourceEditActivity
@@ -331,7 +330,6 @@ class BookSourceActivity : VMBaseActivity<ActivityBookSourceBinding, BookSourceV
             }
 
             R.id.menu_similarity_filter -> SourceSimilarityFilterActivity.start(this)
-            R.id.menu_book_source_blacklist -> startActivity<BookSourceBlacklistActivity>()
             R.id.menu_help -> showHelp("SourceMBookHelp")
             R.id.menu_block_source_navigation -> {
                 AppConfig.blockSourceNavigation = !AppConfig.blockSourceNavigation

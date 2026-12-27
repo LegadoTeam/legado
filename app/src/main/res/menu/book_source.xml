@@ -145,12 +145,6 @@
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_book_source_blacklist"
-        android:icon="@drawable/ic_block"
-        android:title="@string/book_source_blacklist"
-        app:showAsAction="never" />
-
-    <item
         android:id="@+id/menu_group_sources_by_domain"
         android:checkable="true"
         android:icon="@drawable/ic_add_online"

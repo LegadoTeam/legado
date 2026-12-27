@@ -455,7 +455,7 @@
                     app:radius="14dp" />
 
                 <io.legado.app.ui.widget.text.StrokeTextView
-                    android:id="@+id/chip_recommend_delete"
+                    android:id="@+id/chip_needs_review"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="6dp"
@@ -463,7 +463,20 @@
                     android:paddingTop="5dp"
                     android:paddingEnd="10dp"
                     android:paddingBottom="5dp"
-                    android:text="@string/similarity_filter_group_delete"
+                    android:text="@string/similarity_filter_group_review"
+                    android:textSize="12sp"
+                    app:radius="14dp" />
+
+                <io.legado.app.ui.widget.text.StrokeTextView
+                    android:id="@+id/chip_content_mismatch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:paddingStart="10dp"
+                    android:paddingTop="5dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="5dp"
+                    android:text="@string/similarity_filter_group_mismatch"
                     android:textSize="12sp"
                     app:radius="14dp" />
 
@@ -735,57 +748,20 @@
                 <io.legado.app.ui.widget.text.AccentStrokeTextView
                     android:id="@+id/btn_disable_selected"
                     android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="6dp"
+                    android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:enabled="false"
                     android:gravity="center"
                     android:maxLines="2"
-                    android:minHeight="36dp"
-                    android:paddingStart="6dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="6dp"
-                    android:paddingBottom="6dp"
+                    android:minHeight="38dp"
+                    android:paddingStart="8dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="8dp"
                     android:text="@string/similarity_filter_disable_only"
-                    android:textSize="12sp"
+                    android:textSize="13sp"
                     app:radius="4dp" />
-
-                <androidx.appcompat.widget.AppCompatTextView
-                    android:id="@+id/btn_delete_only"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:enabled="false"
-                    android:gravity="center"
-                    android:maxLines="2"
-                    android:minHeight="36dp"
-                    android:paddingStart="6dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="6dp"
-                    android:paddingBottom="6dp"
-                    android:text="@string/similarity_filter_delete_only"
-                    android:textSize="12sp" />
-
-                <androidx.appcompat.widget.AppCompatTextView
-                    android:id="@+id/btn_delete_blacklist"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1.35"
-                    android:ellipsize="end"
-                    android:enabled="false"
-                    android:gravity="center"
-                    android:maxLines="2"
-                    android:minHeight="36dp"
-                    android:paddingStart="6dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="6dp"
-                    android:paddingBottom="6dp"
-                    android:text="@string/similarity_filter_delete_blacklist"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
 

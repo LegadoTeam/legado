@@ -59,7 +59,6 @@ class BackupMediaTest {
                 "highlight.json",
                 "highlightRule.json",
                 "bookSource.json",
-                "bookSourceBlacklist.json",
                 "rssSources.json",
                 "rssStar.json",
                 "sourceSub.json",

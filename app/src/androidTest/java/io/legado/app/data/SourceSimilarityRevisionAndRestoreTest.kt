@@ -5,20 +5,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.data.entities.BookSource
-import io.legado.app.data.entities.BookSourceBlacklist
-import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.data.entities.rule.SearchRule
 import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.help.source.BookSourceRevisionTarget
 import io.legado.app.help.source.SourceHelp
-import io.legado.app.help.storage.Restore
-import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
 import io.legado.app.model.similarity.SimilarityFilterStatus
 import io.legado.app.model.similarity.SourceSimilarityFilterManager
 import io.legado.app.service.SourceSimilarityFilterService
-import io.legado.app.utils.GSON
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import org.junit.After
@@ -26,11 +21,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,7 +48,7 @@ class SourceSimilarityRevisionAndRestoreTest {
     }
 
     @Test
-    fun staleFilterResultDoesNotDeleteOrBlacklistReplacedSourceAndPreservesVariables() {
+    fun staleFilterResultDoesNotDisableReplacedSource() {
         val db = openDb()
         val urlReplaced = "https://replaced.example"
         val urlUnchanged = "https://unchanged.example"
@@ -65,68 +58,49 @@ class SourceSimilarityRevisionAndRestoreTest {
             bookSourceUrl = urlReplaced,
             bookSourceName = "Old Source A",
             searchUrl = "/search?q={{key}}",
+            enabled = true,
         )
-        val sourceKeepDelete = BookSource(
+        val sourceC = BookSource(
             bookSourceUrl = urlUnchanged,
             bookSourceName = "Bad Source C",
             searchUrl = "/search?q={{key}}",
+            enabled = true,
         )
-        db.bookSourceDao.insert(sourceA, sourceKeepDelete)
+        db.bookSourceDao.insert(sourceA, sourceC)
 
         val oldSnapshotA = db.bookSourceDao.getBookSourcePart(urlReplaced)!!
         val snapshotC = db.bookSourceDao.getBookSourcePart(urlUnchanged)!!
         assertTrue(oldSnapshotA.sourceRevision.isNotBlank())
         assertTrue(snapshotC.sourceRevision.isNotBlank())
 
-        // 离开结果页后，通过导入/Web 用同 URL 修订版 B 替换 A，并写入 B 的源变量
+        // 离开结果页后，用同 URL 修订版 B 替换 A
         val sourceB = sourceA.copy(
             bookSourceName = "New Source B",
             searchUrl = "/v2/search?q={{key}}",
             lastUpdateTime = 2000L,
+            enabled = true,
         )
         db.bookSourceDao.insert(sourceB)
-        db.cacheDao.insert(Cache(key = "sourceVariable_$urlReplaced", value = "token-B"))
-        db.cacheDao.insert(Cache(key = "sourceVariable_$urlUnchanged", value = "token-C"))
 
         val currentPartB = db.bookSourceDao.getBookSourcePart(urlReplaced)!!
         assertNotEquals(oldSnapshotA.sourceRevision, currentPartB.sourceRevision)
 
-        val cleanedUrls = mutableSetOf<String>()
-        val result = SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(
+        val result = SourceHelp.disableBookSourcesIfRevisionMatches(
             targets = listOf(
                 BookSourceRevisionTarget(
                     bookSourceUrl = urlReplaced,
                     expectedRevision = oldSnapshotA.sourceRevision,
-                    blacklistEntry = BookSourceBlacklist(
-                        normalizedUrl = BookSourceUrlNormalizer.normalize(urlReplaced),
-                        bookSourceUrl = urlReplaced,
-                        bookSourceName = oldSnapshotA.bookSourceName,
-                        reason = SimilarityFilterStatus.LOW_SIMILARITY.name,
-                    ),
                 ),
                 BookSourceRevisionTarget(
                     bookSourceUrl = urlUnchanged,
                     expectedRevision = snapshotC.sourceRevision,
-                    blacklistEntry = BookSourceBlacklist(
-                        normalizedUrl = BookSourceUrlNormalizer.normalize(urlUnchanged),
-                        bookSourceUrl = urlUnchanged,
-                        bookSourceName = snapshotC.bookSourceName,
-                        reason = SimilarityFilterStatus.BOOK_NOT_FOUND.name,
-                    ),
                 ),
                 BookSourceRevisionTarget(
                     bookSourceUrl = urlMissing,
                     expectedRevision = "rev-missing",
-                    blacklistEntry = BookSourceBlacklist(
-                        normalizedUrl = BookSourceUrlNormalizer.normalize(urlMissing),
-                        bookSourceUrl = urlMissing,
-                        bookSourceName = "Deleted Source",
-                        reason = SimilarityFilterStatus.BOOK_NOT_FOUND.name,
-                    ),
                 ),
             ),
             db = db,
-            onAfterDeleteCommit = { cleanedUrls.addAll(it) },
         )
 
         assertEquals(setOf(urlUnchanged), result.succeededUrls)
@@ -134,97 +108,14 @@ class SourceSimilarityRevisionAndRestoreTest {
         assertEquals(setOf(urlMissing), result.skippedMissingUrls)
         assertEquals(1, result.succeededCount)
         assertEquals(2, result.skippedCount)
-        assertEquals(setOf(urlUnchanged), cleanedUrls)
 
-        // 新书源 B 及其源变量完好保留且未入黑名单；仅版本匹配的 C 被删除、清变量并加黑
-        assertEquals("New Source B", db.bookSourceDao.getBookSource(urlReplaced)?.bookSourceName)
-        assertEquals("token-B", db.cacheDao.get("sourceVariable_$urlReplaced")?.value)
-        assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(urlReplaced)))
+        // 新书源 B 保持启用；仅版本匹配的 C 被禁用
+        val preservedB = db.bookSourceDao.getBookSource(urlReplaced)!!
+        assertEquals("New Source B", preservedB.bookSourceName)
+        assertTrue(preservedB.enabled)
 
-        assertNull(db.bookSourceDao.getBookSource(urlUnchanged))
-        assertNull(db.cacheDao.get("sourceVariable_$urlUnchanged"))
-        assertNotNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(urlUnchanged)))
-        assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(urlMissing)))
-    }
-
-    @Test
-    fun backupRestoreRoundTripClearsEmptyBlacklistAndPreservesLegacyCompatibility() {
-        val db = openDb()
-        val backupDir = File(context.cacheDir, "blacklist-restore-${UUID.randomUUID()}").apply { mkdirs() }
-        try {
-            val sourceA = BookSource(
-                bookSourceUrl = "https://source-a.example",
-                bookSourceName = "Source A",
-            )
-            db.bookSourceDao.insert(sourceA)
-
-            // 1. 模拟新备份：A 可用且黑名单为空 -> 写出 bookSource.json 与空数组 bookSourceBlacklist.json
-            File(backupDir, "bookSource.json").writeText(GSON.toJson(db.bookSourceDao.all))
-            File(backupDir, "bookSourceBlacklist.json").writeText(GSON.toJson(db.bookSourceBlacklistDao.getAll()))
-
-            // 之后删除并加黑 A，且本地再拉黑一个 C
-            val partA = db.bookSourceDao.getBookSourcePart(sourceA.bookSourceUrl)!!
-            SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(
-                targets = listOf(
-                    BookSourceRevisionTarget(
-                        bookSourceUrl = partA.bookSourceUrl,
-                        expectedRevision = partA.sourceRevision,
-                        blacklistEntry = BookSourceBlacklist(
-                            normalizedUrl = BookSourceUrlNormalizer.normalize(partA.bookSourceUrl),
-                            bookSourceUrl = partA.bookSourceUrl,
-                            bookSourceName = partA.bookSourceName,
-                            reason = SimilarityFilterStatus.LOW_SIMILARITY.name,
-                        ),
-                    )
-                ),
-                db = db,
-                onAfterDeleteCommit = {},
-            )
-            db.bookSourceBlacklistDao.insert(
-                BookSourceBlacklist(
-                    normalizedUrl = "https://source-c.example",
-                    bookSourceUrl = "https://source-c.example",
-                    bookSourceName = "Source C",
-                )
-            )
-            assertNull(db.bookSourceDao.getBookSource(sourceA.bookSourceUrl))
-            assertEquals(2, db.bookSourceBlacklistDao.count())
-
-            // 2. 恢复新备份：A 恢复可用，且显式空黑名单清空历史黑名单，不再产生冲突
-            Restore.restoreBookSourcesAndBlacklist(backupDir.absolutePath, db = db)
-            assertNotNull(db.bookSourceDao.getBookSource(sourceA.bookSourceUrl))
-            assertEquals(0, db.bookSourceBlacklistDao.count())
-
-            // 3. 模拟旧备份（无 bookSourceBlacklist.json）：本地黑名单含 A 和 D，恢复含 A 的旧备份后
-            //    A 的冲突被解除，但无关本地黑名单 D 必须保留
-            val legacyDir = File(context.cacheDir, "blacklist-legacy-${UUID.randomUUID()}").apply { mkdirs() }
-            try {
-                File(legacyDir, "bookSource.json").writeText(GSON.toJson(listOf(sourceA)))
-                db.bookSourceDao.delete(sourceA.bookSourceUrl)
-                db.bookSourceBlacklistDao.insert(
-                    listOf(
-                        BookSourceBlacklist(
-                            normalizedUrl = "https://source-a.example",
-                            bookSourceUrl = "https://source-a.example",
-                            bookSourceName = "Source A",
-                        ),
-                        BookSourceBlacklist(
-                            normalizedUrl = "https://source-d.example",
-                            bookSourceUrl = "https://source-d.example",
-                            bookSourceName = "Source D",
-                        ),
-                    )
-                )
-                Restore.restoreBookSourcesAndBlacklist(legacyDir.absolutePath, db = db)
-                assertNotNull(db.bookSourceDao.getBookSource(sourceA.bookSourceUrl))
-                assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl("https://source-a.example"))
-                assertNotNull(db.bookSourceBlacklistDao.getByNormalizedUrl("https://source-d.example"))
-            } finally {
-                legacyDir.deleteRecursively()
-            }
-        } finally {
-            backupDir.deleteRecursively()
-        }
+        val disabledC = db.bookSourceDao.getBookSource(urlUnchanged)!!
+        assertFalse(disabledC.enabled)
     }
 
     @Test
@@ -336,6 +227,8 @@ class SourceSimilarityRevisionAndRestoreTest {
             )
             assertFalse(result2.fromCache)
             assertEquals(SimilarityFilterStatus.PASSED, result2.status)
+            assertEquals("青石河谷纪事", result2.matchedBookName)
+            assertEquals("示例作者", result2.matchedAuthor)
             assertTrue(result2.similarity >= 0.95f)
         } finally {
             server.stop()
@@ -450,41 +343,6 @@ class SourceSimilarityRevisionAndRestoreTest {
         } finally {
             server.stop()
         }
-    }
-
-    @Test
-    fun deleteAndBlacklistSkipsBlacklistEntryWhenNormalizedKeySiblingSurvives() {
-        val db = openDb()
-        val keepUrl = "https://a.test"
-        val deleteUrl = "https://a.test/"
-        db.bookSourceDao.insert(
-            BookSource(bookSourceUrl = keepUrl, bookSourceName = "Keep A"),
-            BookSource(bookSourceUrl = deleteUrl, bookSourceName = "Delete A Slash"),
-        )
-        val deletePart = db.bookSourceDao.getBookSourcePart(deleteUrl)!!
-
-        val result = SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(
-            targets = listOf(
-                BookSourceRevisionTarget(
-                    bookSourceUrl = deleteUrl,
-                    expectedRevision = deletePart.sourceRevision,
-                    blacklistEntry = BookSourceBlacklist(
-                        normalizedUrl = BookSourceUrlNormalizer.normalize(deleteUrl),
-                        bookSourceUrl = deleteUrl,
-                        bookSourceName = deletePart.bookSourceName,
-                        reason = SimilarityFilterStatus.LOW_SIMILARITY.name,
-                    ),
-                )
-            ),
-            db = db,
-            onAfterDeleteCommit = {},
-        )
-
-        assertEquals(setOf(deleteUrl), result.succeededUrls)
-        assertEquals(setOf(deleteUrl), result.skippedBlacklistConflictUrls)
-        assertNull(db.bookSourceDao.getBookSource(deleteUrl))
-        assertNotNull(db.bookSourceDao.getBookSource(keepUrl))
-        assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(keepUrl)))
     }
 
     @Test

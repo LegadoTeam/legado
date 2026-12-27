@@ -257,10 +257,6 @@
             android:screenOrientation="behind"
             android:windowSoftInputMode="stateHidden|adjustResize" />
         <activity
-            android:name=".ui.book.source.blacklist.BookSourceBlacklistActivity"
-            android:launchMode="singleTop"
-            android:screenOrientation="behind" />
-        <activity
             android:name=".ui.autoTask.AutoTaskActivity"
             android:launchMode="singleTop"
             android:screenOrientation="behind" />

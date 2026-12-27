@@ -85,6 +85,9 @@ class SourceSimilarityResultAdapter(
                 if (item.source.hasLoginUrl) {
                     add(context.getString(R.string.similarity_filter_login_badge))
                 }
+                if (isNeedsManualReview(item) && !item.source.hasLoginUrl) {
+                    add(context.getString(R.string.similarity_filter_group_review))
+                }
                 if (isClusterBest) {
                     add(
                         context.getString(
@@ -118,8 +121,16 @@ class SourceSimilarityResultAdapter(
 
             tvDetail.text = item.detail.ifBlank { item.source.bookSourceUrl }
             val metaParts = buildList {
-                if (item.respondTime > 0L) add("${item.respondTime}ms")
+                if (item.matchedBookName.isNotBlank()) {
+                    val bookTag = if (item.matchedAuthor.isNotBlank()) {
+                        "《${item.matchedBookName}》/${item.matchedAuthor}"
+                    } else {
+                        "《${item.matchedBookName}》"
+                    }
+                    add(bookTag)
+                }
                 if (item.matchedChapterTitle.isNotBlank()) add(item.matchedChapterTitle)
+                if (item.respondTime > 0L) add("${item.respondTime}ms")
                 if (item.hostKey.isNotBlank()) add(item.hostKey)
             }
             tvMeta.text = metaParts.joinToString(" · ")

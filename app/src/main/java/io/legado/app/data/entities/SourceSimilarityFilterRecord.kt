@@ -33,6 +33,8 @@ data class SourceSimilarityFilterRecord(
     val lengthRatio: Float = 0f,
     val candidateCleanLength: Int = 0,
     val respondTime: Long = 0L,
+    val matchedBookName: String = "",
+    val matchedAuthor: String = "",
     val matchedChapterTitle: String = "",
     val contentPreview: String = "",
     val contentFingerprint: Long? = null,
