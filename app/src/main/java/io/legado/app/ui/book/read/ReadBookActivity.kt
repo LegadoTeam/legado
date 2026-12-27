@@ -60,11 +60,17 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isMobi
+import io.legado.app.help.book.isPdf
+import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.update
+import io.legado.app.model.similarity.SourceSimilarityFilterConfig
+import io.legado.app.ui.book.source.filter.SourceSimilarityFilterActivity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadTipConfig
@@ -1017,6 +1023,33 @@ class ReadBookActivity : BaseReadBookActivity(),
         return super.onMenuOpened(featureId, menu)
     }
 
+    private fun openSimilarityFilterFromReader() {
+        val book = ReadBook.book ?: return
+        val curTextChapter = ReadBook.curTextChapter
+        val chapter = curTextChapter?.chapter
+        val initialChapterTitle = chapter?.title ?: book.durChapterTitle.orEmpty()
+        val fallbackDisplayText = curTextChapter?.pages
+            ?.filterNot { it.isMsgPage }
+            ?.joinToString("") { it.text }
+            .orEmpty()
+        lifecycleScope.launch {
+            withContext(IO) {
+                val targetChapter = chapter
+                    ?: appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
+                val chapterTitle = initialChapterTitle.ifBlank { targetChapter?.title.orEmpty() }
+                val cached = targetChapter?.let { BookHelp.getContent(book, it) }
+                    ?.takeIf { it.isNotBlank() && !it.startsWith("获取本地书籍内容失败") }
+                SourceSimilarityFilterConfig.savePrefillDraft(
+                    bookName = book.name,
+                    author = book.author,
+                    chapterTitle = chapterTitle,
+                    rawContent = cached ?: fallbackDisplayText,
+                )
+            }
+            SourceSimilarityFilterActivity.startFromSavedDraft(this@ReadBookActivity)
+        }
+    }
+
     /**
      * 更新菜单
      */
@@ -1046,6 +1079,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 //                    }
 
                     R.id.menu_reimport_source -> item.isVisible = onLine
+                    R.id.menu_similarity_filter -> item.isVisible =
+                        !book.isImage && !book.isAudio && !book.isVideo && !book.isPdf && !book.isWebFile
                     R.id.menu_reverse_content -> {
                         item.isVisible = onLine
                         item.isChecked = ReadBook.curTextChapter?.chapter?.takeIf {
@@ -1313,6 +1348,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 showDialogFragment(it)
             }
             R.id.menu_reimport_source -> viewModel.prepareSourceReimport()
+            R.id.menu_similarity_filter -> openSimilarityFilterFromReader()
             R.id.menu_update_toc -> ReadBook.book?.let {
                 if (it.isEpub) {
                     BookHelp.clearCache(it)

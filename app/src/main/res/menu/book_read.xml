@@ -150,6 +150,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_similarity_filter"
+        android:title="@string/source_similarity_filter_by_chapter"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_update_toc"
         android:title="@string/update_toc"
         app:showAsAction="never" />

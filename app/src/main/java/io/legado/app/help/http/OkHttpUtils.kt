@@ -3,6 +3,7 @@ package io.legado.app.help.http
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.GSON
 import io.legado.app.utils.Utf8BomUtils
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -33,9 +34,14 @@ suspend fun OkHttpClient.newCallResponse(
     val requestBuilder = Request.Builder()
     requestBuilder.apply(builder)
     var retriesRemaining = retry.coerceAtLeast(0)
+    val stopRetryOnTransientError = currentCoroutineContext()[FailOnTransientHttpError] != null
     while (true) {
         val response = newCall(requestBuilder.build()).await()
-        if (response.isSuccessful || response.code in 300..399 || retriesRemaining == 0) {
+        if (response.isSuccessful ||
+            response.code in 300..399 ||
+            retriesRemaining == 0 ||
+            (stopRetryOnTransientError && isTransientHttpErrorCode(response.code))
+        ) {
             return response
         }
         response.close()
