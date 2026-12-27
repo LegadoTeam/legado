@@ -59,6 +59,7 @@ import io.legado.app.service.resolveSourceChangeResume
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
+import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextParagraph
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
@@ -124,6 +125,8 @@ class ImmersiveListenActivity :
     private var rawToDisplay: IntArray = IntArray(0)
     private var currentSpeechParagraph = -1
     private var lastValidParagraph = -1
+    /** 冷启动切章后待起播的章节下标；-1 表示无，只保留最近一次目标。 */
+    private var pendingChapterToStart = -1
     /** 圆形歌词与完整列表共用的定位锚点（原始段下标），停止/结束时回退到上次有效段。 */
     private var anchorParagraph = -1
     private var lyricPositioned = false
@@ -360,6 +363,7 @@ class ImmersiveListenActivity :
 
     override fun onDestroy() {
         super.onDestroy()
+        pendingChapterToStart = -1
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
         coverBorderFadeAnimator?.let {
             it.cancel()
@@ -592,6 +596,7 @@ class ImmersiveListenActivity :
         }
         binding.fabPlayStop.setOnClickListener { playButton() }
         binding.fabPlayStop.onLongClick {
+            pendingChapterToStart = -1
             ReadAloud.stop(this)
             finish()
         }
@@ -630,13 +635,27 @@ class ImmersiveListenActivity :
      * 朗读服务已停止销毁时，直接打开目标章并冷启动起播。
      * 此时 [BaseReadAloudService.isRun] 为 false，模型层 prev/next 守卫不会发意图，
      * 走章节目录跳转同款流程：开章 → 恢复跟随 → 起播。
+     * 只记录最近一次待播目标，正文就绪后校验仍有效才起播一次。
      */
     private fun playChapterFromStart(targetIndex: Int) {
+        pendingChapterToStart = targetIndex
         ReadBook.openChapter(targetIndex, 0, navigation = true, success = {
-            ReadAloud.restoreReadAloudFollow()
-            ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)
-            upChapterInfo()
+            startPendingSpeechIfStillValid(targetIndex)
         })
+    }
+
+    /**
+     * 冷启动切章的起播收口：仅当页面未销毁、待播目标未被新切章取代、当前章仍是目标章时才起播一次。
+     * 目标章正在后台预取、本次请求回调被去重丢弃时，由 [EventBus.TEXT_CHAPTER_READY] 兜底回调。
+     */
+    private fun startPendingSpeechIfStillValid(targetIndex: Int) {
+        if (isFinishing || isDestroyed) return
+        if (pendingChapterToStart != targetIndex) return
+        if (ReadBook.book == null || ReadBook.durChapterIndex != targetIndex) return
+        pendingChapterToStart = -1
+        ReadAloud.restoreReadAloudFollow()
+        ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)
+        upChapterInfo()
     }
 
     private fun upPlayState() {
@@ -1166,6 +1185,9 @@ class ImmersiveListenActivity :
         observeEventSticky<Int>(EventBus.READ_ALOUD_DS) { upTimerText() }
         observeEventSticky<Int>(EventBus.READ_ALOUD_CHAPTER_STOP) { upTimerText() }
         observeEvent<Boolean>(EventBus.READ_ALOUD_FOLLOW) { upChapterInfo() }
+        observeEvent<TextChapter>(EventBus.TEXT_CHAPTER_READY) { chapter ->
+            startPendingSpeechIfStillValid(chapter.chapter.index)
+        }
         observeEvent<String>(EventBus.SOURCE_CHANGED) { upBookInfo() }
     }
 }

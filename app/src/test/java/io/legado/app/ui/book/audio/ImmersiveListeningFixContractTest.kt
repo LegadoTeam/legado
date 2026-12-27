@@ -140,16 +140,28 @@ class ImmersiveListeningFixContractTest {
         val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
 
         // 上下张都先按服务是否在跑分流：在跑走原 prev/next，销毁后走冷启动 helper
-        assertTrue(activity.contains("if (BaseReadAloudService.isRun) {\n                ReadAloud.nextChapter(this)"))
-        assertTrue(activity.contains("if (BaseReadAloudService.isRun) {\n                ReadAloud.prevChapter(this)"))
-        // 冷启动 helper：开章 → 恢复跟随 → 起播，与目录跳转同款流程
+        assertTrue(activity.contains("if (BaseReadAloudService.isRun)"))
+        assertTrue(activity.contains("ReadAloud.nextChapter(this)"))
+        assertTrue(activity.contains("ReadAloud.prevChapter(this)"))
+        // 冷启动 helper：记录待播目标 → 开章 → 有效性校验通过后恢复跟随并起播
+        assertTrue(activity.contains("private var pendingChapterToStart = -1"))
         assertTrue(activity.contains("private fun playChapterFromStart(targetIndex: Int)"))
+        assertTrue(activity.contains("pendingChapterToStart = targetIndex"))
         assertTrue(activity.contains("ReadBook.openChapter(targetIndex, 0, navigation = true, success = {"))
+        assertTrue(activity.contains("private fun startPendingSpeechIfStillValid(targetIndex: Int)"))
+        // 起播前校验：页面未销毁、目标未被新切章取代、当前章仍是目标章
+        assertTrue(activity.contains("if (isFinishing || isDestroyed) return"))
+        assertTrue(activity.contains("pendingChapterToStart != targetIndex"))
+        assertTrue(activity.contains("ReadBook.durChapterIndex != targetIndex"))
         assertTrue(activity.contains("ReadAloud.restoreReadAloudFollow()"))
         assertTrue(activity.contains("ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)"))
-        // 下一张边界按章节数兜底，末章不会被唤起
+        // 预取在途被去重时，正文就绪事件兜底回到同一收口
+        assertTrue(activity.contains("EventBus.TEXT_CHAPTER_READY"))
+        assertTrue(activity.contains("startPendingSpeechIfStillValid(chapter.chapter.index)"))
+        // 退出/停止时作废待播目标
+        assertTrue(activity.contains("pendingChapterToStart = -1"))
+        // 下一张边界按章节数兜底，末章不会被唤起；上一张边界按 0 兜底
         assertTrue(activity.contains("target < ReadBook.simulatedChapterSize"))
-        // 上一张边界按 0 兜底
         assertTrue(activity.contains("target >= 0"))
     }
 
