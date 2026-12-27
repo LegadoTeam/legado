@@ -36,22 +36,30 @@ object ContentNormalizer {
     private val whitespaceRegex = Regex("[\\s\\u3000\\u00A0\\u200B-\\u200D\\uFEFF]+")
     private val urlLineRegex = Regex("https?://\\S+|www\\.[a-zA-Z0-9-]+\\.[a-zA-Z]{2,}", RegexOption.IGNORE_CASE)
 
+    private const val PAGINATION_SUFFIX = "(?:(?:后面的)?精彩内容|后续内容|全文)?"
+
+    private const val PAGINATION_SEPARATOR = "[，,、：:；;“”\"'「」『』\\s]*"
+    private const val PAGINATION_BUTTON =
+        "[\\[【（(](?:下一页|下页)[\\]】）)](?:[，,\\s]*(?:请)?继续阅读$PAGINATION_SUFFIX)?"
+
     /**
-     * 独立整行分页/未完提示（如「本章未完，请点击下一页继续阅读」），不含句中换行分隔的正文。
+     * 整行提示不能越过右括号，提示词后只允许已知的提示结尾，避免短正文被整行丢弃。
      */
     private val standalonePaginationLineRegex = Regex(
-        "^[（(\\[【\\s]*(?:本章未完|本节未完|未完待续|精彩内容未完)[^。！？!\\n]{0,24}" +
-            "(?:下一页|下页|翻页|继续阅读|点击|精彩继续|敬请期待)[^。！？!\\n]{0,16}" +
+        "^[（(\\[【\\s]*(?:本章未完|本节未完|未完待续|精彩内容未完)[^。！？!\\n）)\\]】]{0,24}" +
+            "(?:下一页|下页|翻页|继续阅读|点击|精彩继续|敬请期待)$PAGINATION_SUFFIX" +
             "[。！!？?~…\\s]*[）)\\]】\\s]*$"
     )
 
     val defaultAdPatterns: List<Regex> = listOf(
-        // 行内分页/未完提示短语：连续吞并完整提示词组（不提前停在「点击」），同时保留同一行前后真正正文
+        // 右括号终止提示。带括号的翻页按钮只在末尾匹配，不能继续吃掉正文开头的「这里」或「进入」。
         Regex(
             "[（(\\[【]?(?:本章未完|本节未完|未完待续|精彩内容未完)" +
-                "(?:[，,、：:；;“”\"'「」『』\\[\\]()（）\\s]*" +
-                "(?:请点击|点击|请翻页|翻页|请翻到|翻到|请跳转|跳转|请进入|进入|请继续阅读|继续阅读|" +
+                "(?:$PAGINATION_SEPARATOR$PAGINATION_BUTTON|" +
+                "(?:$PAGINATION_SEPARATOR" +
+                "(?:请点击|点击|请翻页|翻页|请翻到|翻到|请跳转|跳转|请进入|进入|(?:请)?继续阅读$PAGINATION_SUFFIX|" +
                 "下一页|下页|此处|这里|下方的?|上方的?|屏幕|页面|按钮|链接|精彩继续|后面更精彩|阅读后续|敬请期待|支持正版|无弹窗|免费阅读))+" +
+                "(?:$PAGINATION_SEPARATOR$PAGINATION_BUTTON)?)" +
                 "[。！!？?~…]*[）)\\]】]?"
         ),
         Regex("^(?:请记住本站域名|最新章节请访问|手机版阅读网址|天才一秒记住|一秒记住).*"),
