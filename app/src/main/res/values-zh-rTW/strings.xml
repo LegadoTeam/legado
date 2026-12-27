@@ -965,7 +965,7 @@
     <string name="dict">字典</string>
     <string name="external_dict">應用辭典</string>
     <string name="external_dict_empty">找不到可用的外部辭典應用</string>
-    <string name="external_dict_settings">外部辭典設定</string>
+    <string name="external_dict_settings">應用辭典設定</string>
     <string name="external_dict_direct_launch">直接開啟預設辭典</string>
     <string name="external_dict_default_app">預設外部辭典</string>
     <string name="external_dict_auto_default">自動（第一個可用）</string>

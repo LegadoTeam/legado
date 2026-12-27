@@ -1174,7 +1174,7 @@
     <string name="dict">dict</string>
     <string name="external_dict">Dictionary Apps</string>
     <string name="external_dict_empty">No dictionary apps available</string>
-    <string name="external_dict_settings">External Dictionary</string>
+    <string name="external_dict_settings">App Dictionary</string>
     <string name="external_dict_direct_launch">Open default dictionary directly</string>
     <string name="external_dict_default_app">Default dictionary app</string>
     <string name="external_dict_auto_default">Automatic (first available)</string>

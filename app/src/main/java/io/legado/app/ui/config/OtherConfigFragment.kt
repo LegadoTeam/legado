@@ -352,6 +352,10 @@ class OtherConfigFragment : PreferenceFragment(),
                 upPreferenceSummary(key, AppConfig.defaultBookTreeUri)
             }
 
+            PreferKey.externalDictApp -> {
+                findPreference<Preference>(PreferKey.externalDictSettings)?.let { upExternalDictSummary(it) }
+            }
+
             PreferKey.recordLog -> {
                 AppConfig.recordLog = appCtx.getPrefBoolean(PreferKey.recordLog)
                 LogUtils.upLevel()

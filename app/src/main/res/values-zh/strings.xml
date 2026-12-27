@@ -1170,7 +1170,7 @@
     <string name="dict">字典</string>
     <string name="external_dict">应用辞典</string>
     <string name="external_dict_empty">未找到可用的外部辞典应用</string>
-    <string name="external_dict_settings">外部词典设置</string>
+    <string name="external_dict_settings">应用词典设置</string>
     <string name="external_dict_direct_launch">直接打开默认辞典</string>
     <string name="external_dict_default_app">默认外部辞典</string>
     <string name="external_dict_auto_default">自动（第一个可用）</string>

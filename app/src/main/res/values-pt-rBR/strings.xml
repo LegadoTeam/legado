@@ -884,7 +884,7 @@
     <string name="dict">Dicionários</string>
     <string name="external_dict">Aplicativos de dicionário</string>
     <string name="external_dict_empty">Nenhum aplicativo de dicionário disponível</string>
-    <string name="external_dict_settings">Dicionário externo</string>
+    <string name="external_dict_settings">Dicionário de apps</string>
     <string name="external_dict_direct_launch">Abrir o dicionário padrão diretamente</string>
     <string name="external_dict_default_app">Aplicativo de dicionário padrão</string>
     <string name="external_dict_auto_default">Automático (primeiro disponível)</string>

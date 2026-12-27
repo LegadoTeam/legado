@@ -14,7 +14,7 @@ import io.legado.app.utils.putPrefString
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 /**
- * 外部词典设置弹窗：在一处集中配置「直接打开默认辞典」与「默认外部辞典」。
+ * 应用词典设置弹窗：在一处集中配置「直接打开默认辞典」与「默认外部辞典」。
  * 阅读页选词后调用外部辞典时，按这里的配置决定直接启动默认应用还是弹出应用列表。
  */
 class ExternalDictSettingsDialog : BaseDialogFragment(R.layout.dialog_external_dict_settings) {
