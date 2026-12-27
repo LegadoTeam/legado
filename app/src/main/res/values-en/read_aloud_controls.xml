@@ -26,5 +26,5 @@
     <string name="system_speech_punctuation_auto">Automatic</string>
     <string name="system_speech_punctuation_sentence">Sentence ends</string>
     <string name="system_speech_punctuation_comma">Commas and sentence ends</string>
-    <string name="system_speech_punctuation_paragraph">Whole paragraphs across pages</string>
+    <string name="system_speech_punctuation_paragraph">Paragraphs</string>
 </resources>
