@@ -164,9 +164,13 @@ class ImmersiveListeningFixContractTest {
         // 作废 helper：暂停/停止/退出/目录选章/换源/段落跳转取代原目标时清空待播
         assertTrue(activity.contains("private fun clearPendingStart()"))
         assertTrue(activity.contains("state == Status.PAUSE || state == Status.STOP"))
-        // 下一张边界按章节数兜底，末章不会被唤起；上一张边界按 0 兜底
-        assertTrue(activity.contains("target < ReadBook.simulatedChapterSize"))
-        assertTrue(activity.contains("target >= 0"))
+        // 越界点击先返回、不动待办：只有接受了有效新目标才替换待播
+        assertTrue(activity.contains("if (target >= ReadBook.simulatedChapterSize) return@setOnClickListener"))
+        assertTrue(activity.contains("if (target < 0) return@setOnClickListener"))
+        // 同一目标的正文就绪兜底回调重入时，已发令就不再重复起播
+        assertTrue(activity.contains("private var pendingStartLaunched = false"))
+        assertTrue(activity.contains("if (pendingStartLaunched) return"))
+        assertTrue(activity.contains("pendingStartLaunched = true"))
     }
 
     private fun readProjectFile(pathInApp: String): String {

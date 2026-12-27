@@ -128,6 +128,8 @@ class ImmersiveListenActivity :
     /** 冷启动切章待起播记录：书籍身份 + 章节下标；null 表示无待播，只保留最近一次目标。 */
     private var pendingStartBookUrl: String? = null
     private var pendingStartChapter = -1
+    /** 待播目标是否已发出起播指令；同一目标的正文就绪回调兜底重入时不再重复发令。 */
+    private var pendingStartLaunched = false
     /** 圆形歌词与完整列表共用的定位锚点（原始段下标），停止/结束时回退到上次有效段。 */
     private var anchorParagraph = -1
     private var lyricPositioned = false
@@ -605,23 +607,27 @@ class ImmersiveListenActivity :
         }
         binding.ivSkipNext.setOnClickListener {
             hideDragPercentImmediately()
-            // 新的切章操作取代原待播目标，旧冷启动起播作废。
-            clearPendingStart()
+            val target = ReadBook.durChapterIndex + 1
+            // 越界点击不替换待播：先清待办会作废上一次有效切章，无效点击直接返回。
+            if (target >= ReadBook.simulatedChapterSize) return@setOnClickListener
             if (BaseReadAloudService.isRun) {
+                clearPendingStart()
                 ReadAloud.nextChapter(this)
             } else {
-                val target = ReadBook.durChapterIndex + 1
-                if (target < ReadBook.simulatedChapterSize) playChapterFromStart(target)
+                clearPendingStart()
+                playChapterFromStart(target)
             }
         }
         binding.ivSkipPrevious.setOnClickListener {
             hideDragPercentImmediately()
-            clearPendingStart()
+            val target = ReadBook.durChapterIndex - 1
+            if (target < 0) return@setOnClickListener
             if (BaseReadAloudService.isRun) {
+                clearPendingStart()
                 ReadAloud.prevChapter(this)
             } else {
-                val target = ReadBook.durChapterIndex - 1
-                if (target >= 0) playChapterFromStart(target)
+                clearPendingStart()
+                playChapterFromStart(target)
             }
         }
         binding.ivChapter.setOnClickListener {
@@ -636,7 +642,11 @@ class ImmersiveListenActivity :
                 ReadAloud.pause(this)
             }
             BaseReadAloudService.isRun -> ReadAloud.resume(this)
-            else -> ReadAloud.play(this, play = true)
+            else -> {
+                // 手动起播取代冷启动待播：不再由正文就绪回调补发起播指令。
+                clearPendingStart()
+                ReadAloud.play(this, play = true)
+            }
         }
     }
 
@@ -649,6 +659,7 @@ class ImmersiveListenActivity :
     private fun playChapterFromStart(targetIndex: Int) {
         pendingStartBookUrl = ReadBook.book?.bookUrl
         pendingStartChapter = targetIndex
+        pendingStartLaunched = false
         ReadBook.openChapter(targetIndex, 0, navigation = true, success = {
             startPendingSpeechIfStillValid(targetIndex)
         })
@@ -661,6 +672,7 @@ class ImmersiveListenActivity :
     private fun clearPendingStart() {
         pendingStartBookUrl = null
         pendingStartChapter = -1
+        pendingStartLaunched = false
     }
 
     /**
@@ -673,7 +685,12 @@ class ImmersiveListenActivity :
         if (pendingStartChapter != targetIndex) return
         if (pendingStartBookUrl != ReadBook.book?.bookUrl) return
         if (ReadBook.book == null || ReadBook.durChapterIndex != targetIndex) return
-        clearPendingStart()
+        // 同一目标的成功回调与正文就绪兜底回调可能先后到达，已发过令就不再重复起播。
+        if (pendingStartLaunched) return
+        pendingStartLaunched = true
+        // 仅清空待办身份，已发令标记保留到下次换目标/作废，避免兜底回调重复发令。
+        pendingStartBookUrl = null
+        pendingStartChapter = -1
         ReadAloud.restoreReadAloudFollow()
         ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)
         upChapterInfo()
