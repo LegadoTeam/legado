@@ -28,7 +28,6 @@ import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.AppLog
 import io.legado.app.databinding.ItemTextBinding
 import io.legado.app.databinding.PopupActionMenuBinding
-import io.legado.app.help.TextSelectMenuConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.dict.ColorDictGeometry
 import io.legado.app.ui.dict.ColorDictProtocol
@@ -55,6 +54,7 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
     /** 选区相对窗口的坐标，供计算 ColorDict 弹窗几何；show() 时刷新。 */
     private var selStartTopY = 0
     private var selEndBottomY = 0
+    private var selContentBottomY: Int? = null
     private var selAnchorScreenY = 0
 
     /** 当前选区对应的外部辞典弹窗几何，供外部辞典点击时使用。 */
@@ -121,21 +121,25 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
     }
 
     private fun buildPartition() {
-        val itemsById = menuItems
+        // 过滤与兜底共用同一份可用列表，避免无外部辞典时「应用辞典」被兜底补回
+        val availableItems = if (hasColorDictApps) {
+            menuItems
+        } else {
+            menuItems.filterNot { it.itemId == R.id.menu_external_dict }
+        }
+        val itemsById = availableItems
             .filter { it.itemId != Menu.NONE }
             .associateBy { it.itemId }
-        val builtInItems = TextSelectMenuItem.entries
-            .filter { it.key != TextSelectMenuConfig.KEY_EXTERNAL_DICT || hasColorDictApps }
-            .mapNotNull { item ->
-                item.menuId?.let { id -> itemsById[id]?.let { item.key to it } }
-            }.toMap()
-        val processTextItems = menuItems.filter {
+        val builtInItems = TextSelectMenuItem.entries.mapNotNull { item ->
+            item.menuId?.let { id -> itemsById[id]?.let { item.key to it } }
+        }.toMap()
+        val processTextItems = availableItems.filter {
             it.itemId == Menu.NONE && it.intent?.action == Intent.ACTION_PROCESS_TEXT
         }
         val partition = loadTextSelectMenuConfig(context).partitionItems(
             builtInItems = builtInItems,
             processTextItems = processTextItems,
-            allItems = menuItems
+            allItems = availableItems
         )
         visibleMenuItems.clear()
         visibleMenuItems.addAll(partition.bar)
@@ -150,13 +154,15 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
         startTopY: Int,
         startBottomY: Int,
         endX: Int,
-        endBottomY: Int
+        endBottomY: Int,
+        contentBottomY: Int? = null,
     ) {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
         selAnchorScreenY = location[1]
         selStartTopY = startTopY
         selEndBottomY = endBottomY
+        selContentBottomY = contentBottomY
         upMenu()
         when {
             startTopY > 500 -> {
@@ -264,7 +270,8 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
         val screenWidth = area.width()
         if (screenHeight <= 0 || screenWidth <= 0) return null
         val wordTop = (selAnchorScreenY - area.top).coerceIn(0, screenHeight)
-        val wordBottom = (selAnchorScreenY + (selEndBottomY - selStartTopY) - area.top)
+        val bodyBottomY = selContentBottomY ?: selEndBottomY
+        val wordBottom = (selAnchorScreenY + (bodyBottomY - selStartTopY) - area.top)
             .coerceIn(wordTop, screenHeight)
         val centerY = (wordTop + wordBottom) / 2
         return if (centerY >= screenHeight / 2) {
