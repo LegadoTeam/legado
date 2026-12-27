@@ -198,6 +198,7 @@ object PreferKey {
     const val textSelectMenuConfig = "textSelectMenuConfig"
     const val externalDictDirectLaunch = "externalDictDirectLaunch"
     const val externalDictApp = "externalDictApp"
+    const val externalDictSettings = "externalDictSettings"
     const val readerMenuConfig = "readerMenuConfig"
     const val doublePageHorizontal = "doubleHorizontalPage"
     const val readUrlOpenInBrowser = "readUrlInBrowser"
