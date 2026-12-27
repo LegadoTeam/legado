@@ -319,6 +319,7 @@ data class RevisionCheckedBatchResult(
     val skippedMissingUrls: Set<String> = emptySet(),
     val skippedNonTextUrls: Set<String> = emptySet(),
     val skippedRetainedChangedUrls: Set<String> = emptySet(),
+    val skippedPreviewExcludedUrls: Set<String> = emptySet(),
 ) {
     val succeededCount: Int get() = succeededUrls.size
     val skippedUrls: Set<String>
@@ -326,7 +327,8 @@ data class RevisionCheckedBatchResult(
             skippedChangedUrls +
             skippedMissingUrls +
             skippedNonTextUrls +
-            skippedRetainedChangedUrls
+            skippedRetainedChangedUrls +
+            skippedPreviewExcludedUrls
     val skippedCount: Int
         get() = skippedUrls.size
 }

@@ -12,6 +12,7 @@ import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.http.checkTransientHttpError
+import io.legado.app.help.http.resolveSubRequestConcurrency
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
@@ -94,6 +95,7 @@ object BookChapterList {
             }
 
             else -> {
+                val paginationConcurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
                 Debug.log(
                     bookSource.bookSourceUrl,
                     "◇并发解析目录,总页数:${chapterData.second.size}"
@@ -102,7 +104,7 @@ object BookChapterList {
                     for (urlStr in chapterData.second) {
                         emit(urlStr)
                     }
-                }.mapAsync(AppConfig.threadCount) { urlStr ->
+                }.mapAsync(paginationConcurrency) { urlStr ->
                     val analyzeUrl = AnalyzeUrl(
                         mUrl = urlStr,
                         source = bookSource,

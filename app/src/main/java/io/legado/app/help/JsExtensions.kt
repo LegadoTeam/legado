@@ -23,6 +23,7 @@ import io.legado.app.help.http.CookieStore
 import io.legado.app.help.http.taskCookies
 import io.legado.app.help.http.SSLHelper
 import io.legado.app.help.http.StrResponse
+import io.legado.app.help.http.resolveSubRequestConcurrency
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceVerificationHelp
 import io.legado.app.help.source.shouldSuppressSourceNavigation
@@ -204,7 +205,8 @@ interface JsExtensions : JsEncodeUtils {
     }
     fun ajaxAll(urlList: Array<String>, skipRateLimit: Boolean): Array<StrResponse> {
         return runBlocking(context) {
-            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+            val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
+            urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),
@@ -223,7 +225,8 @@ interface JsExtensions : JsEncodeUtils {
     }
     fun ajaxTestAll(urlList: Array<String>, timeout: Int, skipRateLimit: Boolean): Array<StrResponse> {
         return runBlocking(context) {
-            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+            val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
+            urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),

@@ -23,6 +23,7 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.IntentData
 import io.legado.app.help.http.FailOnTransientHttpError
+import io.legado.app.help.http.SubRequestConcurrencyLimit
 import io.legado.app.help.http.TransientHttpStatusException
 import io.legado.app.help.source.SuppressSourceNavigation
 import io.legado.app.model.similarity.BookSourceUrlNormalizer
@@ -511,7 +512,11 @@ class SourceSimilarityFilterService : BaseService() {
 
                     val startAt = SystemClock.elapsedRealtime()
                     val deadline = startAt + benchmark.timeoutSeconds * 1000L
-                    val pipelineResult = withContext(SuppressSourceNavigation + FailOnTransientHttpError) {
+                    val pipelineResult = withContext(
+                        SuppressSourceNavigation +
+                            FailOnTransientHttpError +
+                            SubRequestConcurrencyLimit(1)
+                    ) {
                         runSingleSourcePipeline(
                             source = source,
                             selected = currentPart,
@@ -906,35 +911,32 @@ class SourceSimilarityFilterService : BaseService() {
             )
         }
 
-        // 4. 抓取正文（必传 nextChapterUrl 与 needSave = false，每节独立去重标题行后再合并）
-        val bodyParts = ArrayList<String>(matched.size)
-        val cleanParts = ArrayList<String>(matched.size)
+        // 4. 抓取正文（必传 nextChapterUrl 与 needSave = false，每节独立清洗后再合并，并检测清洗后无正文的分节）
+        val fetchedParts = ArrayList<Pair<String, String>>(matched.size)
         for (matchItem in matched) {
             val chapter = chapters[matchItem.index]
             val nextUrl = chapters.getOrNull(matchItem.index + 1)?.url ?: chapter.url
-            val partContent = runStageWithRetry(deadline, STAGE_CAP_CONTENT_MS) {
-                WebBook.getContentAwait(
-                    bookSource = source,
-                    book = book,
-                    bookChapter = chapter,
-                    nextChapterUrl = nextUrl,
-                    needSave = false,
-                )
-            }
-            if (partContent.isNotBlank()) {
-                val normalizedPart = ContentNormalizer.normalize(partContent, matchItem.title)
-                if (normalizedPart.bodyWithoutTitle.isNotEmpty()) {
-                    bodyParts.add(normalizedPart.bodyWithoutTitle)
+            val partContent = try {
+                runStageWithRetry(deadline, STAGE_CAP_CONTENT_MS) {
+                    WebBook.getContentAwait(
+                        bookSource = source,
+                        book = book,
+                        bookChapter = chapter,
+                        nextChapterUrl = nextUrl,
+                        needSave = false,
+                    )
                 }
-                if (normalizedPart.cleanText.isNotEmpty()) {
-                    cleanParts.add(normalizedPart.cleanText)
-                }
+            } catch (e: ContentEmptyException) {
+                // 多分节中单节为空时保留其他分节正文并按缺节归入待复核；单章为空仍按正文为空处理
+                if (matched.size > 1) "" else throw e
             }
+            fetchedParts.add(matchItem.title to partContent)
         }
 
-        val matchedTitle = matched.joinToString(" + ") { it.title }
-        val combinedBody = bodyParts.joinToString("\n")
-        val combinedClean = cleanParts.joinToString("")
+        val aggregation = ContentNormalizer.aggregateChapterParts(fetchedParts)
+        val matchedTitle = aggregation.matchedChapterTitle
+        val combinedBody = aggregation.combinedBody
+        val combinedClean = aggregation.combinedClean
 
         // 5. 字数比初筛 + 3-gram 相似度计算 + 64-bit SimHash
         val eval = TextSimilarity.evaluate(
@@ -953,21 +955,28 @@ class SourceSimilarityFilterService : BaseService() {
             lengthRatio = eval.lengthRatio,
             fallbackDetail = "",
         )
-        // 明确缺节、分节总数无法对齐、或单节与整章粒度不一致时，即使指标达标也一律保留待复核
-        val needsManualReview = matchResult.granularityMismatch
+        // 明确缺节、清洗后空节、分节总数无法对齐、或单节与整章粒度不一致时，即使指标达标也一律保留待复核
+        val needsManualReview = matchResult.granularityMismatch || aggregation.hasEmptySplitPart
         val finalStatus = if (needsManualReview) {
             SimilarityFilterStatus.NETWORK_OR_ERROR
         } else {
             eval.status
         }
         val detail = if (needsManualReview) {
-            val mismatchPrefix = when (matchResult.granularityMismatchReason) {
-                GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS ->
+            val mismatchPrefix = when {
+                aggregation.hasEmptySplitPart && matchResult.granularityMismatch ->
+                    "章节分节不完整（${aggregation.emptyCleanPartTitles.size}/${aggregation.totalPartCount} 节清洗后无正文且目录分节未对齐），保留待复核"
+                aggregation.hasEmptySplitPart ->
+                    if (aggregation.emptyCleanPartTitles.size == 1) {
+                        "章节分节不完整（${aggregation.emptyCleanPartTitles.first()} 清洗后无正文），保留待复核"
+                    } else {
+                        "章节分节不完整（${aggregation.emptyCleanPartTitles.size}/${aggregation.totalPartCount} 节清洗后无正文），保留待复核"
+                    }
+                matchResult.granularityMismatchReason == GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS ->
                     "章节分节不完整（缺少部分分节），保留待复核"
-                GranularityMismatchReason.SPLIT_TOTAL_MISMATCH ->
+                matchResult.granularityMismatchReason == GranularityMismatchReason.SPLIT_TOTAL_MISMATCH ->
                     "同章分节总数不一致（无法对齐分节范围），保留待复核"
-                GranularityMismatchReason.SINGLE_VS_FULL_CHAPTER,
-                GranularityMismatchReason.NONE ->
+                else ->
                     "单节与整章缺乏可比性，保留待复核"
             }
             "$mismatchPrefix · $baseDetail"

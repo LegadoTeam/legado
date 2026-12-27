@@ -36,6 +36,7 @@ import io.legado.app.help.http.StrResponse
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.get
 import io.legado.app.help.http.getProxyClient
+import io.legado.app.help.http.checkTransientHttpError
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.postForm
@@ -500,6 +501,7 @@ class AnalyzeUrl(
                                 postJson(body)
                             }
                         }
+                        checkTransientHttpError(res)
                         if (shouldReturnRedirectBeforeWebView(followRedirects, res.raw.code)) {
                             res
                         } else {

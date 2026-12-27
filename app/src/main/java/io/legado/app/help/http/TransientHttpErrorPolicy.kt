@@ -14,6 +14,24 @@ internal object FailOnTransientHttpError : CoroutineContext.Element,
     override val key: CoroutineContext.Key<*> get() = this
 }
 
+/**
+ * 协程上下文标记：在书源相似度过滤等受并发与同域名限流约束的任务中，
+ * 限制单个书源内部目录/正文分页的并发子请求数，防止分页并发突破任务上限。
+ */
+internal class SubRequestConcurrencyLimit(
+    val maxConcurrency: Int,
+) : CoroutineContext.Element {
+    override val key: CoroutineContext.Key<*> get() = Key
+
+    companion object Key : CoroutineContext.Key<SubRequestConcurrencyLimit>
+}
+
+internal suspend fun resolveSubRequestConcurrency(defaultConcurrency: Int): Int {
+    val limit = currentCoroutineContext()[SubRequestConcurrencyLimit]?.maxConcurrency
+        ?: return defaultConcurrency
+    return minOf(defaultConcurrency.coerceAtLeast(1), limit.coerceAtLeast(1))
+}
+
 class TransientHttpStatusException(
     val code: Int,
     val url: String,

@@ -939,9 +939,7 @@ class SourceSimilarityFilterActivity :
                     return@prepareDisableConfirmation
                 }
                 val snapshot = preview.snapshot
-                val actionableTargets = snapshot.targets.filter {
-                    it.bookSourceUrl !in preview.blockedTargetUrls
-                }
+                val actionableTargets = snapshot.actionableTargets
                 val skippedCount = snapshot.targets.size - actionableTargets.size
                 val message = buildString {
                     if (skippedCount > 0) {
@@ -1005,6 +1003,9 @@ class SourceSimilarityFilterActivity :
                 result.skippedMissingUrls.size
             if (otherSkipped > 0) {
                 add("$otherSkipped 个已变更/不存在的书源")
+            }
+            if (result.skippedPreviewExcludedUrls.isNotEmpty()) {
+                add("${result.skippedPreviewExcludedUrls.size} 个确认前已排除的书源")
             }
         }.joinToString("、")
         return if (result.succeededCount == 0) {

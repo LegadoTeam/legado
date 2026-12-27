@@ -3,6 +3,7 @@ package io.legado.app.model.similarity
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.help.source.LiveBookSourceSnapshot
+import io.legado.app.help.source.executeRevisionCheckedDisableCore
 import io.legado.app.ui.book.source.filter.SimilarityResultFilter
 import io.legado.app.ui.book.source.filter.buildConfirmedBatchActionSnapshot
 import io.legado.app.ui.book.source.filter.computeDuplicateSelection
@@ -626,5 +627,71 @@ class SourceSimilarityDuplicateClusteringTest {
         assertTrue(crossPreview.snapshot.clusterGuards.isEmpty())
         assertEquals(0, crossPreview.retainedChangedClusterCount)
         assertEquals(1, crossPreview.actionableTargetCount)
+    }
+
+    @Test
+    fun `confirmed actionable snapshot caps write scope even if blocked retained source recovers while dialog is open`() {
+        val fp1 = 0x1111_2222_3333_4444L
+        val fp2 = 0x5555_6666_7777_8888L
+        val results = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                // 聚类 1：A1 为保留源，B1 为同站重复源
+                makeItem("https://site1.test/a", "A1", similarity = 0.98f, respondTime = 100L, hostKey = "site1.test", fingerprint = fp1, sourceRevision = "rev-a1"),
+                makeItem("https://site1.test/b", "B1", similarity = 0.95f, respondTime = 150L, hostKey = "site1.test", fingerprint = fp1, sourceRevision = "rev-b1"),
+                // 聚类 2：A2 为保留源，B2 为同站重复源
+                makeItem("https://site2.test/a", "A2", similarity = 0.98f, respondTime = 100L, hostKey = "site2.test", fingerprint = fp2, sourceRevision = "rev-a2"),
+                makeItem("https://site2.test/b", "B2", similarity = 0.94f, respondTime = 160L, hostKey = "site2.test", fingerprint = fp2, sourceRevision = "rev-b2"),
+                // 独立源 C
+                makeItem("https://other.test/c", "C", status = SimilarityFilterStatus.LOW_SIMILARITY, similarity = 0.2f, respondTime = 120L, hostKey = "other.test", sourceRevision = "rev-c"),
+            )
+        )
+        val state = SimilarityFilterSessionState(
+            sessionId = 77L,
+            running = false,
+            finished = true,
+            results = results,
+            stateVersion = 2L,
+        )
+        val selected = setOf("https://site1.test/b", "https://site2.test/b", "https://other.test/c")
+        // 确认前 A1 已停用，A2 保持启用 -> 预检仅允许操作 B2 与 C，排除 B1
+        val liveAtPreview = mapOf(
+            "https://site1.test/a" to LiveBookSourceSnapshot("https://site1.test/a", false, BookSourceType.default, "rev-a1"),
+            "https://site1.test/b" to LiveBookSourceSnapshot("https://site1.test/b", true, BookSourceType.default, "rev-b1"),
+            "https://site2.test/a" to LiveBookSourceSnapshot("https://site2.test/a", true, BookSourceType.default, "rev-a2"),
+            "https://site2.test/b" to LiveBookSourceSnapshot("https://site2.test/b", true, BookSourceType.default, "rev-b2"),
+            "https://other.test/c" to LiveBookSourceSnapshot("https://other.test/c", true, BookSourceType.default, "rev-c"),
+        )
+        val preview = evaluateDisableConfirmationPreview(state, selected, liveAtPreview)!!
+        assertEquals(2, preview.actionableTargetCount)
+        assertEquals(selected, preview.snapshot.targetUrls)
+        assertEquals(setOf("https://site2.test/b", "https://other.test/c"), preview.snapshot.actionableTargetUrls)
+        assertEquals(setOf("https://site1.test/b"), preview.snapshot.previewExcludedUrls)
+        assertEquals(listOf("https://site2.test/b", "https://other.test/c"), preview.snapshot.revisionTargets.map { it.bookSourceUrl })
+
+        // 全选区校验仍须检测完整勾选集合变化
+        assertTrue(isBatchActionSnapshotStillValid(preview.snapshot, state, selected))
+        assertFalse(isBatchActionSnapshotStillValid(preview.snapshot, state, setOf("https://other.test/c")))
+
+        // 弹窗保持打开期间：A1 被恢复为启用，同时 A2 被停用
+        // 预期：不能扩大写入 B1，且事务复查进一步缩减掉 B2，最终仅禁用 C
+        val liveAtConfirm = mapOf(
+            "https://site1.test/a" to LiveBookSourceSnapshot("https://site1.test/a", true, BookSourceType.default, "rev-a1"),
+            "https://site1.test/b" to LiveBookSourceSnapshot("https://site1.test/b", true, BookSourceType.default, "rev-b1"),
+            "https://site2.test/a" to LiveBookSourceSnapshot("https://site2.test/a", false, BookSourceType.default, "rev-a2"),
+            "https://site2.test/b" to LiveBookSourceSnapshot("https://site2.test/b", true, BookSourceType.default, "rev-b2"),
+            "https://other.test/c" to LiveBookSourceSnapshot("https://other.test/c", true, BookSourceType.default, "rev-c"),
+        )
+        val disabledUrls = mutableListOf<String>()
+        val txResult = executeRevisionCheckedDisableCore(
+            targets = preview.snapshot.revisionTargets,
+            clusterGuards = preview.snapshot.actionableClusterGuards,
+            runInTransaction = { it() },
+            getCurrentSource = { url -> liveAtConfirm[url] },
+            disableSource = { url -> disabledUrls.add(url) },
+        )
+        assertEquals(listOf("https://other.test/c"), disabledUrls)
+        assertEquals(setOf("https://other.test/c"), txResult.succeededUrls)
+        assertEquals(setOf("https://site2.test/b"), txResult.skippedRetainedChangedUrls)
+        assertFalse("https://site1.test/b" in disabledUrls)
     }
 }

@@ -9,6 +9,19 @@ data class NormalizedContent(
     val bodyWithoutTitle: String,
 )
 
+data class SplitChapterAggregation(
+    val combinedBody: String,
+    val combinedClean: String,
+    val matchedChapterTitle: String,
+    val emptyCleanPartTitles: List<String>,
+    val nonEmptyPartCount: Int,
+    val totalPartCount: Int,
+) {
+    /** 多分节匹配中若存在清洗后无正文的分节（如仅含广告或空页），视为缺节转待复核 */
+    val hasEmptySplitPart: Boolean
+        get() = totalPartCount > 1 && emptyCleanPartTitles.isNotEmpty() && nonEmptyPartCount > 0
+}
+
 /**
  * 章节正文清洗管道（纯 JVM，无 Android 依赖）：
  * 1. HTML 标签与常见实体解码；
@@ -127,7 +140,7 @@ object ContentNormalizer {
             if (index < 2 && isDuplicateTitleLine(line, parsedChapterTitle, normalizedChapterCore, normalizedFullTitle, toSimplified)) {
                 return@forEachIndexed
             }
-            val cleanedLine = stripAdFragments(line, adPatterns)
+            val cleanedLine = stripAdFragments(line, adPatterns, toSimplified)
             if (cleanedLine.isNotEmpty()) {
                 keptLines.add(cleanedLine)
             }
@@ -140,6 +153,53 @@ object ContentNormalizer {
             cleanText = cleanText,
             cleanLength = cleanText.length,
             bodyWithoutTitle = bodyWithoutTitle,
+        )
+    }
+
+    /**
+     * 聚合单章或多分节章节的清洗正文，并记录多节中清洗后无有效正文（如仅返回防盗/域名广告）的空节。
+     */
+    fun aggregateChapterParts(
+        parts: List<Pair<String, String>>,
+        extraAdPatterns: List<Regex> = emptyList(),
+        toSimplified: (String) -> String = ::safeToSimplified,
+    ): SplitChapterAggregation {
+        val bodyParts = ArrayList<String>(parts.size)
+        val cleanParts = ArrayList<String>(parts.size)
+        val nonEmptyTitles = ArrayList<String>(parts.size)
+        val emptyCleanPartTitles = ArrayList<String>()
+
+        for ((title, rawContent) in parts) {
+            val normalized = if (rawContent.isNotBlank()) {
+                normalize(rawContent, title, extraAdPatterns, toSimplified)
+            } else {
+                NormalizedContent(cleanText = "", cleanLength = 0, bodyWithoutTitle = "")
+            }
+            if (normalized.cleanText.isNotEmpty()) {
+                if (normalized.bodyWithoutTitle.isNotEmpty()) {
+                    bodyParts.add(normalized.bodyWithoutTitle)
+                }
+                cleanParts.add(normalized.cleanText)
+                nonEmptyTitles.add(title)
+            } else {
+                emptyCleanPartTitles.add(title)
+            }
+        }
+
+        val matchedChapterTitle = when {
+            parts.size > 1 && nonEmptyTitles.isNotEmpty() && emptyCleanPartTitles.isNotEmpty() ->
+                "${nonEmptyTitles.joinToString(" + ")}（缺节: ${emptyCleanPartTitles.joinToString("、")}）"
+            else ->
+                parts.joinToString(" + ") { it.first }
+        }
+
+        return SplitChapterAggregation(
+            combinedBody = bodyParts.joinToString("\n"),
+            combinedClean = cleanParts.joinToString(""),
+            matchedChapterTitle = matchedChapterTitle,
+            emptyCleanPartTitles = emptyCleanPartTitles,
+            nonEmptyPartCount = nonEmptyTitles.size,
+            totalPartCount = parts.size,
         )
     }
 
@@ -174,7 +234,11 @@ object ContentNormalizer {
         return false
     }
 
-    private fun stripAdFragments(line: String, adPatterns: List<Regex>): String {
+    private fun stripAdFragments(
+        line: String,
+        adPatterns: List<Regex>,
+        toSimplified: (String) -> String,
+    ): String {
         val half = fullWidthToHalfWidth(line)
         val compact = whitespaceRegex.replace(half, " ").trim()
         if (compact.isEmpty()) return ""
@@ -186,6 +250,18 @@ object ContentNormalizer {
         for (pattern in adPatterns) {
             current = pattern.replace(current, "").trim()
             if (current.isEmpty()) return ""
+        }
+        // 兼容繁体防盗/站点占位行（如「請記住本站域名」）：仅在繁简不同时以简体副本校验广告正则
+        val simplified = toSimplified(current)
+        if (simplified != current) {
+            var simplifiedCurrent = simplified
+            for (pattern in adPatterns) {
+                simplifiedCurrent = pattern.replace(simplifiedCurrent, "").trim()
+                if (simplifiedCurrent.isEmpty()) return ""
+            }
+            if (simplifiedCurrent != simplified) {
+                return simplifiedCurrent
+            }
         }
         return current
     }

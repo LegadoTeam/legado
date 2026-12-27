@@ -100,14 +100,40 @@ data class ConfirmedBatchActionSnapshot(
     val stateVersion: Long,
     val targets: List<ConfirmedBatchActionTarget>,
     val clusterGuards: List<BookSourceClusterRetentionGuard> = emptyList(),
+    val confirmedActionableUrls: Set<String> = targets.mapTo(LinkedHashSet()) { it.bookSourceUrl },
+    val previewSkippedRetainedUrls: Set<String> = emptySet(),
+    val previewSkippedStaleUrls: Set<String> = emptySet(),
 ) {
+    /** 完整已勾选目标集合（用于确认提交时的全选区一致性校验） */
     val targetUrls: Set<String> = targets.mapTo(LinkedHashSet()) { it.bookSourceUrl }
+
+    /** 确认弹窗已展示并获用户确认的有效目标上限（事务复查只可继续缩减，不得扩大） */
+    val actionableTargets: List<ConfirmedBatchActionTarget> =
+        targets.filter { it.bookSourceUrl in confirmedActionableUrls }
+
+    val actionableTargetUrls: Set<String> =
+        actionableTargets.mapTo(LinkedHashSet()) { it.bookSourceUrl }
+
+    val previewExcludedUrls: Set<String> = targetUrls - actionableTargetUrls
+
     val revisionTargets: List<BookSourceRevisionTarget>
-        get() = targets.map {
+        get() = actionableTargets.map {
             BookSourceRevisionTarget(
                 bookSourceUrl = it.bookSourceUrl,
                 expectedRevision = it.expectedRevision,
             )
+        }
+
+    val actionableClusterGuards: List<BookSourceClusterRetentionGuard>
+        get() = clusterGuards.mapNotNull { guard ->
+            val filteredTargets = guard.guardedTargetUrls.filterTo(LinkedHashSet()) {
+                it in actionableTargetUrls
+            }
+            if (filteredTargets.isEmpty()) {
+                null
+            } else {
+                guard.copy(guardedTargetUrls = filteredTargets)
+            }
         }
 }
 
@@ -252,12 +278,12 @@ internal fun isBatchActionSnapshotStillValid(
     }
     if (!allTargetsValidInState) return false
     if (liveSourcesByUrl != null) {
-        val allTargetsLiveValid = snapshot.targets.all { target ->
+        val allTargetsLiveValid = snapshot.actionableTargets.all { target ->
             val live = liveSourcesByUrl[target.bookSourceUrl] ?: return@all false
             live.isValidTextRevision(target.expectedRevision)
         }
         if (!allTargetsLiveValid) return false
-        val allRetainedLiveValid = snapshot.clusterGuards.all { guard ->
+        val allRetainedLiveValid = snapshot.actionableClusterGuards.all { guard ->
             guard.retainedSources.all { retained ->
                 val live = liveSourcesByUrl[retained.bookSourceUrl] ?: return@all false
                 live.isUsableRetainedTextSource(retained.expectedRevision)
@@ -391,6 +417,11 @@ internal fun evaluateDisableConfirmationPreview(
     }
     val blockedUrls = staleTargetUrls + retainedChangedTargetUrls
     val actionableUrls = snapshot.targetUrls - blockedUrls
+    val boundedSnapshot = snapshot.copy(
+        confirmedActionableUrls = actionableUrls,
+        previewSkippedRetainedUrls = retainedChangedTargetUrls,
+        previewSkippedStaleUrls = staleTargetUrls,
+    )
     val depletedCount = countDepletedEnabledClusters(
         allResults = sessionState.results,
         selectedUrls = snapshot.targetUrls,
@@ -402,7 +433,7 @@ internal fun evaluateDisableConfirmationPreview(
         liveSourcesByUrl = liveSourcesByUrl,
     )
     return DisableConfirmationPreview(
-        snapshot = snapshot,
+        snapshot = boundedSnapshot,
         depletedClusterCount = depletedCount,
         actionableDepletedClusterCount = actionableDepletedCount,
         retainedChangedClusterCount = retainedChangedClusterCount,
@@ -791,6 +822,10 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
             }
             // 若上面标记过期更新了 stateVersion，需基于最新 state 重建 snapshot 使弹窗与提交版本一致
             val latestState = SourceSimilarityFilterManager.state.value
+            if (latestState.running || latestState.sessionId != expectedSessionId) {
+                onReady(null)
+                return@onSuccess
+            }
             val refreshedPreview = if (latestState.stateVersion != postPrunePreview.snapshot.stateVersion) {
                 evaluateDisableConfirmationPreview(
                     sessionState = latestState,
@@ -884,14 +919,33 @@ class SourceSimilarityFilterViewModel(application: Application) : BaseViewModel(
             onScopeChanged()
             return
         }
+        val actionableRevisionTargets = snapshot.revisionTargets
+        if (actionableRevisionTargets.isEmpty()) {
+            val emptyResult = RevisionCheckedBatchResult(
+                skippedPreviewExcludedUrls = snapshot.previewExcludedUrls,
+            )
+            if (SourceSimilarityFilterManager.state.value.sessionId == snapshot.sessionId) {
+                _selectedActionUrls.value = _selectedActionUrls.value - emptyResult.skippedUrls
+            }
+            onDone(emptyResult)
+            return
+        }
         _actionInProgress.value = true
         execute {
             SourceHelp.disableBookSourcesIfRevisionMatches(
-                targets = snapshot.revisionTargets,
+                targets = actionableRevisionTargets,
                 db = db,
-                clusterGuards = snapshot.clusterGuards,
+                clusterGuards = snapshot.actionableClusterGuards,
             )
-        }.onSuccess { batchResult ->
+        }.onSuccess { txResult ->
+            val previewExcluded = snapshot.previewExcludedUrls -
+                txResult.succeededUrls -
+                txResult.skippedUrls
+            val batchResult = if (previewExcluded.isEmpty()) {
+                txResult
+            } else {
+                txResult.copy(skippedPreviewExcludedUrls = previewExcluded)
+            }
             val removedFromSelection = batchResult.skippedMissingUrls + batchResult.skippedNonTextUrls
             if (removedFromSelection.isNotEmpty()) {
                 preselectedTextSources = preselectedTextSources?.filterNot {

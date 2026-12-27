@@ -155,4 +155,78 @@ class TransientHttpErrorPolicyTest {
             server.stop()
         }
     }
+
+    @Test
+    fun `strict context stops immediate OkHttp retries on 403 while normal context preserves retry count`() = runBlocking {
+        var hits403 = 0
+        var hits404 = 0
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                return when (session.uri) {
+                    "/forbidden" -> {
+                        hits403++
+                        newFixedLengthResponse(
+                            Response.Status.FORBIDDEN,
+                            "text/html; charset=utf-8",
+                            "<html><body>403 Forbidden</body></html>",
+                        )
+                    }
+                    else -> {
+                        hits404++
+                        newFixedLengthResponse(
+                            Response.Status.NOT_FOUND,
+                            "text/html; charset=utf-8",
+                            "<html><body>404 Not Found</body></html>",
+                        )
+                    }
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            val client = OkHttpClient()
+
+            // 普通上下文保留底层 retry=2 语义（共 3 次请求）
+            val normalRes = client.newCallStrResponse(retry = 2) { url("$baseUrl/forbidden") }
+            assertEquals(403, normalRes.code())
+            assertEquals(3, hits403)
+
+            // 严格过滤上下文遇到 403 立即停止重试（仅 1 次请求）
+            hits403 = 0
+            withContext(FailOnTransientHttpError) {
+                val strictRes = client.newCallStrResponse(retry = 2) { url("$baseUrl/forbidden") }
+                assertEquals(403, strictRes.code())
+                try {
+                    checkTransientHttpError(strictRes)
+                    fail("Expected TransientHttpStatusException on 403")
+                } catch (e: TransientHttpStatusException) {
+                    assertEquals(403, e.code)
+                }
+            }
+            assertEquals(1, hits403)
+
+            // 非受限/非临时状态码 404 仍按规则 retry=2 执行
+            withContext(FailOnTransientHttpError) {
+                val notFoundRes = client.newCallStrResponse(retry = 2) { url("$baseUrl/missing") }
+                assertEquals(404, notFoundRes.code())
+                checkTransientHttpError(notFoundRes)
+            }
+            assertEquals(3, hits404)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `resolveSubRequestConcurrency clamps pagination concurrency only inside SubRequestConcurrencyLimit context`() = runBlocking {
+        assertEquals(3, resolveSubRequestConcurrency(3))
+        withContext(SubRequestConcurrencyLimit(1)) {
+            assertEquals(1, resolveSubRequestConcurrency(3))
+        }
+        withContext(SubRequestConcurrencyLimit(2)) {
+            assertEquals(2, resolveSubRequestConcurrency(3))
+            assertEquals(1, resolveSubRequestConcurrency(1))
+        }
+    }
 }

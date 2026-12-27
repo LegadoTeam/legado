@@ -1,6 +1,7 @@
 package io.legado.app.model.similarity
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -365,5 +366,70 @@ class TextSimilarityTest {
         assertEquals(plain.benchmarkHash, padded.benchmarkHash)
         assertNotEquals(plain.benchmarkHash, bracketed.benchmarkHash)
         assertNotEquals(plain.benchmarkHash, traditional.benchmarkHash)
+    }
+
+    @Test
+    fun `aggregateChapterParts flags ad-only split part as missing while leaving complete or single-chapter untouched`() {
+        val part1Text = "青石河谷中部偏南是青石河与两条支流交汇的冲积平原肥沃河谷孕育了密布城镇与商路".repeat(8)
+        val part2Text = "白塔城矗立在河流分岔的高地之上青灰石块筑成的内墙历经多次围城依然坚不可摧".repeat(8)
+
+        // 两节目录齐全，但第二节清洗后仅含「请记住本站域名」广告 -> 视作缺节
+        val adOnlySecond = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to part1Text,
+                "第2章 归途(2/2)" to "请记住本站域名",
+            ),
+            toSimplified = { it },
+        )
+        assertTrue(adOnlySecond.hasEmptySplitPart)
+        assertEquals(listOf("第2章 归途(2/2)"), adOnlySecond.emptyCleanPartTitles)
+        assertEquals(1, adOnlySecond.nonEmptyPartCount)
+        assertEquals(2, adOnlySecond.totalPartCount)
+        assertEquals(part1Text.length, adOnlySecond.combinedClean.length)
+        assertTrue(adOnlySecond.matchedChapterTitle.contains("第2章 归途(1/2)"))
+        assertTrue(adOnlySecond.matchedChapterTitle.contains("缺节"))
+        assertFalse(adOnlySecond.matchedChapterTitle == "第2章 归途(1/2) + 第2章 归途(2/2)")
+
+        // 两节均含有效正文 -> 不标记缺节
+        val completeTwo = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to part1Text,
+                "第2章 归途(2/2)" to part2Text,
+            ),
+            toSimplified = { it },
+        )
+        assertFalse(completeTwo.hasEmptySplitPart)
+        assertTrue(completeTwo.emptyCleanPartTitles.isEmpty())
+        assertEquals("第2章 归途(1/2) + 第2章 归途(2/2)", completeTwo.matchedChapterTitle)
+        assertEquals(part1Text.length + part2Text.length, completeTwo.combinedClean.length)
+
+        // 单章仅广告或两节全空 -> 不触发「部分缺节」，留给字数比逻辑判 0 字内容不符
+        val singleAdOnly = ContentNormalizer.aggregateChapterParts(
+            parts = listOf("第2章 归途" to "请记住本站域名"),
+            toSimplified = { it },
+        )
+        assertFalse(singleAdOnly.hasEmptySplitPart)
+        assertEquals("", singleAdOnly.combinedClean)
+
+        val bothAdOnly = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to "请记住本站域名",
+                "第2章 归途(2/2)" to "最新章节请访问 www.example.com",
+            ),
+            toSimplified = { it },
+        )
+        assertFalse(bothAdOnly.hasEmptySplitPart)
+        assertEquals("", bothAdOnly.combinedClean)
+
+        // 繁体广告占位行（如「請記住本站域名」）经繁转简判定同样视作清洗后空节
+        val traditionalAdSecond = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to part1Text,
+                "第2章 归途(2/2)" to "請記住本站域名",
+            ),
+            toSimplified = { it.replace("請記住", "请记住") },
+        )
+        assertTrue(traditionalAdSecond.hasEmptySplitPart)
+        assertEquals(listOf("第2章 归途(2/2)"), traditionalAdSecond.emptyCleanPartTitles)
     }
 }
