@@ -434,6 +434,33 @@ class TextSimilarityTest {
     }
 
     @Test
+    fun `pagination prompt before a short final paragraph keeps the split chapter complete`() {
+        val split = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to "城门已经关闭。",
+                "第2章 归途(2/2)" to "【本章未完，请点击下一页继续阅读】林远转身离去。",
+            ),
+            toSimplified = { it },
+        )
+        assertFalse(split.hasEmptySplitPart)
+        assertEquals("城门已经关闭林远转身离去", split.combinedClean)
+        assertTrue(split.combinedBody.endsWith("林远转身离去。"))
+    }
+
+    @Test
+    fun `pagination prompt stops at the end of the hint or its closing bracket`() {
+        fun clean(text: String) = ContentNormalizer.normalize(text, toSimplified = { it }).cleanText
+
+        assertEquals("雨停了这里很静", clean("雨停了。（本章未完，请点击下一页继续阅读）这里很静。"))
+        assertEquals("林远转身离去", clean("本章未完，请点击下一页继续阅读，林远转身离去。"))
+        assertEquals("夜深了进入小院", clean("夜深了。本章未完，请点击【下一页】，进入小院。"))
+        assertEquals("", clean("本章未完，请点击[下一页]继续阅读"))
+        assertEquals("", clean("本章未完，请点击[下一页]继续阅读后面的精彩内容。"))
+        assertEquals("林远转身离去", clean("本章未完，请点击【下一页】继续阅读全文。林远转身离去。"))
+        assertEquals("", clean("本章未完，请点击下一页继续阅读后面的精彩内容。"))
+    }
+
+    @Test
     fun `pagination prompt cleaning strips standalone and inline prompts without losing real prose`() {
         val part1Text = "青石河谷中部偏南是青石河与两条支流交汇的冲积平原肥沃河谷孕育了密布城镇与商路".repeat(8)
 

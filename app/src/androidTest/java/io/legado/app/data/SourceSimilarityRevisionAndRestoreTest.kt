@@ -12,6 +12,7 @@ import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.source.BookSourceRevisionTarget
 import io.legado.app.help.source.SourceHelp
+import io.legado.app.model.similarity.ContentNormalizer
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
 import io.legado.app.model.similarity.SimilarityFilterItemResult
 import io.legado.app.model.similarity.SimilarityFilterSessionState
@@ -1405,10 +1406,28 @@ class SourceSimilarityRevisionAndRestoreTest {
 
     @Test
     fun paginationPromptOnlySecondSplitPartRoutesToNeedsReviewAndRecoversOnIncrementalRun() = runBlocking {
-        val db = openDb()
         val fullBody = buildSampleChapterBody()
-        val firstHalf = fullBody.take(fullBody.length / 2)
-        val secondHalf = fullBody.substring(fullBody.length / 2)
+        verifyPaginationPromptRecovery(fullBody, splitAt = fullBody.length / 2)
+    }
+
+    @Test
+    fun incrementalRunKeepsShortSecondPartAfterPaginationPrompt() = runBlocking {
+        val firstPart = buildSampleChapterBody()
+        verifyPaginationPromptRecovery(
+            fullBody = firstPart + "林远转身离去。",
+            splitAt = firstPart.length,
+            restoredPrefix = "【本章未完，请点击下一页继续阅读】",
+        )
+    }
+
+    private suspend fun verifyPaginationPromptRecovery(
+        fullBody: String,
+        splitAt: Int,
+        restoredPrefix: String = "",
+    ) {
+        val db = openDb()
+        val firstPart = fullBody.take(splitAt)
+        val secondPart = restoredPrefix + fullBody.substring(splitAt)
         val secondPartPromptOnly = AtomicBoolean(true)
 
         val server = object : NanoHTTPD("127.0.0.1", 0) {
@@ -1430,9 +1449,9 @@ class SourceSimilarityRevisionAndRestoreTest {
                           </ul>
                         </body></html>
                     """.trimIndent()
-                    "/ch/1" -> """<html><body><div class="content">$firstHalf</div></body></html>"""
+                    "/ch/1" -> """<html><body><div class="content">$firstPart</div></body></html>"""
                     "/ch/2" -> {
-                        val body = if (secondPartPromptOnly.get()) "本章未完，请点击下一页继续阅读" else secondHalf
+                        val body = if (secondPartPromptOnly.get()) "本章未完，请点击下一页继续阅读" else secondPart
                         """<html><body><div class="content">$body</div></body></html>"""
                     }
                     else -> "<html><body>404</body></html>"
@@ -1471,7 +1490,7 @@ class SourceSimilarityRevisionAndRestoreTest {
             assertEquals(SimilarityFilterStatus.NETWORK_OR_ERROR, run1.status)
             assertTrue(isNeedsManualReview(run1))
             assertTrue(run1.matchedChapterTitle.contains("缺节"))
-            assertEquals(benchmark.normalizedContent.cleanLength / 2, run1.candidateCleanLength)
+            assertEquals(ContentNormalizer.normalize(firstPart).cleanLength, run1.candidateCleanLength)
 
             // Run 2（增量）：服务端恢复第二节真实正文 -> 重查并通过
             secondPartPromptOnly.set(false)
@@ -1492,6 +1511,7 @@ class SourceSimilarityRevisionAndRestoreTest {
             )!!
             assertFalse(run2.fromCache)
             assertEquals(SimilarityFilterStatus.PASSED, run2.status)
+            assertEquals(benchmark.normalizedContent.cleanLength, run2.candidateCleanLength)
             assertTrue(run2.similarity >= 0.99f)
         } finally {
             server.stop()
