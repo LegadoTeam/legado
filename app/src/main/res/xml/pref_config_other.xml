@@ -326,9 +326,16 @@
             android:title="@string/add_to_text_context_menu_t"
             app:iconSpaceReserved="false" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="externalDictDirectLaunch"
+            android:summary="@string/external_dict_direct_launch_desc"
+            android:title="@string/external_dict_direct_launch"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
-            android:key="externalDictSettings"
-            android:title="@string/external_dict_settings"
+            android:key="externalDictApp"
+            android:title="@string/external_dict_default_app"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference

@@ -886,8 +886,8 @@
     <string name="dict">辞書</string>
     <string name="external_dict">辞書アプリ</string>
     <string name="external_dict_empty">利用可能な辞書アプリがありません</string>
-    <string name="external_dict_settings">アプリ辞書設定</string>
     <string name="external_dict_direct_launch">デフォルトの辞書を直接開く</string>
+    <string name="external_dict_direct_launch_desc">オフの場合は「辞書アプリ」で一覧を表示、オンの場合はデフォルトの辞書アプリを直接開きます</string>
     <string name="external_dict_default_app">デフォルトの辞書アプリ</string>
     <string name="external_dict_auto_default">自動（最初に利用可能なアプリ）</string>
     <string name="unknown_error">未知错误</string>
