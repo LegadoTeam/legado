@@ -1,6 +1,7 @@
 package io.legado.app.model.similarity
 
 import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.ui.book.source.filter.SimilarityResultFilter
 import io.legado.app.ui.book.source.filter.computeDuplicateSelection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,6 +125,25 @@ class SourceSimilarityLabeledSamplesTest {
         assertEquals(listOf("full"), singleVsUnsplit.chapters.map { it.url })
         assertTrue("单节基准遇未拆节整章应标记 granularityMismatch 保留待复核", singleVsUnsplit.granularityMismatch)
 
+        // 明确缺节（整章仅命中 (1/2)）与总节数不一致（(2/2) 对三节）均标记 granularityMismatch 转待复核
+        val incompleteHalf = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(ChapterCandidate(0, "第217章 风暴将至，孤城防线的坚守(1/2)", "only_p1")),
+            benchmarkTitle = chapterTitle,
+        )
+        assertTrue(incompleteHalf.granularityMismatch)
+        assertEquals(GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS, incompleteHalf.granularityMismatchReason)
+
+        val splitTotalMismatch = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(
+                ChapterCandidate(0, "第217章 风暴将至，孤城防线的坚守(1/3)", "t1"),
+                ChapterCandidate(1, "第217章 风暴将至，孤城防线的坚守(2/3)", "t2"),
+                ChapterCandidate(2, "第217章 风暴将至，孤城防线的坚守(3/3)", "t3"),
+            ),
+            benchmarkTitle = "第217章 风暴将至，孤城防线的坚守(2/2)",
+        )
+        assertTrue(splitTotalMismatch.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, splitTotalMismatch.granularityMismatchReason)
+
         // 4. 错章（3 例）：同长度他章、同长度异书内容、反盗版占位公告
         val wrongChapterSameLen = buildString {
             repeat(benchClean.length / 22 + 1) { i ->
@@ -172,5 +192,7 @@ class SourceSimilarityLabeledSamplesTest {
         )
         assertTrue("不同站点仅单章相同不得被自动勾选", autoSelected.isEmpty())
         assertEquals(2, dupResult.skippedCrossSiteAdvisory)
+        assertEquals(2, clustered.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+        assertEquals(0, clustered.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) })
     }
 }

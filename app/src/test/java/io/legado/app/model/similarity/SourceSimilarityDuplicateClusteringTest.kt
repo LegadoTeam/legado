@@ -1,11 +1,15 @@
 package io.legado.app.model.similarity
 
+import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.help.source.LiveBookSourceSnapshot
 import io.legado.app.ui.book.source.filter.SimilarityResultFilter
 import io.legado.app.ui.book.source.filter.buildConfirmedBatchActionSnapshot
 import io.legado.app.ui.book.source.filter.computeDuplicateSelection
 import io.legado.app.ui.book.source.filter.countDepletedEnabledClusters
+import io.legado.app.ui.book.source.filter.evaluateDisableConfirmationPreview
 import io.legado.app.ui.book.source.filter.isBatchActionSnapshotStillValid
+import io.legado.app.ui.book.source.filter.isNeedsManualReview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -130,11 +134,14 @@ class SourceSimilarityDuplicateClusteringTest {
         assertEquals(0, fake.duplicateClusterSize)
 
         // 验证预览分组：通过·保留 / 通过·重复 / 待复核 / 内容不符
+        // dupA 与 dupC 为跨站单章相似·待复核，应归入待复核分组而非「通过·重复」
         val allClustered = clustered.values.toList()
         assertEquals(2, allClustered.count { SimilarityResultFilter.RECOMMEND_KEEP.matches(it) })
-        assertEquals(2, allClustered.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) })
+        assertEquals(0, allClustered.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) })
         assertEquals(1, allClustered.count { SimilarityResultFilter.CONTENT_MISMATCH.matches(it) })
-        assertEquals(0, allClustered.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+        assertEquals(2, allClustered.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+        assertTrue(isNeedsManualReview(dupA))
+        assertTrue(isNeedsManualReview(dupC))
 
         val reviewItems = listOf(
             makeItem("https://timeout.test", "超时源", status = SimilarityFilterStatus.NETWORK_OR_ERROR),
@@ -373,5 +380,251 @@ class SourceSimilarityDuplicateClusteringTest {
                 currentSelectedUrls = setOf("https://bad-c.test"),
             )
         )
+    }
+
+    @Test
+    fun `same identifier host with different search domains and distant fingerprints only advises review without slower label`() {
+        val fpA = 0x0000_0000_0000_0000L
+        val fpB = 0x3FFFL // 14 bits flipped -> Hamming distance 14
+        assertEquals(14, TextSimilarity.hammingDistance(fpA, fpB))
+
+        val clustered = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem(
+                    url = "https://shared-id.example/a",
+                    name = "高分慢源",
+                    similarity = 0.96f,
+                    respondTime = 200L,
+                    hostKey = "search-a.example",
+                    fingerprint = fpA,
+                ),
+                makeItem(
+                    url = "https://shared-id.example/b",
+                    name = "低分快源",
+                    similarity = 0.90f,
+                    respondTime = 100L,
+                    hostKey = "search-b.example",
+                    fingerprint = fpB,
+                ),
+            )
+        )
+        val byUrl = clustered.associateBy { it.source.bookSourceUrl }
+        val fasterLowerScore = byUrl.getValue("https://shared-id.example/b")
+
+        assertTrue(fasterLowerScore.isDuplicate)
+        assertEquals(DuplicateMatchReason.SAME_HOST_ADVISORY, fasterLowerScore.duplicateMatchReason)
+        assertTrue(fasterLowerScore.duplicateMatchReason.isAdvisoryReview)
+        assertTrue(fasterLowerScore.duplicateHint.contains("待复核"))
+        assertTrue(fasterLowerScore.duplicateHint.contains("相似度较低"))
+        assertFalse("100ms 源按分数落后时不得被标成较慢: ${fasterLowerScore.duplicateHint}", fasterLowerScore.duplicateHint.contains("较慢"))
+
+        // 分组条件与行内待复核提示一致
+        assertEquals(1, clustered.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) })
+        assertEquals(0, clustered.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) })
+
+        // 证据不足时「勾选同站重复源」不得勾选
+        val (selected, dupResult) = computeDuplicateSelection(
+            results = clustered,
+            currentSelectedUrls = emptySet(),
+            bookshelfCounts = emptyMap(),
+        )
+        assertTrue(selected.isEmpty())
+        assertEquals(0, dupResult.added)
+        assertEquals(1, dupResult.skippedCrossSiteAdvisory)
+    }
+
+    @Test
+    fun `retained source disabled externally blocks duplicate selection raises depleted risk and invalidates snapshot`() {
+        val fp = 0x5555_5555_5555_5555L
+        val clustered = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://same.test/a", "A", similarity = 0.98f, respondTime = 100L, hostKey = "same.test", fingerprint = fp, sourceRevision = "rev-a"),
+                makeItem("https://same.test/b", "B", similarity = 0.95f, respondTime = 200L, hostKey = "same.test", fingerprint = fp, sourceRevision = "rev-b"),
+            )
+        )
+        val sessionState = SimilarityFilterSessionState(
+            sessionId = 99L,
+            running = false,
+            finished = true,
+            results = clustered,
+            stateVersion = 1L,
+        )
+
+        // 对照组：A 仍启用 -> 可勾选 B，风险计数 0，快照有效，并携带对 A 的保留源守卫
+        val liveControl = mapOf(
+            "https://same.test/a" to LiveBookSourceSnapshot("https://same.test/a", true, BookSourceType.default, "rev-a"),
+            "https://same.test/b" to LiveBookSourceSnapshot("https://same.test/b", true, BookSourceType.default, "rev-b"),
+        )
+        val (selectedControl, resControl) = computeDuplicateSelection(clustered, emptySet(), emptyMap(), liveControl)
+        assertEquals(setOf("https://same.test/b"), selectedControl)
+        assertEquals(1, resControl.added)
+        assertEquals(0, countDepletedEnabledClusters(clustered, selectedControl, liveControl))
+        val snapshot = buildConfirmedBatchActionSnapshot(sessionState, selectedControl)!!
+        assertEquals(1, snapshot.clusterGuards.size)
+        assertEquals(listOf("https://same.test/a"), snapshot.clusterGuards.single().retainedSources.map { it.bookSourceUrl })
+        assertTrue(isBatchActionSnapshotStillValid(snapshot, sessionState, selectedControl, liveControl))
+
+        // 变化组：A 在书源管理里被停用 -> 不得勾选 B，风险计数为 1，预检不可执行，快照失效
+        val liveDisabledA = mapOf(
+            "https://same.test/a" to LiveBookSourceSnapshot("https://same.test/a", false, BookSourceType.default, "rev-a"),
+            "https://same.test/b" to LiveBookSourceSnapshot("https://same.test/b", true, BookSourceType.default, "rev-b"),
+        )
+        val (selectedChanged, resChanged) = computeDuplicateSelection(clustered, emptySet(), emptyMap(), liveDisabledA)
+        assertTrue(selectedChanged.isEmpty())
+        assertEquals(0, resChanged.added)
+        assertEquals(1, resChanged.skippedRetainedChanged)
+        assertEquals(1, countDepletedEnabledClusters(clustered, setOf("https://same.test/b"), liveDisabledA))
+        assertFalse(isBatchActionSnapshotStillValid(snapshot, sessionState, setOf("https://same.test/b"), liveDisabledA))
+
+        val preview = evaluateDisableConfirmationPreview(sessionState, setOf("https://same.test/b"), liveDisabledA)!!
+        assertEquals(1, preview.depletedClusterCount)
+        assertEquals(1, preview.retainedChangedClusterCount)
+        assertEquals(0, preview.actionableTargetCount)
+    }
+
+    @Test
+    fun `non-text source is excluded from batch snapshot and duplicate selection`() {
+        val nonTextItem = SimilarityFilterItemResult(
+            source = BookSourcePart(
+                bookSourceUrl = "https://audio.test/1",
+                bookSourceName = "听书源",
+                enabled = true,
+                bookSourceType = BookSourceType.audio,
+                sourceRevision = "rev-audio",
+            ),
+            status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
+        )
+        val textItem = makeItem("https://text.test/1", "文本源", status = SimilarityFilterStatus.LOW_SIMILARITY)
+        val state = SimilarityFilterSessionState(
+            sessionId = 7L,
+            running = false,
+            finished = true,
+            results = listOf(nonTextItem, textItem),
+            stateVersion = 1L,
+        )
+        val snapshot = buildConfirmedBatchActionSnapshot(
+            state,
+            setOf("https://audio.test/1", "https://text.test/1"),
+        )!!
+        assertEquals(setOf("https://text.test/1"), snapshot.targetUrls)
+    }
+
+    @Test
+    fun `four primary preview groups partition passed login sources without double counting`() {
+        val fp = 0x7777_7777_7777_7777L
+        val items = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                SimilarityFilterItemResult(
+                    source = BookSourcePart(
+                        bookSourceUrl = "https://login-pass.example",
+                        bookSourceName = "通过需登录源",
+                        enabled = true,
+                        hasLoginUrl = true,
+                    ),
+                    status = SimilarityFilterStatus.PASSED,
+                    similarity = 0.96f,
+                    respondTime = 100L,
+                    hostKey = "login-pass.example",
+                    contentFingerprint = fp,
+                ),
+                makeItem("https://normal-pass.example", "普通通过源", similarity = 0.95f, respondTime = 120L, hostKey = "normal-pass.example", fingerprint = fp xor 0xFFFL),
+                makeItem("https://bad.example", "内容不符源", status = SimilarityFilterStatus.LOW_SIMILARITY, similarity = 0.2f),
+            )
+        )
+        val keep = items.count { SimilarityResultFilter.RECOMMEND_KEEP.matches(it) }
+        val dup = items.count { SimilarityResultFilter.RECOMMEND_DISABLE.matches(it) }
+        val review = items.count { SimilarityResultFilter.NEEDS_REVIEW.matches(it) }
+        val mismatch = items.count { SimilarityResultFilter.CONTENT_MISMATCH.matches(it) }
+
+        assertEquals(1, keep)
+        assertEquals(0, dup)
+        assertEquals(1, review)
+        assertEquals(1, mismatch)
+        assertEquals(items.size, keep + dup + review + mismatch)
+    }
+
+    @Test
+    fun `multi-site same content preserves each site's confirmed same-site duplicates and keeps advisory leader badge clean`() {
+        val fp1 = 0x1111_2222_3333_4444L
+        val fp2 = fp1 xor 0x3FFFL // Hamming 14
+        val clustered = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://site-a.example/1", "A1", similarity = 0.99f, respondTime = 100L, hostKey = "site-a.example", fingerprint = fp1),
+                makeItem("https://site-b.example/1", "B1", similarity = 0.96f, respondTime = 110L, hostKey = "site-b.example", fingerprint = fp1),
+                makeItem("https://site-b.example/2", "B2", similarity = 0.92f, respondTime = 150L, hostKey = "site-b.example", fingerprint = fp1),
+                // 同标识域名不同搜索域且指纹远，即使另有独立站 C 与 B_adv 同指纹也不得丢失 SAME_HOST_ADVISORY
+                makeItem("https://shared-id.example/a", "ID-A", similarity = 0.97f, respondTime = 200L, hostKey = "search-a.example", fingerprint = fp1),
+                makeItem("https://shared-id.example/b", "ID-B", similarity = 0.91f, respondTime = 100L, hostKey = "search-b.example", fingerprint = fp2),
+                makeItem("https://other.example/c", "OTHER-C", similarity = 0.88f, respondTime = 140L, hostKey = "other.example", fingerprint = fp2),
+            )
+        ).associateBy { it.source.bookSourceUrl }
+
+        // site-b 自己的同站重复源 B2 仍应被识别为 CONTENT_AND_HOST，不被 site-a 掩盖
+        val b1 = clustered.getValue("https://site-b.example/1")
+        val b2 = clustered.getValue("https://site-b.example/2")
+        assertFalse(b1.isDuplicate)
+        assertEquals(2, b1.confirmedSameSiteClusterSize)
+        assertTrue(b2.isDuplicate)
+        assertEquals(DuplicateMatchReason.CONTENT_AND_HOST, b2.duplicateMatchReason)
+        assertEquals("https://site-b.example/1", b2.duplicateOfSourceUrl)
+
+        // site-a 只有跨站关联、无同站重复，confirmedSameSiteClusterSize 必须为 1
+        assertEquals(1, clustered.getValue("https://site-a.example/1").confirmedSameSiteClusterSize)
+
+        // shared-id/b 仍保留 SAME_HOST_ADVISORY（不被 other/c 破坏）
+        val idB = clustered.getValue("https://shared-id.example/b")
+        assertEquals(DuplicateMatchReason.SAME_HOST_ADVISORY, idB.duplicateMatchReason)
+        assertTrue(isNeedsManualReview(idB))
+        assertFalse(idB.duplicateHint.contains("较慢"))
+    }
+
+    @Test
+    fun `newly enabled peer in live DB is guarded in snapshot and independent cross-site source is not blocked by leader`() {
+        val fp = 0x3333_4444_5555_6666L
+        // 过滤时 A、B 均停用；过滤后用户在库中同时启用 A、B
+        val disabledCluster = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://same.test/a", "A", similarity = 0.98f, respondTime = 100L, hostKey = "same.test", fingerprint = fp, enabled = false, sourceRevision = "rev-a"),
+                makeItem("https://same.test/b", "B", similarity = 0.95f, respondTime = 150L, hostKey = "same.test", fingerprint = fp, enabled = false, sourceRevision = "rev-b"),
+            )
+        )
+        val stateDisabled = SimilarityFilterSessionState(
+            sessionId = 12L,
+            running = false,
+            finished = true,
+            results = disabledCluster,
+            stateVersion = 1L,
+        )
+        val liveBothEnabled = mapOf(
+            "https://same.test/a" to LiveBookSourceSnapshot("https://same.test/a", true, BookSourceType.default, "rev-a"),
+            "https://same.test/b" to LiveBookSourceSnapshot("https://same.test/b", true, BookSourceType.default, "rev-b"),
+        )
+        val preview = evaluateDisableConfirmationPreview(stateDisabled, setOf("https://same.test/b"), liveBothEnabled)!!
+        assertEquals(0, preview.depletedClusterCount)
+        assertEquals(1, preview.snapshot.clusterGuards.size)
+        assertEquals(listOf("https://same.test/a"), preview.snapshot.clusterGuards.single().retainedSources.map { it.bookSourceUrl })
+
+        // 两个独立跨站源：手动禁用独立站 B 不受独立站 A 停用阻塞
+        val crossSite = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://site-a.example", "站A", similarity = 0.98f, respondTime = 100L, hostKey = "site-a.example", fingerprint = fp, sourceRevision = "rev-a"),
+                makeItem("https://site-b.example", "站B", similarity = 0.95f, respondTime = 120L, hostKey = "site-b.example", fingerprint = fp, sourceRevision = "rev-b"),
+            )
+        )
+        val crossState = SimilarityFilterSessionState(
+            sessionId = 13L,
+            running = false,
+            finished = true,
+            results = crossSite,
+            stateVersion = 1L,
+        )
+        val liveSiteADisabled = mapOf(
+            "https://site-a.example" to LiveBookSourceSnapshot("https://site-a.example", false, BookSourceType.default, "rev-a"),
+            "https://site-b.example" to LiveBookSourceSnapshot("https://site-b.example", true, BookSourceType.default, "rev-b"),
+        )
+        val crossPreview = evaluateDisableConfirmationPreview(crossState, setOf("https://site-b.example"), liveSiteADisabled)!!
+        assertTrue(crossPreview.snapshot.clusterGuards.isEmpty())
+        assertEquals(0, crossPreview.retainedChangedClusterCount)
+        assertEquals(1, crossPreview.actionableTargetCount)
     }
 }

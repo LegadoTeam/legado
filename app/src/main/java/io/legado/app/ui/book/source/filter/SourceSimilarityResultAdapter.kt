@@ -74,7 +74,7 @@ class SourceSimilarityResultAdapter(
             val shelfCount = bookshelfCounts[url] ?: 0
             val isClusterBest = item.status == SimilarityFilterStatus.PASSED &&
                 !item.isDuplicate &&
-                item.duplicateClusterSize > 1
+                item.confirmedSameSiteClusterSize > 1
             val hasWarningBadge = shelfCount > 0 ||
                 item.source.hasLoginUrl ||
                 item.duplicateHint.isNotBlank()
@@ -85,14 +85,15 @@ class SourceSimilarityResultAdapter(
                 if (item.source.hasLoginUrl) {
                     add(context.getString(R.string.similarity_filter_login_badge))
                 }
-                if (isNeedsManualReview(item) && !item.source.hasLoginUrl) {
+                val isAdvisoryDupHint = item.isDuplicate && item.duplicateMatchReason.isAdvisoryReview
+                if (isNeedsManualReview(item) && !item.source.hasLoginUrl && !isAdvisoryDupHint) {
                     add(context.getString(R.string.similarity_filter_group_review))
                 }
                 if (isClusterBest) {
                     add(
                         context.getString(
                             R.string.similarity_filter_cluster_best_badge,
-                            item.duplicateClusterSize,
+                            item.confirmedSameSiteClusterSize,
                         )
                     )
                 }

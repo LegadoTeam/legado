@@ -258,6 +258,18 @@ class ChapterTitleMatcherTest {
         )
         assertEquals(listOf("ch7_p1"), fullVsPartialSplit.chapters.map { it.url })
         assertTrue(fullVsPartialSplit.granularityMismatch)
+        assertEquals(GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS, fullVsPartialSplit.granularityMismatchReason)
+
+        // 整章基准命中残缺中文分节（上)+(中) 缺(下) -> granularityMismatch = true
+        val fullVsPartialCn = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(
+                ChapterCandidate(0, "第7章 漫长归途（上）", "cn1"),
+                ChapterCandidate(1, "第7章 漫长归途（中）", "cn2"),
+            ),
+            benchmarkTitle = "第7章 漫长归途",
+        )
+        assertTrue(fullVsPartialCn.granularityMismatch)
+        assertEquals(GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS, fullVsPartialCn.granularityMismatchReason)
 
         // 整章基准命中完整分节 (1/2)+(2/2) -> granularityMismatch = false
         val fullVsCompleteSplit = ChapterTitleMatcher.matchTargetChaptersWithInfo(
@@ -269,5 +281,116 @@ class ChapterTitleMatcherTest {
         )
         assertEquals(listOf("ch7_p1", "ch7_p2"), fullVsCompleteSplit.chapters.map { it.url })
         assertFalse(fullVsCompleteSplit.granularityMismatch)
+        assertEquals(GranularityMismatchReason.NONE, fullVsCompleteSplit.granularityMismatchReason)
+    }
+
+    @Test
+    fun `flags split total mismatch when chapter is split into two vs three parts`() {
+        val threePartChapters = listOf(
+            ChapterCandidate(0, "第7章 漫长归途(1/3)", "p1"),
+            ChapterCandidate(1, "第7章 漫长归途(2/3)", "p2"),
+            ChapterCandidate(2, "第7章 漫长归途(3/3)", "p3"),
+        )
+        val twoVsThree = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = threePartChapters,
+            benchmarkTitle = "第7章 漫长归途(2/2)",
+        )
+        assertTrue(twoVsThree.chapters.isNotEmpty())
+        assertTrue(twoVsThree.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, twoVsThree.granularityMismatchReason)
+
+        val twoPartChapters = listOf(
+            ChapterCandidate(0, "第7章 漫长归途(1/2)", "q1"),
+            ChapterCandidate(1, "第7章 漫长归途(2/2)", "q2"),
+        )
+        val threeVsTwo = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = twoPartChapters,
+            benchmarkTitle = "第7章 漫长归途(2/3)",
+        )
+        assertTrue(threeVsTwo.chapters.isNotEmpty())
+        assertTrue(threeVsTwo.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, threeVsTwo.granularityMismatchReason)
+
+        // 数字 (1/2) 对中文三段（上/中/下）总节数不一致 -> SPLIT_TOTAL_MISMATCH
+        val cnThreeParts = listOf(
+            ChapterCandidate(0, "第7章 漫长归途（上）", "c1"),
+            ChapterCandidate(1, "第7章 漫长归途（中）", "c2"),
+            ChapterCandidate(2, "第7章 漫长归途（下）", "c3"),
+        )
+        val numTwoVsCnThree = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = cnThreeParts,
+            benchmarkTitle = "第7章 漫长归途(1/2)",
+        )
+        assertTrue(numTwoVsCnThree.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, numTwoVsCnThree.granularityMismatchReason)
+
+        // 非法分节标记 (5/2) 不得被当成分节
+        val invalidSplit = ChapterTitleMatcher.parseChapterTitle("第7章 行动代号(5/2)")
+        assertEquals(null, invalidSplit.splitPartIndex)
+        assertEquals(null, invalidSplit.splitPartTotal)
+
+        // L2 命中不同章号的未拆节整章时，仍应先跌落 L3 命中同章号精确分节
+        val l2DifferentChapterUnsplit = listOf(
+            ChapterCandidate(0, "第7章 回家(1/2)", "ch7_p1"),
+            ChapterCandidate(1, "第7章 回家(2/2)", "ch7_p2"),
+            ChapterCandidate(2, "第8章 漫长归途续篇", "ch8_full"),
+        )
+        val resolvedL3 = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = l2DifferentChapterUnsplit,
+            benchmarkTitle = "第7章 漫长归途(1/2)",
+        )
+        assertEquals(listOf("ch7_p1"), resolvedL3.chapters.map { it.url })
+        assertFalse(resolvedL3.granularityMismatch)
+
+        // 无章号或 +1 偏移章号的三节目录对照 (2/2) 仍应识别为 SPLIT_TOTAL_MISMATCH，不得误判缺章或错章
+        val noNumThreeParts = listOf(
+            ChapterCandidate(0, "漫长归途(1/3)", "n1"),
+            ChapterCandidate(1, "漫长归途(2/3)", "n2"),
+            ChapterCandidate(2, "漫长归途(3/3)", "n3"),
+        )
+        val noNumMismatch = ChapterTitleMatcher.matchTargetChaptersWithInfo(noNumThreeParts, "第7章 漫长归途(2/2)")
+        assertTrue(noNumMismatch.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, noNumMismatch.granularityMismatchReason)
+
+        val offsetThreeParts = listOf(
+            ChapterCandidate(0, "第7章 前一章", "wrong7"),
+            ChapterCandidate(1, "第8章 漫长归途(1/3)", "o1"),
+            ChapterCandidate(2, "第8章 漫长归途(2/3)", "o2"),
+            ChapterCandidate(3, "第8章 漫长归途(3/3)", "o3"),
+        )
+        val offsetMismatch = ChapterTitleMatcher.matchTargetChaptersWithInfo(offsetThreeParts, "第7章 漫长归途(2/2)")
+        assertTrue(offsetMismatch.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, offsetMismatch.granularityMismatchReason)
+        assertFalse("偏移章号不得错配到第7章前一章", offsetMismatch.chapters.any { it.url == "wrong7" })
+
+        // 中文（中）对两段（上）（下）应识别为 SPLIT_TOTAL_MISMATCH
+        val cnTwoParts = listOf(
+            ChapterCandidate(0, "第7章 漫长归途（上）", "up"),
+            ChapterCandidate(1, "第7章 漫长归途（下）", "down"),
+        )
+        val cnMidVsTwo = ChapterTitleMatcher.matchTargetChaptersWithInfo(cnTwoParts, "第7章 漫长归途（中）")
+        assertTrue(cnMidVsTwo.granularityMismatch)
+        assertEquals(GranularityMismatchReason.SPLIT_TOTAL_MISMATCH, cnMidVsTwo.granularityMismatchReason)
+
+        // L1 命中不同章号未拆节整章时，若 L3 有同章号精确分节匹配应优先采用 L3
+        val l1WrongChapterUnsplit = listOf(
+            ChapterCandidate(0, "第7章 回家(1/2)", "ch7_p1"),
+            ChapterCandidate(1, "第7章 回家(2/2)", "ch7_p2"),
+            ChapterCandidate(2, "第12章 归途", "ch12_full"),
+        )
+        val l1DeferredToL3 = ChapterTitleMatcher.matchTargetChaptersWithInfo(l1WrongChapterUnsplit, "第7章 归途(1/2)")
+        assertEquals(listOf("ch7_p1"), l1DeferredToL3.chapters.map { it.url })
+        assertFalse(l1DeferredToL3.granularityMismatch)
+
+        // 顶部最新章节 (2/2) 与正文 (1/2)+(2/2) 仅隔 1 条时，不应错误把顶部 (2/2) 与正文 (1/2) 凑组
+        val topLatestOutOfOrder = listOf(
+            ChapterCandidate(0, "第7章 归途(2/2)", "top_p2"),
+            ChapterCandidate(1, "第6章 前情", "ch6"),
+            ChapterCandidate(2, "第7章 归途(1/2)", "body_p1"),
+            ChapterCandidate(3, "第7章 归途(2/2)", "body_p2"),
+        )
+        val bodyPair = ChapterTitleMatcher.matchTargetChaptersWithInfo(topLatestOutOfOrder, "第7章 归途")
+        assertEquals(listOf("body_p1", "body_p2"), bodyPair.chapters.map { it.url })
+        assertFalse(bodyPair.granularityMismatch)
     }
 }

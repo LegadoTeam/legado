@@ -41,9 +41,17 @@ data class ChapterCandidate(
     val isVolume: Boolean = false,
 )
 
+enum class GranularityMismatchReason {
+    NONE,
+    INCOMPLETE_SPLIT_PARTS,
+    SINGLE_VS_FULL_CHAPTER,
+    SPLIT_TOTAL_MISMATCH,
+}
+
 data class ChapterMatchResult(
     val chapters: List<ChapterCandidate>,
     val granularityMismatch: Boolean = false,
+    val granularityMismatchReason: GranularityMismatchReason = GranularityMismatchReason.NONE,
 )
 
 /**
@@ -201,8 +209,13 @@ object ChapterTitleMatcher {
             val numTotal = splitMatch.groupValues[2]
             val cnPart = splitMatch.groupValues[3]
             if (numIdx.isNotEmpty()) {
-                splitIndex = numIdx.toIntOrNull()
-                splitTotal = numTotal.toIntOrNull()
+                val parsedIdx = numIdx.toIntOrNull()
+                val parsedTotal = numTotal.toIntOrNull()
+                if (parsedIdx != null && parsedTotal != null && parsedIdx in 1..parsedTotal) {
+                    splitIndex = parsedIdx
+                    splitTotal = parsedTotal
+                    working = working.substring(0, splitMatch.range.first).trim()
+                }
             } else if (cnPart.isNotEmpty()) {
                 splitIndex = when (cnPart) {
                     "上" -> 1
@@ -212,8 +225,8 @@ object ChapterTitleMatcher {
                 }
                 splitTotal = 3
                 splitIsChinese = splitIndex != null
+                working = working.substring(0, splitMatch.range.first).trim()
             }
-            working = working.substring(0, splitMatch.range.first).trim()
         }
 
         // 若剥离分页标记后仍残留括号附注，再清一轮
@@ -262,23 +275,31 @@ object ChapterTitleMatcher {
         val parsedList = readable.map { it to parseChapterTitle(it.title, toSimplified) }
 
         // L1: 核心标题精确匹配
+        var deferredL1MismatchFallback: ChapterMatchResult? = null
         if (target.cleanCoreTitle.isNotEmpty()) {
             val exactMatches = parsedList.filter { (_, parsed) ->
                 parsed.cleanCoreTitle == target.cleanCoreTitle
             }
             if (exactMatches.isNotEmpty()) {
                 val selected = selectBestMatchGroup(exactMatches, target)
-                if (selected.chapters.isNotEmpty()) return selected
-                // 当基准为单节且 L1 已命中同章号（或基准无章号）的分节集合但缺少目标分节时，
-                // 不再跌落至 L2 模糊包含匹配，避免误命中其他无关完整章节。
                 val hasAuthoritativeChapterHit = target.chapterNumber == null ||
                     exactMatches.any { it.second.chapterNumber == target.chapterNumber }
-                if (hasAuthoritativeChapterHit) return ChapterMatchResult(emptyList())
+                if (selected.chapters.isNotEmpty()) {
+                    if (!selected.granularityMismatch || hasAuthoritativeChapterHit) {
+                        return selected
+                    }
+                    deferredL1MismatchFallback = selected
+                } else if (hasAuthoritativeChapterHit) {
+                    // 当基准为单节且 L1 已命中同章号（或基准无章号）的分节集合但缺少目标分节时，
+                    // 不再跌落至 L2 模糊包含匹配，避免误命中其他无关完整章节。
+                    return ChapterMatchResult(emptyList())
+                }
             }
         }
 
         // L2: 核心标题包含或高 bigram 相似度匹配
-        if (target.cleanCoreTitle.length >= 4) {
+        var deferredL2MismatchFallback: ChapterMatchResult? = null
+        if (deferredL1MismatchFallback == null && target.cleanCoreTitle.length >= 4) {
             val fuzzyMatches = parsedList.mapNotNull { pair ->
                 val (_, parsed) = pair
                 if (parsed.cleanCoreTitle.length < 4) return@mapNotNull null
@@ -298,11 +319,16 @@ object ChapterTitleMatcher {
                 val bestScore = fuzzyMatches.maxOf { it.second }
                 val topMatches = fuzzyMatches.filter { it.second >= bestScore - 0.05f }.map { it.first }
                 val selected = selectBestMatchGroup(topMatches, target)
-                if (selected.chapters.isNotEmpty()) return selected
-                // 若 L2 仅命中了其他章号且分节不匹配，继续跌落 L3 按章号兜底
                 val hasAuthoritativeChapterHit = target.chapterNumber == null ||
                     topMatches.any { it.second.chapterNumber == target.chapterNumber }
-                if (hasAuthoritativeChapterHit) return ChapterMatchResult(emptyList())
+                if (selected.chapters.isNotEmpty()) {
+                    if (!selected.granularityMismatch || hasAuthoritativeChapterHit) {
+                        return selected
+                    }
+                    deferredL2MismatchFallback = selected
+                } else if (hasAuthoritativeChapterHit) {
+                    return ChapterMatchResult(emptyList())
+                }
             }
         }
 
@@ -313,11 +339,16 @@ object ChapterTitleMatcher {
                 parsed.chapterNumber == targetNum
             }
             if (numberMatches.isNotEmpty()) {
-                return selectBestMatchGroup(numberMatches, target)
+                val l3Selected = selectBestMatchGroup(numberMatches, target)
+                if (l3Selected.chapters.isNotEmpty()) {
+                    if (deferredL1MismatchFallback == null || !l3Selected.granularityMismatch) {
+                        return l3Selected
+                    }
+                }
             }
         }
 
-        return ChapterMatchResult(emptyList())
+        return deferredL1MismatchFallback ?: deferredL2MismatchFallback ?: ChapterMatchResult(emptyList())
     }
 
     private fun selectBestMatchGroup(
@@ -357,12 +388,19 @@ object ChapterTitleMatcher {
             val groups = ArrayList<MutableList<Pair<ChapterCandidate, ParsedChapterTitle>>>()
             for (entry in splitCandidates) {
                 val lastGroup = groups.lastOrNull()
+                val indexDiff = if (lastGroup != null) {
+                    entry.first.index - lastGroup.last().first.index
+                } else {
+                    Int.MAX_VALUE
+                }
+                val partIncreasing = lastGroup != null &&
+                    (entry.second.splitPartIndex ?: 0) > (lastGroup.last().second.splitPartIndex ?: 0)
                 if (lastGroup != null &&
                     lastGroup.last().second.cleanCoreTitle == entry.second.cleanCoreTitle &&
                     lastGroup.last().second.chapterNumber == entry.second.chapterNumber &&
                     lastGroup.last().second.splitPartTotal == entry.second.splitPartTotal &&
                     lastGroup.last().second.splitPartIsChinese == entry.second.splitPartIsChinese &&
-                    entry.first.index - lastGroup.last().first.index <= 2 &&
+                    (indexDiff == 1 || (indexDiff <= 2 && partIncreasing)) &&
                     lastGroup.none { it.second.splitPartIndex == entry.second.splitPartIndex }
                 ) {
                     lastGroup.add(entry)
@@ -383,13 +421,25 @@ object ChapterTitleMatcher {
                     .sortedBy { it.second.splitPartIndex }
                     .take(minOf(expectedTotal, 3))
                 val isIncomplete = if (firstParsed.splitPartIsChinese) {
-                    selectedEntries.size < 2
+                    val indices = selectedEntries.mapNotNull { it.second.splitPartIndex }.toSet()
+                    indices != setOf(1, 3) && indices != setOf(1, 2, 3)
                 } else {
-                    firstParsed.splitPartTotal != null && selectedEntries.size < firstParsed.splitPartTotal
+                    val total = firstParsed.splitPartTotal
+                    if (total != null) {
+                        val indices = selectedEntries.mapNotNull { it.second.splitPartIndex }.toSet()
+                        selectedEntries.size < total || indices != (1..total).toSet()
+                    } else {
+                        false
+                    }
                 }
                 return ChapterMatchResult(
                     chapters = selectedEntries.map { it.first },
                     granularityMismatch = isIncomplete,
+                    granularityMismatchReason = if (isIncomplete) {
+                        GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS
+                    } else {
+                        GranularityMismatchReason.NONE
+                    },
                 )
             }
         }
@@ -431,7 +481,37 @@ object ChapterTitleMatcher {
             return ChapterMatchResult(listOf(best.first), granularityMismatch = false)
         }
 
-        // 若候选站点未拆节，回退到同章完整章节并标记单节/整章粒度不一致，由上层在不通过时保留待复核
+        // 若同章存在总节数不一致的分拆子章（如 2 节 vs 3 节，含缺章号或偏移章号场景），分节范围无法对齐，返回相近位置预览并标待复核
+        val mismatchedTotalCandidates = pool.filter { (_, parsed) ->
+            hasSplitTotalMismatch(
+                candidate = parsed,
+                target = target,
+                candidateHasChineseMiddle = (parsed.chapterNumber to parsed.cleanCoreTitle) in hasChineseMiddleByChapter,
+            )
+        }
+        if (mismatchedTotalCandidates.isNotEmpty()) {
+            val targetPos = splitRelativeMidpoint(
+                parsed = target,
+                hasChineseMiddle = target.splitPartIsChinese && target.splitPartIndex == 2,
+            )
+            val bestPreview = mismatchedTotalCandidates.sortedWith(
+                compareByDescending<Pair<ChapterCandidate, ParsedChapterTitle>> { (_, parsed) ->
+                    target.chapterNumber != null && parsed.chapterNumber == target.chapterNumber
+                }.thenBy { (_, parsed) ->
+                    val candHasMiddle = (parsed.chapterNumber to parsed.cleanCoreTitle) in hasChineseMiddleByChapter
+                    kotlin.math.abs(splitRelativeMidpoint(parsed, candHasMiddle) - targetPos)
+                }.thenByDescending { (_, parsed) ->
+                    parsed.splitPartIndex == target.splitPartIndex
+                }.thenByDescending { (ch, _) -> ch.index }
+            ).first()
+            return ChapterMatchResult(
+                chapters = listOf(bestPreview.first),
+                granularityMismatch = true,
+                granularityMismatchReason = GranularityMismatchReason.SPLIT_TOTAL_MISMATCH,
+            )
+        }
+
+        // 若候选站点未拆节，回退到同章完整章节并标记单节/整章粒度不一致，由上层保留待复核
         val unsplitMatches = pool.filter { it.second.splitPartIndex == null }
         if (unsplitMatches.isNotEmpty()) {
             val bestUnsplit = unsplitMatches.sortedWith(
@@ -439,13 +519,17 @@ object ChapterTitleMatcher {
                     target.chapterNumber != null && it.second.chapterNumber == target.chapterNumber
                 }.thenByDescending { it.first.index }
             ).first()
-            return ChapterMatchResult(listOf(bestUnsplit.first), granularityMismatch = true)
+            return ChapterMatchResult(
+                chapters = listOf(bestUnsplit.first),
+                granularityMismatch = true,
+                granularityMismatchReason = GranularityMismatchReason.SINGLE_VS_FULL_CHAPTER,
+            )
         }
         return ChapterMatchResult(emptyList())
     }
 
     /**
-     * 计算单节分拆匹配度：0 不匹配，1 兼容匹配（如 (上)/(下) 与 (1/2)/(2/2)），2 同序号匹配，3 完全匹配。
+     * 计算单节分拆匹配度：0 不匹配（含总节数不一致无法对齐），1 中/数字两段或三段兼容匹配，3 同样式同总节数精确匹配。
      */
     private fun splitPartMatchRank(
         candidate: ParsedChapterTitle,
@@ -454,24 +538,70 @@ object ChapterTitleMatcher {
     ): Int {
         val candIdx = candidate.splitPartIndex ?: return 0
         val targetIdx = target.splitPartIndex ?: return 0
-        if (candIdx == targetIdx) {
+
+        if (!target.splitPartIsChinese && !candidate.splitPartIsChinese) {
+            return if (candidate.splitPartTotal == target.splitPartTotal && candIdx == targetIdx) 3 else 0
+        }
+        if (target.splitPartIsChinese && candidate.splitPartIsChinese) {
+            return if (candIdx == targetIdx) 3 else 0
+        }
+        if (!target.splitPartIsChinese && candidate.splitPartIsChinese) {
+            val candTotal = if (candidateHasChineseMiddle) 3 else 2
             return when {
-                candidate.splitPartIsChinese == target.splitPartIsChinese &&
-                    candidate.splitPartTotal == target.splitPartTotal -> 3
-                candidate.splitPartTotal == target.splitPartTotal -> 2
-                else -> 1
+                target.splitPartTotal == 2 && candTotal == 2 &&
+                    ((targetIdx == 1 && candIdx == 1) || (targetIdx == 2 && candIdx == 3)) -> 1
+                target.splitPartTotal == 3 && candTotal == 3 && targetIdx == candIdx -> 1
+                else -> 0
             }
         }
-        // 兼容两段式（上/下）与（1/2 / 2/2）：parseChapterTitle 将“下”编码为 3/3
-        val targetIsChineseLast = target.splitPartIsChinese && targetIdx == 3
-        val candIsTwoPartLast = !candidate.splitPartIsChinese && candIdx == 2 && candidate.splitPartTotal == 2
-        if (targetIsChineseLast && candIsTwoPartLast) return 1
+        // target 为中文分节，candidate 为数字分节
+        return when (targetIdx) {
+            2 -> if (candidate.splitPartTotal == 3 && candIdx == 2) 1 else 0
+            1 -> if (candidate.splitPartTotal == 2 && candIdx == 1) 1 else 0
+            3 -> if (candidate.splitPartTotal == 2 && candIdx == 2) 1 else 0
+            else -> 0
+        }
+    }
 
-        val candIsChineseLast = candidate.splitPartIsChinese && candIdx == 3 && !candidateHasChineseMiddle
-        val targetIsTwoPartLast = !target.splitPartIsChinese && targetIdx == 2 && target.splitPartTotal == 2
-        if (candIsChineseLast && targetIsTwoPartLast) return 1
+    private fun hasSplitTotalMismatch(
+        candidate: ParsedChapterTitle,
+        target: ParsedChapterTitle,
+        candidateHasChineseMiddle: Boolean,
+    ): Boolean {
+        val candIdx = candidate.splitPartIndex ?: return false
+        val targetIdx = target.splitPartIndex ?: return false
+        if (candIdx <= 0 || targetIdx <= 0) return false
+        return when {
+            !target.splitPartIsChinese && !candidate.splitPartIsChinese ->
+                target.splitPartTotal != null &&
+                    candidate.splitPartTotal != null &&
+                    target.splitPartTotal != candidate.splitPartTotal
+            !target.splitPartIsChinese && candidate.splitPartIsChinese -> {
+                val candTotal = if (candidateHasChineseMiddle) 3 else 2
+                target.splitPartTotal != null && target.splitPartTotal != candTotal
+            }
+            target.splitPartIsChinese && !candidate.splitPartIsChinese -> {
+                val expectedTotal = if (targetIdx == 2) 3 else 2
+                candidate.splitPartTotal != null && candidate.splitPartTotal != expectedTotal
+            }
+            target.splitPartIsChinese && candidate.splitPartIsChinese ->
+                targetIdx == 2 && !candidateHasChineseMiddle
+            else -> false
+        }
+    }
 
-        return 0
+    private fun splitRelativeMidpoint(
+        parsed: ParsedChapterTitle,
+        hasChineseMiddle: Boolean,
+    ): Double {
+        val idx = parsed.splitPartIndex ?: return 0.5
+        if (!parsed.splitPartIsChinese) {
+            val total = (parsed.splitPartTotal ?: 2).coerceAtLeast(1)
+            return (idx - 0.5) / total.toDouble()
+        }
+        val total = if (hasChineseMiddle || idx == 2) 3 else 2
+        val effectiveIdx = if (total == 2 && idx == 3) 2 else idx
+        return (effectiveIdx - 0.5) / total.toDouble()
     }
 
     internal fun bigramDice(a: String, b: String): Float {

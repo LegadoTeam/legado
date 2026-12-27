@@ -29,6 +29,7 @@ import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.similarity.ChapterCandidate
 import io.legado.app.model.similarity.ChapterTitleMatcher
 import io.legado.app.model.similarity.ContentNormalizer
+import io.legado.app.model.similarity.GranularityMismatchReason
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
 import io.legado.app.model.similarity.SimilarityFilterItemResult
 import io.legado.app.model.similarity.SimilarityFilterStatus
@@ -314,11 +315,19 @@ class SourceSimilarityFilterService : BaseService() {
                         )
                     }
                     val done = completed.incrementAndGet()
-                    updateNotification(
-                        getString(R.string.progress_show, itemResult.source.bookSourceName, done, total),
-                        force = done == total,
-                    )
-                    SourceSimilarityFilterManager.onItemCompleted(sessionId, itemResult)
+                    if (itemResult == null) {
+                        SourceSimilarityFilterManager.onItemExcludedNonText(sessionId)
+                        updateNotification(
+                            getString(R.string.progress_show, part.bookSourceName, done, total),
+                            force = done == total,
+                        )
+                    } else {
+                        updateNotification(
+                            getString(R.string.progress_show, itemResult.source.bookSourceName, done, total),
+                            force = done == total,
+                        )
+                        SourceSimilarityFilterManager.onItemCompleted(sessionId, itemResult)
+                    }
                 }
             }
             tasks.awaitAll()
@@ -351,13 +360,13 @@ class SourceSimilarityFilterService : BaseService() {
         hostSemaphores: ConcurrentHashMap<String, Semaphore>,
         perHostLimit: Int,
         db: AppDatabase = appDb,
-    ): SimilarityFilterItemResult {
-        val (currentPart, source) = db.runInTransaction(Callable {
+    ): SimilarityFilterItemResult? {
+        val (initialPart, initialSource) = db.runInTransaction(Callable {
             val part = db.bookSourceDao.getBookSourcePart(selected.bookSourceUrl)
             val full = if (part != null) db.bookSourceDao.getBookSource(selected.bookSourceUrl) else null
             part to full
         })
-        if (currentPart == null || source == null) {
+        if (initialPart == null || initialSource == null) {
             return SimilarityFilterItemResult(
                 source = selected.copy(sourceRevision = ""),
                 status = SimilarityFilterStatus.NETWORK_OR_ERROR,
@@ -367,43 +376,42 @@ class SourceSimilarityFilterService : BaseService() {
             )
         }
 
-        val hostKey = BookSourceUrlNormalizer.extractRateLimitHostKey(source.searchUrl, source.bookSourceUrl)
-
-        // 双重保险：再次拦截非文本书源
-        if (source.bookSourceType != BookSourceType.default) {
-            return SimilarityFilterItemResult(
-                source = currentPart,
-                status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
-                benchmarkCleanLength = benchmarkCleanLen,
-                detail = "非文本书源",
-                hostKey = hostKey,
-            )
+        // 排队前/开始时已被替换为非文本书源：直接排除，不进入过滤结果，避免「全选」误禁非文本源
+        if (initialPart.bookSourceType != BookSourceType.default ||
+            initialSource.bookSourceType != BookSourceType.default
+        ) {
+            return null
         }
 
+        val initialHostKey = BookSourceUrlNormalizer.extractRateLimitHostKey(
+            initialSource.searchUrl,
+            initialSource.bookSourceUrl,
+        )
+
         // 无搜索规则且非 JS 源
-        if (!source.isJsSource() && source.searchUrl.isNullOrBlank()) {
+        if (!initialSource.isJsSource() && initialSource.searchUrl.isNullOrBlank()) {
             val detail = "无搜索规则"
             persistRecord(
                 db = db,
-                source = source,
-                selected = currentPart,
+                source = initialSource,
+                selected = initialPart,
                 benchmarkHash = benchmarkHash,
                 status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
                 detail = detail,
             )
             return SimilarityFilterItemResult(
-                source = currentPart,
+                source = initialPart,
                 status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
                 benchmarkCleanLength = benchmarkCleanLen,
                 detail = detail,
-                hostKey = hostKey,
+                hostKey = initialHostKey,
             )
         }
 
         // 增量模式复用判断（基于当前 sourceRevision + 当前阈值重算 + 内容指纹/多候选一致性校验）
         if (benchmark.incrementalOnly && cachedRecord != null &&
-            currentPart.sourceRevision.isNotEmpty() &&
-            cachedRecord.sourceRevision == currentPart.sourceRevision
+            initialPart.sourceRevision.isNotEmpty() &&
+            cachedRecord.sourceRevision == initialPart.sourceRevision
         ) {
             val cachedStatus = SimilarityFilterStatus.fromNameOrDefault(cachedRecord.status)
             val reclassified = TextSimilarity.reclassifyWithThresholds(
@@ -422,7 +430,7 @@ class SourceSimilarityFilterService : BaseService() {
             )
             if (reclassified != null) {
                 return SimilarityFilterItemResult(
-                    source = currentPart,
+                    source = initialPart,
                     status = reclassified,
                     similarity = cachedRecord.similarity,
                     jaccard = cachedRecord.jaccard,
@@ -445,19 +453,62 @@ class SourceSimilarityFilterService : BaseService() {
                         fallbackDetail = cachedRecord.detail,
                     ),
                     fromCache = true,
-                    hostKey = hostKey,
+                    hostKey = initialHostKey,
                 )
             }
         }
 
         // 按固定偏序先获取同域名信号量再获取全局信号量，消除同域名队头阻塞且无死锁风险；缓存命中与无搜索书源不占用槽位
-        val hostSem = hostSemaphores.computeIfAbsent(hostKey) { Semaphore(perHostLimit) }
+        val hostSem = hostSemaphores.computeIfAbsent(initialHostKey) { Semaphore(perHostLimit) }
         hostSem.acquire()
         return try {
             val result = run {
                 globalSemaphore.acquire()
                 try {
                     currentCoroutineContext().ensureActive()
+                    // 出队真正执行前再次回查数据库，排除排队等待期间已被替换为非文本类型或被删除的同地址源
+                    val (currentPart, source) = db.runInTransaction(Callable {
+                        val part = db.bookSourceDao.getBookSourcePart(selected.bookSourceUrl)
+                        val full = if (part != null) db.bookSourceDao.getBookSource(selected.bookSourceUrl) else null
+                        part to full
+                    })
+                    if (currentPart == null || source == null) {
+                        return@run SimilarityFilterItemResult(
+                            source = selected.copy(sourceRevision = ""),
+                            status = SimilarityFilterStatus.NETWORK_OR_ERROR,
+                            benchmarkCleanLength = benchmarkCleanLen,
+                            detail = "书源已被删除",
+                            hostKey = initialHostKey,
+                        )
+                    }
+                    if (currentPart.bookSourceType != BookSourceType.default ||
+                        source.bookSourceType != BookSourceType.default
+                    ) {
+                        return@run null
+                    }
+                    val hostKey = BookSourceUrlNormalizer.extractRateLimitHostKey(
+                        source.searchUrl,
+                        source.bookSourceUrl,
+                    )
+                    if (!source.isJsSource() && source.searchUrl.isNullOrBlank()) {
+                        val detail = "无搜索规则"
+                        persistRecord(
+                            db = db,
+                            source = source,
+                            selected = currentPart,
+                            benchmarkHash = benchmarkHash,
+                            status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
+                            detail = detail,
+                        )
+                        return@run SimilarityFilterItemResult(
+                            source = currentPart,
+                            status = SimilarityFilterStatus.UNSUPPORTED_NO_SEARCH,
+                            benchmarkCleanLength = benchmarkCleanLen,
+                            detail = detail,
+                            hostKey = hostKey,
+                        )
+                    }
+
                     val startAt = SystemClock.elapsedRealtime()
                     val deadline = startAt + benchmark.timeoutSeconds * 1000L
                     val pipelineResult = withContext(SuppressSourceNavigation + FailOnTransientHttpError) {
@@ -471,6 +522,13 @@ class SourceSimilarityFilterService : BaseService() {
                             startAt = startAt,
                             hostKey = hostKey,
                         )
+                    }
+                    // 抓取完成后再次确认未被替换为非文本源，再落库与返回结果
+                    val latestPartAfterFetch = db.bookSourceDao.getBookSourcePart(selected.bookSourceUrl)
+                    if (latestPartAfterFetch != null &&
+                        latestPartAfterFetch.bookSourceType != BookSourceType.default
+                    ) {
+                        return@run null
                     }
                     val item = pipelineResult.item
                     persistRecord(
@@ -502,7 +560,9 @@ class SourceSimilarityFilterService : BaseService() {
                 }
             }
             // 同域名释放前的轻量抖动放在全局信号量外：不占全局并发槽，取消时直接跳过进入 finally 释放 hostSem
-            delay(150L)
+            if (result != null) {
+                delay(150L)
+            }
             result
         } finally {
             hostSem.release()
@@ -746,14 +806,21 @@ class SourceSimilarityFilterService : BaseService() {
                 )
             }
 
-            is TransientHttpStatusException -> SimilarityFilterItemResult(
-                source = selected,
-                status = SimilarityFilterStatus.NETWORK_OR_ERROR,
-                benchmarkCleanLength = benchmarkCleanLen,
-                respondTime = elapsedMs,
-                detail = "HTTP ${throwable.code} 请求异常",
-                hostKey = hostKey,
-            )
+            is TransientHttpStatusException -> {
+                val detail = when (throwable.code) {
+                    401, 403, 407, 451 -> "HTTP ${throwable.code} 访问受限，保留待复核"
+                    429 -> "HTTP 429 请求限流，保留待复核"
+                    else -> "HTTP ${throwable.code} 请求异常"
+                }
+                SimilarityFilterItemResult(
+                    source = selected,
+                    status = SimilarityFilterStatus.NETWORK_OR_ERROR,
+                    benchmarkCleanLength = benchmarkCleanLen,
+                    respondTime = elapsedMs,
+                    detail = detail,
+                    hostKey = hostKey,
+                )
+            }
 
             is ScriptException -> SimilarityFilterItemResult(
                 source = selected,
@@ -886,16 +953,24 @@ class SourceSimilarityFilterService : BaseService() {
             lengthRatio = eval.lengthRatio,
             fallbackDetail = "",
         )
-        // 当单节基准命中整章目录、或整章基准仅命中残缺分节且未通过比对时，缺乏直接可比性，保留待复核不默认归为不符删除
-        val needsManualReview = matchResult.granularityMismatch &&
-            eval.status != SimilarityFilterStatus.PASSED
+        // 明确缺节、分节总数无法对齐、或单节与整章粒度不一致时，即使指标达标也一律保留待复核
+        val needsManualReview = matchResult.granularityMismatch
         val finalStatus = if (needsManualReview) {
             SimilarityFilterStatus.NETWORK_OR_ERROR
         } else {
             eval.status
         }
         val detail = if (needsManualReview) {
-            "单节与整章缺乏可比性，保留待复核 · $baseDetail"
+            val mismatchPrefix = when (matchResult.granularityMismatchReason) {
+                GranularityMismatchReason.INCOMPLETE_SPLIT_PARTS ->
+                    "章节分节不完整（缺少部分分节），保留待复核"
+                GranularityMismatchReason.SPLIT_TOTAL_MISMATCH ->
+                    "同章分节总数不一致（无法对齐分节范围），保留待复核"
+                GranularityMismatchReason.SINGLE_VS_FULL_CHAPTER,
+                GranularityMismatchReason.NONE ->
+                    "单节与整章缺乏可比性，保留待复核"
+            }
+            "$mismatchPrefix · $baseDetail"
         } else {
             baseDetail
         }
@@ -952,6 +1027,9 @@ class SourceSimilarityFilterService : BaseService() {
             val stageTimeout = min(stageCapMs, remaining)
             try {
                 return withTimeout(stageTimeout) { block() }
+            } catch (e: TransientHttpStatusException) {
+                // 访问受限(401/403/407/451)、限流(429)与临时服务错误(5xx)直接转待复核，不立即连发加重限流
+                throw e
             } catch (e: IOException) {
                 attempt++
                 if (attempt > MAX_IO_RETRIES || remainingBudget(deadline) < MIN_BUDGET_FOR_EXTRA_MS) {

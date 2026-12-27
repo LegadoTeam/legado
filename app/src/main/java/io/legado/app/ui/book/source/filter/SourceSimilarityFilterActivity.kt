@@ -72,6 +72,8 @@ class SourceSimilarityFilterActivity :
     private var lastSessionState: SimilarityFilterSessionState = SimilarityFilterSessionState()
     private var statsJob: Job? = null
     private var lastShowingResults: Boolean? = null
+    private var selectDupInProgress = false
+    private var confirmPreparing = false
 
     private val runningBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -129,6 +131,13 @@ class SourceSimilarityFilterActivity :
         if ((replacedSelection || prefillFromDraft) && !SourceSimilarityFilterManager.isRunning) {
             viewModel.showConfigForce = true
             renderUiState(lastSessionState)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!lastSessionState.running && lastSessionState.finished) {
+            viewModel.refreshNonTextExclusions(lastSessionState)
         }
     }
 
@@ -415,24 +424,54 @@ class SourceSimilarityFilterActivity :
         }
 
         binding.tvSelectDupSources.setOnClickListener {
-            val result = viewModel.selectDuplicatePassedSources(lastSessionState.results)
-            val skipNotes = buildList {
-                if (result.skippedProtected > 0) add("${result.skippedProtected} 个书架在用/需登录源")
-                if (result.skippedKeepAvailable > 0) add("${result.skippedKeepAvailable} 个每组最后可用源")
-                if (result.skippedCrossSiteAdvisory > 0) add("${result.skippedCrossSiteAdvisory} 个跨站/共用搜索域待复核源")
+            if (selectDupInProgress || lastSessionState.running || viewModel.actionInProgress.value) {
+                return@setOnClickListener
             }
-            val skipSuffix = if (skipNotes.isNotEmpty()) "（已跳过 ${skipNotes.joinToString("、")}）" else ""
-            val msg = when {
-                result.added > 0 ->
-                    "已勾选 ${result.added} 个同站重复源$skipSuffix"
-                result.totalEligible > 0 ->
-                    "所有可自动勾选的同站重复源均已勾选$skipSuffix"
-                skipNotes.isNotEmpty() ->
-                    "未自动勾选重复源$skipSuffix，可按需手动选择"
-                else ->
-                    "暂无可勾选的重复源"
-            }
-            toastOnUi(msg)
+            selectDupInProgress = true
+            viewModel.selectDuplicatePassedSourcesFresh(
+                sessionState = lastSessionState,
+                onDone = { result ->
+                    if (isFinishing || isDestroyed) return@selectDuplicatePassedSourcesFresh
+                    val skipNotes = buildList {
+                        if (result.skippedRetainedChanged > 0) {
+                            add("${result.skippedRetainedChanged} 个保留源已变更/停用的分组")
+                        }
+                        if (result.skippedStaleOrNonText > 0) {
+                            add("${result.skippedStaleOrNonText} 个已变更/非文本源")
+                        }
+                        if (result.skippedProtected > 0) add("${result.skippedProtected} 个书架在用/需登录源")
+                        if (result.skippedKeepAvailable > 0) add("${result.skippedKeepAvailable} 个每组最后可用源")
+                        if (result.skippedCrossSiteAdvisory > 0) {
+                            add("${result.skippedCrossSiteAdvisory} 个跨站/证据不足待复核源")
+                        }
+                    }
+                    val skipSuffix = if (skipNotes.isNotEmpty()) "（已跳过 ${skipNotes.joinToString("、")}）" else ""
+                    val refreshHint = if (result.skippedRetainedChanged > 0 || result.skippedStaleOrNonText > 0) {
+                        "，请重新过滤刷新"
+                    } else {
+                        ""
+                    }
+                    val msg = when {
+                        result.added > 0 ->
+                            "已勾选 ${result.added} 个同站重复源$skipSuffix$refreshHint"
+                        result.totalEligible > 0 ->
+                            "所有可自动勾选的同站重复源均已勾选$skipSuffix$refreshHint"
+                        skipNotes.isNotEmpty() ->
+                            "未自动勾选重复源$skipSuffix$refreshHint"
+                        else ->
+                            "暂无可勾选的重复源"
+                    }
+                    toastOnUi(msg)
+                },
+                onError = {
+                    if (!isFinishing && !isDestroyed) {
+                        toastOnUi("读取书源实时状态失败: ${it.localizedMessage}")
+                    }
+                },
+                onFinally = {
+                    selectDupInProgress = false
+                },
+            )
         }
 
         binding.tvSelectTabAll.setOnClickListener {
@@ -758,11 +797,11 @@ class SourceSimilarityFilterActivity :
 
     private fun refreshResultList() {
         val visible = filteredVisibleItems()
-        val hasDuplicates = lastSessionState.results.any {
-            it.status == SimilarityFilterStatus.PASSED && it.isDuplicate
+        val hasSelectableSameSiteDuplicates = lastSessionState.results.any {
+            SimilarityResultFilter.RECOMMEND_DISABLE.matches(it)
         }
         val showDupTools = !lastSessionState.running &&
-            hasDuplicates &&
+            hasSelectableSameSiteDuplicates &&
             (viewModel.activeFilter == SimilarityResultFilter.ALL ||
                 viewModel.activeFilter == SimilarityResultFilter.PASSED ||
                 viewModel.activeFilter == SimilarityResultFilter.RECOMMEND_DISABLE)
@@ -834,20 +873,24 @@ class SourceSimilarityFilterActivity :
     }
 
     private fun buildDisableRiskWarnings(
-        snapshot: ConfirmedBatchActionSnapshot,
-        allResults: List<SimilarityFilterItemResult>,
+        preview: DisableConfirmationPreview,
+        actionableTargets: List<ConfirmedBatchActionTarget>,
     ): String {
-        val targets = snapshot.targets
         val shelfCounts = viewModel.bookshelfCounts.value
-        val inShelfCount = targets.count { (shelfCounts[it.bookSourceUrl] ?: 0) > 0 }
-        val depletedClusterCount = countDepletedEnabledClusters(allResults, snapshot.targetUrls)
-        val loginCount = targets.count { it.hasLoginUrl }
+        val inShelfCount = actionableTargets.count { (shelfCounts[it.bookSourceUrl] ?: 0) > 0 }
+        val loginCount = actionableTargets.count { it.hasLoginUrl }
         val warnings = buildList {
+            if (preview.retainedChangedClusterCount > 0) {
+                add("⚠️ 注意：有 ${preview.retainedChangedClusterCount} 个通过聚类的保留源已停用、变更或转为非文本，已跳过对应分组，请重新过滤刷新！")
+            }
+            if (preview.staleTargetCount > 0) {
+                add("⚠️ 注意：有 ${preview.staleTargetCount} 个所选书源已变更、删除或转为非文本源，执行时将跳过！")
+            }
             if (inShelfCount > 0) {
                 add("⚠️ 注意：包含 $inShelfCount 个书架书籍正在使用的书源！")
             }
-            if (depletedClusterCount > 0) {
-                add("⚠️ 注意：有 $depletedClusterCount 个通过聚类在本次操作后将没有剩余启用书源！")
+            if (preview.actionableDepletedClusterCount > 0) {
+                add("⚠️ 注意：有 ${preview.actionableDepletedClusterCount} 个通过同站聚类在本次操作后将没有剩余启用书源！")
             }
             if (loginCount > 0) {
                 add("⚠️ 注意：包含 $loginCount 个需要登录的书源。")
@@ -860,6 +903,7 @@ class SourceSimilarityFilterActivity :
         expectedSessionId: Long,
         reopenConfirm: () -> Unit,
     ) {
+        if (isFinishing || isDestroyed) return
         toastOnUi("待操作书源范围已变化，请核对勾选后重新确认")
         if (!lastSessionState.running &&
             lastSessionState.sessionId == expectedSessionId &&
@@ -870,44 +914,103 @@ class SourceSimilarityFilterActivity :
     }
 
     private fun confirmDisableSelected() {
-        if (lastSessionState.running || viewModel.actionInProgress.value) return
+        if (lastSessionState.running || viewModel.actionInProgress.value || confirmPreparing) return
         val sessionSnapshotState = lastSessionState
-        val snapshot = viewModel.captureBatchActionSnapshot(sessionSnapshotState) ?: return
+        confirmPreparing = true
+        viewModel.prepareDisableConfirmation(
+            sessionState = sessionSnapshotState,
+            onReady = { preview ->
+                if (isFinishing || isDestroyed) return@prepareDisableConfirmation
+                if (preview == null) {
+                    toastOnUi("待操作书源已更新或为空，请重新过滤刷新")
+                    return@prepareDisableConfirmation
+                }
+                if (preview.nonTextRemovedCount > 0) {
+                    toastOnUi("已自动排除 ${preview.nonTextRemovedCount} 个转为非文本类型的书源")
+                }
+                if (preview.actionableTargetCount == 0) {
+                    val reason = when {
+                        preview.retainedChangedClusterCount > 0 ->
+                            "受影响分组的保留源已停用、变更或转为非文本，已跳过对应分组，请重新过滤刷新"
+                        else ->
+                            "所选书源均已变更、删除或转为非文本，请重新过滤刷新"
+                    }
+                    toastOnUi(reason)
+                    return@prepareDisableConfirmation
+                }
+                val snapshot = preview.snapshot
+                val actionableTargets = snapshot.targets.filter {
+                    it.bookSourceUrl !in preview.blockedTargetUrls
+                }
+                val skippedCount = snapshot.targets.size - actionableTargets.size
+                val message = buildString {
+                    if (skippedCount > 0) {
+                        append("将禁用 ${actionableTargets.size} 个有效书源（已选 ${snapshot.targets.size} 个，其中 $skippedCount 个因变更或保留源变化将跳过；不会删除书源）。")
+                    } else {
+                        append("将禁用已勾选的 ${actionableTargets.size} 个书源（不会删除书源）。")
+                    }
+                    append(buildSelectionBreakdown(actionableTargets))
+                    append(buildDisableRiskWarnings(preview, actionableTargets))
+                }
 
-        val message = buildString {
-            append("将禁用已勾选的 ${snapshot.targets.size} 个书源（不会删除书源）。")
-            append(buildSelectionBreakdown(snapshot.targets))
-            append(buildDisableRiskWarnings(snapshot, sessionSnapshotState.results))
-        }
-
-        alert(title = "确认仅禁用书源", message = message) {
-            positiveButton("确认仅禁用") {
-                viewModel.disableSelected(
-                    snapshot = snapshot,
-                    onScopeChanged = {
-                        handleBatchScopeChanged(snapshot.sessionId, ::confirmDisableSelected)
-                    },
-                    onDone = { result ->
-                        toastOnUi(formatBatchActionToast("禁用", result))
-                    },
-                    onError = { toastOnUi("禁用书源失败: ${it.localizedMessage}") },
-                )
-            }
-            noButton()
-        }
+                alert(title = "确认仅禁用书源", message = message) {
+                    positiveButton("确认仅禁用") {
+                        viewModel.disableSelected(
+                            snapshot = snapshot,
+                            onScopeChanged = {
+                                handleBatchScopeChanged(snapshot.sessionId, ::confirmDisableSelected)
+                            },
+                            onDone = { result ->
+                                if (!isFinishing && !isDestroyed) {
+                                    toastOnUi(formatBatchActionToast("禁用", result))
+                                }
+                            },
+                            onError = {
+                                if (!isFinishing && !isDestroyed) {
+                                    toastOnUi("禁用书源失败: ${it.localizedMessage}")
+                                }
+                            },
+                        )
+                    }
+                    noButton()
+                }
+            },
+            onError = {
+                if (!isFinishing && !isDestroyed) {
+                    toastOnUi("校验书源实时状态失败: ${it.localizedMessage}")
+                }
+            },
+            onFinally = {
+                confirmPreparing = false
+            },
+        )
     }
 
     private fun formatBatchActionToast(
         actionLabel: String,
         result: RevisionCheckedBatchResult,
     ): String {
-        return when {
-            result.skippedCount == 0 ->
-                "已$actionLabel ${result.succeededCount} 个书源"
-            result.succeededCount == 0 ->
-                "未$actionLabel 书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
-            else ->
-                "已$actionLabel ${result.succeededCount} 个书源，已跳过 ${result.skippedCount} 个已变更、无有效版本或不存在的书源，请重新过滤"
+        if (result.skippedCount == 0) {
+            return "已$actionLabel ${result.succeededCount} 个书源"
+        }
+        val reasons = buildList {
+            if (result.skippedRetainedChangedUrls.isNotEmpty()) {
+                add("${result.skippedRetainedChangedUrls.size} 个保留源已停用/变更的分组书源")
+            }
+            if (result.skippedNonTextUrls.isNotEmpty()) {
+                add("${result.skippedNonTextUrls.size} 个已转为非文本的书源")
+            }
+            val otherSkipped = result.skippedChangedUrls.size +
+                result.skippedInvalidRevisionUrls.size +
+                result.skippedMissingUrls.size
+            if (otherSkipped > 0) {
+                add("$otherSkipped 个已变更/不存在的书源")
+            }
+        }.joinToString("、")
+        return if (result.succeededCount == 0) {
+            "未$actionLabel 书源，已跳过 $reasons，请重新过滤刷新"
+        } else {
+            "已$actionLabel ${result.succeededCount} 个书源，已跳过 $reasons，请重新过滤刷新"
         }
     }
 
@@ -939,12 +1042,19 @@ class SourceSimilarityFilterActivity :
                 append("字数 ${item.candidateCleanLength}/${item.benchmarkCleanLength}")
                 append(String.format(" (%.2fx)", item.lengthRatio))
                 append(" · 耗时 ${item.respondTime}ms")
-                if (item.status == SimilarityFilterStatus.PASSED && item.duplicateClusterSize > 1) {
+                if (item.status == SimilarityFilterStatus.PASSED &&
+                    (item.isDuplicate || item.confirmedSameSiteClusterSize > 1)
+                ) {
                     append("\n聚类 #${item.duplicateClusterId} · ")
                     if (item.isDuplicate) {
                         append(item.duplicateHint)
                     } else {
-                        append(getString(R.string.similarity_filter_cluster_best_badge, item.duplicateClusterSize))
+                        append(
+                            getString(
+                                R.string.similarity_filter_cluster_best_badge,
+                                item.confirmedSameSiteClusterSize,
+                            )
+                        )
                     }
                 }
             }

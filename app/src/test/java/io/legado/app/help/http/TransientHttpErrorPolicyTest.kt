@@ -17,9 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TransientHttpErrorPolicyTest {
 
     @Test
-    fun `classifies 408 429 and 5xx as transient while leaving 2xx 403 and 404 unchanged`() {
+    fun `classifies 401 403 407 408 429 451 and 5xx as transient or restricted while leaving 2xx 3xx and 404 unchanged`() {
+        assertTrue(isTransientHttpErrorCode(401))
+        assertTrue(isTransientHttpErrorCode(403))
+        assertTrue(isTransientHttpErrorCode(407))
         assertTrue(isTransientHttpErrorCode(408))
         assertTrue(isTransientHttpErrorCode(429))
+        assertTrue(isTransientHttpErrorCode(451))
         assertTrue(isTransientHttpErrorCode(500))
         assertTrue(isTransientHttpErrorCode(502))
         assertTrue(isTransientHttpErrorCode(503))
@@ -27,8 +31,58 @@ class TransientHttpErrorPolicyTest {
 
         assertFalse(isTransientHttpErrorCode(200))
         assertFalse(isTransientHttpErrorCode(302))
-        assertFalse(isTransientHttpErrorCode(403))
         assertFalse(isTransientHttpErrorCode(404))
+    }
+
+    @Test
+    fun `local 403 then 200 fails as access restricted under strict context and recovers on retry`() = runBlocking {
+        val return403 = AtomicBoolean(true)
+        var requestCount = 0
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                requestCount++
+                return if (return403.get()) {
+                    newFixedLengthResponse(
+                        Response.Status.FORBIDDEN,
+                        "text/html; charset=utf-8",
+                        "<html><body>403 Forbidden</body></html>",
+                    )
+                } else {
+                    newFixedLengthResponse(
+                        Response.Status.OK,
+                        "text/html; charset=utf-8",
+                        "<html><body><div class='book'>示例小说</div></body></html>",
+                    )
+                }
+            }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.listeningPort}/search"
+            val client = OkHttpClient()
+
+            withContext(FailOnTransientHttpError) {
+                try {
+                    val res = client.newCallStrResponse(retry = 0) { url(url) }
+                    checkTransientHttpError(res)
+                    fail("Expected TransientHttpStatusException on 403")
+                } catch (e: TransientHttpStatusException) {
+                    assertEquals(403, e.code)
+                }
+            }
+            assertEquals(1, requestCount)
+
+            return403.set(false)
+            withContext(FailOnTransientHttpError) {
+                val res = client.newCallStrResponse(retry = 0) { url(url) }
+                checkTransientHttpError(res)
+                assertEquals(200, res.code())
+                assertTrue(res.body.orEmpty().contains("示例小说"))
+            }
+            assertEquals(2, requestCount)
+        } finally {
+            server.stop()
+        }
     }
 
     @Test
