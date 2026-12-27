@@ -1,6 +1,7 @@
 package io.legado.app.help.http
 
 import kotlinx.coroutines.currentCoroutineContext
+import okhttp3.Response
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 
@@ -55,5 +56,16 @@ internal suspend fun checkTransientHttpError(response: StrResponse) {
     val code = response.code()
     if (isTransientHttpErrorCode(code)) {
         throw TransientHttpStatusException(code, response.url, response.message())
+    }
+}
+
+internal suspend fun checkTransientHttpError(response: Response) {
+    if (currentCoroutineContext()[FailOnTransientHttpError] == null) return
+    val code = response.code
+    if (isTransientHttpErrorCode(code)) {
+        val url = response.request.url.toString()
+        val message = response.message
+        response.close()
+        throw TransientHttpStatusException(code, url, message)
     }
 }

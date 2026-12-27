@@ -3,16 +3,27 @@ package io.legado.app.help.http
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.model.similarity.SimilarityFilterStatus
 import io.legado.app.model.similarity.TextSimilarity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.ContinuationInterceptor
 
 class TransientHttpErrorPolicyTest {
 
@@ -227,6 +238,59 @@ class TransientHttpErrorPolicyTest {
         withContext(SubRequestConcurrencyLimit(2)) {
             assertEquals(2, resolveSubRequestConcurrency(3))
             assertEquals(1, resolveSubRequestConcurrency(1))
+        }
+    }
+
+    @Test
+    fun `checkTransientHttpError for raw Response throws only under FailOnTransientHttpError`() = runBlocking {
+        fun build403Response(): okhttp3.Response = okhttp3.Response.Builder()
+            .request(Request.Builder().url("http://127.0.0.1/search").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .body("403 Forbidden".toResponseBody(null))
+            .build()
+
+        // 普通阅读上下文不拦截原始 Response
+        val normalRes = build403Response()
+        checkTransientHttpError(normalRes)
+        assertEquals(403, normalRes.code)
+        normalRes.close()
+
+        // 严格过滤上下文拦截原始 403 Response（覆盖 type=hex 字节路径）
+        val strictRes = build403Response()
+        withContext(FailOnTransientHttpError) {
+            try {
+                checkTransientHttpError(strictRes)
+                fail("Expected TransientHttpStatusException on raw 403 Response")
+            } catch (e: TransientHttpStatusException) {
+                assertEquals(403, e.code)
+            }
+        }
+    }
+
+    @Test
+    fun `stripping ContinuationInterceptor before runBlocking avoids single-thread pool deadlock while preserving policy elements`() = runBlocking {
+        val singleThread = Executors.newFixedThreadPool(1).asCoroutineDispatcher()
+        try {
+            val result = withContext(singleThread + FailOnTransientHttpError + SubRequestConcurrencyLimit(1)) {
+                withTimeout(3_000L) {
+                    val blockingContext = coroutineContext.minusKey(ContinuationInterceptor)
+                    runBlocking(blockingContext) {
+                        val effectiveConcurrency = resolveSubRequestConcurrency(3)
+                        val strictEnabled = coroutineContext[FailOnTransientHttpError] != null
+                        val items = listOf("a", "b").asFlow()
+                            .flowOn(Dispatchers.IO)
+                            .toList()
+                        Triple(effectiveConcurrency, strictEnabled, items)
+                    }
+                }
+            }
+            assertEquals(1, result.first)
+            assertTrue(result.second)
+            assertEquals(listOf("a", "b"), result.third)
+        } finally {
+            singleThread.close()
         }
     }
 }

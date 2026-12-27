@@ -23,8 +23,11 @@ import io.legado.app.ui.book.source.filter.computeDuplicateSelection
 import io.legado.app.ui.book.source.filter.evaluateDisableConfirmationPreview
 import io.legado.app.ui.book.source.filter.isBatchActionSnapshotStillValid
 import io.legado.app.ui.book.source.filter.isNeedsManualReview
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +39,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1231,6 +1235,369 @@ class SourceSimilarityRevisionAndRestoreTest {
             assertFalse(run2.fromCache)
             assertEquals(SimilarityFilterStatus.PASSED, run2.status)
             assertEquals(2, searchHits.get())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun singleThreadPureJsSourceAjaxAllAndAjaxTestAllDoNotDeadlockAndHonorSingleConcurrency() = runBlocking {
+        val db = openDb()
+        val hits = AtomicInteger(0)
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                hits.incrementAndGet()
+                val cur = inFlight.incrementAndGet()
+                while (true) {
+                    val prev = maxInFlight.get()
+                    if (cur <= prev || maxInFlight.compareAndSet(prev, cur)) break
+                }
+                try {
+                    Thread.sleep(250L)
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "ok-${session.uri}")
+            }
+        }
+        server.start()
+        val prevThreadCount = AppConfig.threadCount
+        AppConfig.threadCount = 3
+        val singleThreadDispatcher = Executors.newFixedThreadPool(1).asCoroutineDispatcher()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            val jsSource = BookSource(
+                bookSourceUrl = baseUrl,
+                bookSourceName = "Pure JS AjaxAll Source",
+                mainJs = """
+                    function search(key, page) {
+                        java.ajaxAll(["$baseUrl/a1", "$baseUrl/a2"]);
+                        java.ajaxTestAll(["$baseUrl/t1", "$baseUrl/t2"], 3000);
+                        return [];
+                    }
+                """.trimIndent(),
+            )
+            db.bookSourceDao.insert(jsSource)
+            val part = db.bookSourceDao.getBookSourcePart(baseUrl)!!
+            val service = SourceSimilarityFilterService()
+            val benchmark = SimilarityFilterBenchmark(
+                bookName = "青石河谷纪事",
+                chapterTitle = "第2章 归途",
+                rawContent = buildSampleChapterBody(),
+                concurrency = 1,
+                perHostLimit = 1,
+                timeoutSeconds = 5,
+                incrementalOnly = false,
+            )
+
+            // 复用与服务 concurrency=1 相同的单线程调度器，验证不死锁且并发峰值严格为 1
+            val result = withContext(singleThreadDispatcher) {
+                withTimeout(5_000L) {
+                    service.evaluateOneSource(
+                        selected = part,
+                        benchmark = benchmark,
+                        benchmarkHash = benchmark.benchmarkHash,
+                        benchmarkClean = benchmark.normalizedContent.cleanText,
+                        benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                        cachedRecord = null,
+                        globalSemaphore = Semaphore(1),
+                        hostSemaphores = ConcurrentHashMap(),
+                        perHostLimit = 1,
+                        db = db,
+                    )!!
+                }
+            }
+            assertEquals(SimilarityFilterStatus.BOOK_NOT_FOUND, result.status)
+            assertEquals("单线程纯 JS 源 ajaxAll + ajaxTestAll 应完整执行全部 4 个请求", 4, hits.get())
+            assertEquals("单线程过滤下 JS 批量请求并发峰值不得超过 1", 1, maxInFlight.get())
+        } finally {
+            singleThreadDispatcher.close()
+            AppConfig.threadCount = prevThreadCount
+            server.stop()
+        }
+    }
+
+    @Test
+    fun hexTypedSearchUrlWithRetryOn403RoutesToNeedsReviewAndRecoversOnIncrementalRun() = runBlocking {
+        val db = openDb()
+        val failWith403 = AtomicBoolean(true)
+        val searchHits = AtomicInteger(0)
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri == "/search") {
+                    searchHits.incrementAndGet()
+                    if (failWith403.get()) {
+                        return newFixedLengthResponse(
+                            Response.Status.FORBIDDEN,
+                            "text/html; charset=utf-8",
+                            "<html><body>403 Forbidden</body></html>",
+                        )
+                    }
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/octet-stream",
+                        "ok-bytes",
+                    )
+                }
+                return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "404")
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            val hexSource = buildLocalSource(baseUrl, "Hex Search Source").copy(
+                searchUrl = """$baseUrl/search?q={{key}},{"type":"hex","retry":2}""",
+            )
+            db.bookSourceDao.insert(hexSource)
+            val part = db.bookSourceDao.getBookSourcePart(baseUrl)!!
+            val service = SourceSimilarityFilterService()
+            val benchmark = SimilarityFilterBenchmark(
+                bookName = "青石河谷纪事",
+                chapterTitle = "第2章 归途",
+                rawContent = buildSampleChapterBody(),
+                timeoutSeconds = 15,
+                incrementalOnly = false,
+            )
+
+            // Run 1：type=hex 遇 403 必须在字节转换前识别受限状态并停止重试，落待复核而非搜不到书
+            val run1 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark,
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = null,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertEquals(SimilarityFilterStatus.NETWORK_OR_ERROR, run1.status)
+            assertFalse(run1.status.isContentMismatch)
+            assertEquals(1, searchHits.get())
+
+            // Run 2（增量）：服务端恢复 200 后，不得复用缓存，必须重新发起第 2 次请求
+            failWith403.set(false)
+            val cached = db.sourceSimilarityFilterRecordDao
+                .getByBenchmarkHash(benchmark.benchmarkHash)
+                .single { it.bookSourceUrl == baseUrl }
+            val run2 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark.copy(incrementalOnly = true),
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = cached,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertFalse(run2.fromCache)
+            assertEquals(SimilarityFilterStatus.BOOK_NOT_FOUND, run2.status)
+            assertEquals(2, searchHits.get())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun paginationPromptOnlySecondSplitPartRoutesToNeedsReviewAndRecoversOnIncrementalRun() = runBlocking {
+        val db = openDb()
+        val fullBody = buildSampleChapterBody()
+        val firstHalf = fullBody.take(fullBody.length / 2)
+        val secondHalf = fullBody.substring(fullBody.length / 2)
+        val secondPartPromptOnly = AtomicBoolean(true)
+
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val html = when (session.uri) {
+                    "/search" -> """
+                        <html><body>
+                          <div class="item">
+                            <a class="name" href="/book/1">青石河谷纪事</a>
+                            <span class="author">示例作者</span>
+                          </div>
+                        </body></html>
+                    """.trimIndent()
+                    "/book/1" -> """
+                        <html><body>
+                          <ul class="toc">
+                            <li><a href="/ch/1">第2章 归途(1/2)</a></li>
+                            <li><a href="/ch/2">第2章 归途(2/2)</a></li>
+                          </ul>
+                        </body></html>
+                    """.trimIndent()
+                    "/ch/1" -> """<html><body><div class="content">$firstHalf</div></body></html>"""
+                    "/ch/2" -> {
+                        val body = if (secondPartPromptOnly.get()) "本章未完，请点击下一页继续阅读" else secondHalf
+                        """<html><body><div class="content">$body</div></body></html>"""
+                    }
+                    else -> "<html><body>404</body></html>"
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            db.bookSourceDao.insert(buildLocalSource(baseUrl, "Pagination Prompt Split Source"))
+            val part = db.bookSourceDao.getBookSourcePart(baseUrl)!!
+            val service = SourceSimilarityFilterService()
+            val benchmark = SimilarityFilterBenchmark(
+                bookName = "青石河谷纪事",
+                author = "示例作者",
+                chapterTitle = "第2章 归途",
+                rawContent = fullBody,
+                timeoutSeconds = 15,
+                incrementalOnly = false,
+            )
+
+            // Run 1：第二节仅为「本章未完，请点击下一页继续阅读」-> 完整清洗为空节并转待复核
+            val run1 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark,
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = null,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertEquals(SimilarityFilterStatus.NETWORK_OR_ERROR, run1.status)
+            assertTrue(isNeedsManualReview(run1))
+            assertTrue(run1.matchedChapterTitle.contains("缺节"))
+            assertEquals(benchmark.normalizedContent.cleanLength / 2, run1.candidateCleanLength)
+
+            // Run 2（增量）：服务端恢复第二节真实正文 -> 重查并通过
+            secondPartPromptOnly.set(false)
+            val cached = db.sourceSimilarityFilterRecordDao
+                .getByBenchmarkHash(benchmark.benchmarkHash)
+                .single { it.bookSourceUrl == baseUrl }
+            val run2 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark.copy(incrementalOnly = true),
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = cached,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertFalse(run2.fromCache)
+            assertEquals(SimilarityFilterStatus.PASSED, run2.status)
+            assertTrue(run2.similarity >= 0.99f)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun incompleteSingleSplitPartReturningEmptyBodyRoutesToNeedsReviewAndRecoversOnIncrementalRun() = runBlocking {
+        val db = openDb()
+        val fullBody = buildSampleChapterBody()
+        val firstHalf = fullBody.take(fullBody.length / 2)
+        val secondHalf = fullBody.substring(fullBody.length / 2)
+        val brokenIncomplete = AtomicBoolean(true)
+
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val html = when (session.uri) {
+                    "/search" -> """
+                        <html><body>
+                          <div class="item">
+                            <a class="name" href="/book/1">青石河谷纪事</a>
+                            <span class="author">示例作者</span>
+                          </div>
+                        </body></html>
+                    """.trimIndent()
+                    "/book/1" -> if (brokenIncomplete.get()) {
+                        """
+                            <html><body>
+                              <ul class="toc">
+                                <li><a href="/ch/1">第2章 归途(1/2)</a></li>
+                              </ul>
+                            </body></html>
+                        """.trimIndent()
+                    } else {
+                        """
+                            <html><body>
+                              <ul class="toc">
+                                <li><a href="/ch/1">第2章 归途(1/2)</a></li>
+                                <li><a href="/ch/2">第2章 归途(2/2)</a></li>
+                              </ul>
+                            </body></html>
+                        """.trimIndent()
+                    }
+                    "/ch/1" -> if (brokenIncomplete.get()) {
+                        """<html><body><div class="content"></div></body></html>"""
+                    } else {
+                        """<html><body><div class="content">$firstHalf</div></body></html>"""
+                    }
+                    "/ch/2" -> """<html><body><div class="content">$secondHalf</div></body></html>"""
+                    else -> "<html><body>404</body></html>"
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            db.bookSourceDao.insert(buildLocalSource(baseUrl, "Empty Incomplete Split Source"))
+            val part = db.bookSourceDao.getBookSourcePart(baseUrl)!!
+            val service = SourceSimilarityFilterService()
+            val benchmark = SimilarityFilterBenchmark(
+                bookName = "青石河谷纪事",
+                author = "示例作者",
+                chapterTitle = "第2章 归途",
+                rawContent = fullBody,
+                timeoutSeconds = 15,
+                incrementalOnly = false,
+            )
+
+            // Run 1：目录仅有 (1/2) 且该节为空（触发 ContentEmptyException）-> 归入待复核而非确定字数不符
+            val run1 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark,
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = null,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertEquals(SimilarityFilterStatus.NETWORK_OR_ERROR, run1.status)
+            assertFalse(run1.status.isContentMismatch)
+            assertTrue(isNeedsManualReview(run1))
+
+            // Run 2（增量）：补齐两节正常正文后增量重查必须通过
+            brokenIncomplete.set(false)
+            val cached = db.sourceSimilarityFilterRecordDao
+                .getByBenchmarkHash(benchmark.benchmarkHash)
+                .single { it.bookSourceUrl == baseUrl }
+            val run2 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchmark.copy(incrementalOnly = true),
+                benchmarkHash = benchmark.benchmarkHash,
+                benchmarkClean = benchmark.normalizedContent.cleanText,
+                benchmarkCleanLen = benchmark.normalizedContent.cleanLength,
+                cachedRecord = cached,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )!!
+            assertFalse(run2.fromCache)
+            assertEquals(SimilarityFilterStatus.PASSED, run2.status)
+            assertTrue(run2.similarity >= 0.99f)
         } finally {
             server.stop()
         }

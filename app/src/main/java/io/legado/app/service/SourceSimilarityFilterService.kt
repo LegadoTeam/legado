@@ -143,13 +143,13 @@ class SourceSimilarityFilterService : BaseService() {
                     } else {
                         val targetSid = if (activeSessionId > 0L) activeSessionId else sessionId
                         if (targetSid > 0L) {
-                            SourceSimilarityFilterManager.onSessionFinished(targetSid, cancelled = true)
+                            SourceSimilarityFilterManager.onSessionFinishedAsync(targetSid, cancelled = true)
                         }
                         stopSelf(startId)
                     }
                 } else if (filterJob?.isCompleted != false) {
                     if (activeSessionId == 0L && sessionId > 0L) {
-                        SourceSimilarityFilterManager.onSessionFinished(sessionId, cancelled = true)
+                        SourceSimilarityFilterManager.onSessionFinishedAsync(sessionId, cancelled = true)
                     }
                     stopSelf(startId)
                 }
@@ -193,7 +193,7 @@ class SourceSimilarityFilterService : BaseService() {
         if (sid > 0L && SourceSimilarityFilterManager.state.value.running &&
             SourceSimilarityFilterManager.state.value.sessionId == sid
         ) {
-            SourceSimilarityFilterManager.onSessionFinished(sid, cancelled = true)
+            SourceSimilarityFilterManager.onSessionFinishedAsync(sid, cancelled = true)
         }
     }
 
@@ -337,14 +337,24 @@ class SourceSimilarityFilterService : BaseService() {
         filterJob = job
         job.invokeOnCompletion { cause ->
             val wasCancelled = cancelledByUser || cause is CancellationException
-            lifecycleScope.launch(Dispatchers.Main.immediate) {
-                if (abortedInvalidInput.get()) {
-                    SourceSimilarityFilterManager.onSessionStartDenied(sessionId)
-                } else {
-                    SourceSimilarityFilterManager.onSessionFinished(sessionId, cancelled = wasCancelled)
+            if (abortedInvalidInput.get()) {
+                SourceSimilarityFilterManager.onSessionStartDenied(sessionId)
+                lifecycleScope.launch(Dispatchers.Main.immediate) {
+                    if (activeSessionId == sessionId) {
+                        stopSelf(latestStartId)
+                    }
                 }
-                if (activeSessionId == sessionId) {
-                    stopSelf(latestStartId)
+            } else {
+                // 在后台线程完成去重聚类后再回主线程 stopSelf，避免大合集结束/取消时阻塞主线程
+                SourceSimilarityFilterManager.onSessionFinishedAsync(
+                    sessionId = sessionId,
+                    cancelled = wasCancelled,
+                ) {
+                    lifecycleScope.launch(Dispatchers.Main.immediate) {
+                        if (activeSessionId == sessionId) {
+                            stopSelf(latestStartId)
+                        }
+                    }
                 }
             }
         }
@@ -927,8 +937,8 @@ class SourceSimilarityFilterService : BaseService() {
                     )
                 }
             } catch (e: ContentEmptyException) {
-                // 多分节中单节为空时保留其他分节正文并按缺节归入待复核；单章为空仍按正文为空处理
-                if (matched.size > 1) "" else throw e
+                // 多分节或已知分节不完整/未对齐（如目录仅含 (1/2)）时，空正文不按确定字数不符落库，继续走待复核分支允许恢复后增量重查
+                if (matched.size > 1 || matchResult.granularityMismatch) "" else throw e
             }
             fetchedParts.add(matchItem.title to partContent)
         }

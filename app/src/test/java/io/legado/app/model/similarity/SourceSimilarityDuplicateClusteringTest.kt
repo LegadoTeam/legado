@@ -16,6 +16,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
+import kotlin.system.measureTimeMillis
 
 class SourceSimilarityDuplicateClusteringTest {
 
@@ -693,5 +695,277 @@ class SourceSimilarityDuplicateClusteringTest {
         assertEquals(setOf("https://other.test/c"), txResult.succeededUrls)
         assertEquals(setOf("https://site2.test/b"), txResult.skippedRetainedChangedUrls)
         assertFalse("https://site1.test/b" in disabledUrls)
+    }
+
+    @Test
+    fun `indexed clustering matches brute-force reference on randomized mixed hosts fingerprints and ties`() {
+        val rng = Random(20261227L)
+        val baseFps = LongArray(15) { rng.nextLong() }
+        val items = ArrayList<SimilarityFilterItemResult>(180)
+        for (idx in 0 until 180) {
+            val hostBucket = idx % 25
+            val sourceHost = if (idx % 19 == 0) "" else "site-$hostBucket.example"
+            val searchHost = when (idx % 7) {
+                0 -> ""
+                1 -> "shared-search-${idx % 4}.example"
+                2 -> "alt-search-$hostBucket.example"
+                else -> sourceHost.ifEmpty { "search-$idx.example" }
+            }
+            val baseFp = baseFps[idx % baseFps.size]
+            val fp: Long? = when (idx % 10) {
+                0 -> null
+                1, 2 -> baseFp // 精确相同指纹（测试去重平局决胜）
+                3 -> baseFp xor (1L shl (idx % 64)) // Hamming 1
+                4 -> baseFp xor (1L shl (idx % 32)) xor (1L shl (32 + idx % 32)) // Hamming 2
+                5 -> baseFp xor (1L shl 0) xor (1L shl 20) xor (1L shl 45) // Hamming 3
+                6 -> baseFp xor (1L shl 0) xor (1L shl 16) xor (1L shl 32) xor (1L shl 48) // Hamming 4 (不匹配)
+                else -> rng.nextLong()
+            }
+            val url = if (sourceHost.isEmpty()) "custom://source-$idx" else "https://$sourceHost/path/$idx"
+            items.add(
+                makeItem(
+                    url = url,
+                    name = "源-$idx",
+                    similarity = 0.70f + (idx % 30) * 0.01f,
+                    respondTime = 50L + (idx % 11) * 20L,
+                    hostKey = searchHost,
+                    fingerprint = fp,
+                    enabled = idx % 4 != 0,
+                )
+            )
+        }
+
+        val actual = SourceSimilarityFilterManager.annotateDuplicatePassedSources(items)
+        val reference = bruteForceAnnotateReference(items)
+
+        assertEquals(reference.size, actual.size)
+        for (i in reference.indices) {
+            assertEquals("Mismatch at index $i (${reference[i].source.bookSourceUrl})", reference[i], actual[i])
+        }
+
+        // 同时验证 maxHammingDistance = 4 的回退路径与参考实现完全一致
+        val actualDist4 = SourceSimilarityFilterManager.annotateDuplicatePassedSources(items, maxHammingDistance = 4)
+        val refDist4 = bruteForceAnnotateReference(items, maxHammingDistance = 4)
+        assertEquals(refDist4, actualDist4)
+    }
+
+    @Test
+    fun `indexed clustering scales to 5000 distinct and 5000 identical items well within budget`() {
+        val rng = Random(42L)
+        val distinct5000 = List(5000) { idx ->
+            makeItem(
+                url = "https://site-$idx.example",
+                name = "Site $idx",
+                similarity = 0.75f + (idx % 25) * 0.01f,
+                respondTime = 100L + (idx % 500),
+                hostKey = "search-$idx.example",
+                fingerprint = rng.nextLong(),
+            )
+        }
+        // 预热 JIT
+        SourceSimilarityFilterManager.annotateDuplicatePassedSources(distinct5000.take(80))
+
+        var distinctOut: List<SimilarityFilterItemResult> = emptyList()
+        val distinctMs = measureTimeMillis {
+            distinctOut = SourceSimilarityFilterManager.annotateDuplicatePassedSources(distinct5000)
+        }
+        assertEquals(5000, distinctOut.size)
+        assertTrue("5000 独立源聚类耗时过长: ${distinctMs}ms", distinctMs < 1_000L)
+
+        // 全同指纹极端场景（5000 个不同站点返回相同单章指纹）同样保持近线性耗时
+        val sameFp = 0x1234_5678_9ABC_DEF0L
+        val identical5000 = List(5000) { idx ->
+            makeItem(
+                url = "https://mirror-$idx.example",
+                name = "Mirror $idx",
+                similarity = 0.90f,
+                respondTime = 100L + idx,
+                hostKey = "mirror-$idx.example",
+                fingerprint = sameFp,
+            )
+        }
+        var identicalOut: List<SimilarityFilterItemResult> = emptyList()
+        val identicalMs = measureTimeMillis {
+            identicalOut = SourceSimilarityFilterManager.annotateDuplicatePassedSources(identical5000)
+        }
+        assertEquals(5000, identicalOut.size)
+        assertEquals(1, identicalOut.count { !it.isDuplicate })
+        assertEquals(4999, identicalOut.count { it.isDuplicate && it.duplicateMatchReason == DuplicateMatchReason.CONTENT_FINGERPRINT })
+        assertTrue("5000 同指纹源聚类耗时过长: ${identicalMs}ms", identicalMs < 1_000L)
+
+        // 5000 条共用占位标识域名（如 github.com#0..4999）但 searchHost 各异同样保持近线性耗时
+        val sharedPlaceholder5000 = List(5000) { idx ->
+            makeItem(
+                url = "https://placeholder.example/repo#$idx",
+                name = "Placeholder $idx",
+                similarity = 0.85f,
+                respondTime = 100L + (idx % 200),
+                hostKey = "search-host-$idx.example",
+                fingerprint = rng.nextLong(),
+            )
+        }
+        val placeholderMs = measureTimeMillis {
+            val out = SourceSimilarityFilterManager.annotateDuplicatePassedSources(sharedPlaceholder5000)
+            assertEquals(5000, out.size)
+        }
+        assertTrue("5000 同占位域名不同搜索域聚类耗时过长: ${placeholderMs}ms", placeholderMs < 1_000L)
+    }
+
+    private fun bruteForceAnnotateReference(
+        items: List<SimilarityFilterItemResult>,
+        maxHammingDistance: Int = TextSimilarity.DEFAULT_SIMHASH_MAX_HAMMING_DISTANCE,
+    ): List<SimilarityFilterItemResult> {
+        data class RefCluster(
+            var id: Int,
+            val leader: SimilarityFilterItemResult,
+            val leaderSourceHost: String,
+            val leaderSearchHost: String,
+            var confirmedSize: Int = 1,
+            var totalSize: Int = 1,
+            var absorbed: Boolean = false,
+            var parent: RefCluster? = null,
+        ) {
+            fun root(): RefCluster {
+                var c = this
+                while (c.parent != null) c = c.parent!!
+                return c
+            }
+        }
+        data class RefEntry(
+            val item: SimilarityFilterItemResult,
+            val cluster: RefCluster,
+            val peer: SimilarityFilterItemResult,
+            val reason: DuplicateMatchReason,
+        )
+        fun compatible(a: String, b: String) = a.isEmpty() || b.isEmpty() || a == b
+        fun adv(item: SimilarityFilterItemResult, leader: SimilarityFilterItemResult) = when {
+            leader.source.enabled && !item.source.enabled -> "已停用"
+            leader.similarity > item.similarity -> "相似度较低"
+            leader.respondTime < item.respondTime -> "响应较慢"
+            else -> ""
+        }
+
+        val sorted = items.filter { it.status == SimilarityFilterStatus.PASSED }.sortedWith(
+            compareByDescending<SimilarityFilterItemResult> { it.source.enabled }
+                .thenByDescending { it.similarity }
+                .thenBy { it.respondTime }
+                .thenBy { it.source.bookSourceUrl }
+        )
+        val clusters = ArrayList<RefCluster>()
+        val assigned = HashMap<String, RefEntry>()
+        for (item in sorted) {
+            val url = item.source.bookSourceUrl
+            val fp = item.contentFingerprint
+            val srcHost = BookSourceUrlNormalizer.extractHttpHost(url).orEmpty()
+            val searchHost = item.hostKey
+            var matched: RefCluster? = null
+            var reason = DuplicateMatchReason.NONE
+            if (srcHost.isNotEmpty()) {
+                if (fp != null) {
+                    var bestDist = maxHammingDistance + 1
+                    for (c in clusters) {
+                        if (c.leaderSourceHost != srcHost || !compatible(searchHost, c.leaderSearchHost)) continue
+                        val lfp = c.leader.contentFingerprint ?: continue
+                        val d = TextSimilarity.hammingDistance(fp, lfp)
+                        if (d <= maxHammingDistance && d < bestDist) {
+                            bestDist = d
+                            matched = c
+                        }
+                    }
+                    if (matched != null) reason = DuplicateMatchReason.CONTENT_AND_HOST
+                }
+                if (matched == null) {
+                    matched = clusters.firstOrNull { c ->
+                        c.leaderSourceHost == srcHost &&
+                            compatible(searchHost, c.leaderSearchHost) &&
+                            (fp == null || c.leader.contentFingerprint == null)
+                    }
+                    if (matched != null) reason = DuplicateMatchReason.SAME_HOST
+                }
+            }
+            if (matched != null) {
+                matched.confirmedSize++
+                matched.totalSize++
+                assigned[url] = RefEntry(item, matched, matched.leader, reason)
+            } else {
+                val nc = RefCluster(clusters.size + 1, item, srcHost, searchHost)
+                clusters.add(nc)
+                assigned[url] = RefEntry(item, nc, item, DuplicateMatchReason.NONE)
+            }
+        }
+        for (i in clusters.indices) {
+            val c = clusters[i]
+            if (c.absorbed || c.confirmedSize != 1) continue
+            val fp = c.leader.contentFingerprint
+            var earlier: RefCluster? = null
+            var reason = DuplicateMatchReason.NONE
+            if (fp != null) {
+                var bestDist = maxHammingDistance + 1
+                for (j in 0 until i) {
+                    val e = clusters[j]
+                    val efp = e.leader.contentFingerprint ?: continue
+                    val d = TextSimilarity.hammingDistance(fp, efp)
+                    if (d <= maxHammingDistance && d < bestDist) {
+                        bestDist = d
+                        earlier = e
+                    }
+                }
+                if (earlier != null) reason = DuplicateMatchReason.CONTENT_FINGERPRINT
+            }
+            if (earlier == null && c.leaderSourceHost.isNotEmpty()) {
+                for (j in 0 until i) {
+                    if (clusters[j].leaderSourceHost == c.leaderSourceHost) {
+                        earlier = clusters[j]
+                        reason = DuplicateMatchReason.SAME_HOST_ADVISORY
+                        break
+                    }
+                }
+            }
+            if (earlier == null && c.leaderSearchHost.isNotEmpty()) {
+                for (j in 0 until i) {
+                    if (clusters[j].leaderSearchHost == c.leaderSearchHost) {
+                        earlier = clusters[j]
+                        reason = DuplicateMatchReason.SHARED_SEARCH_HOST
+                        break
+                    }
+                }
+            }
+            if (earlier != null) {
+                val root = earlier.root()
+                c.absorbed = true
+                c.parent = root
+                root.totalSize++
+                assigned[c.leader.source.bookSourceUrl] = RefEntry(c.leader, root, earlier.leader, reason)
+            }
+        }
+        var nextId = 1
+        for (c in clusters) if (!c.absorbed) c.id = nextId++
+        return items.map { item ->
+            val e = if (item.status == SimilarityFilterStatus.PASSED) assigned[item.source.bookSourceUrl] else null
+            if (e == null) item else {
+                val isDup = e.reason != DuplicateMatchReason.NONE
+                val leaderUrl = if (isDup) e.peer.source.bookSourceUrl else ""
+                val leaderName = if (isDup) e.peer.source.bookSourceName.ifBlank { leaderUrl } else ""
+                val a = if (isDup) adv(e.item, e.peer) else ""
+                val hint = when (e.reason) {
+                    DuplicateMatchReason.NONE -> ""
+                    DuplicateMatchReason.CONTENT_AND_HOST -> if (a.isNotEmpty()) "同站内容重复（$a，保留 $leaderName）" else "同站内容重复（保留 $leaderName）"
+                    DuplicateMatchReason.CONTENT_FINGERPRINT -> "跨站单章相似·待复核（代表 $leaderName）"
+                    DuplicateMatchReason.SHARED_SEARCH_HOST -> "共用搜索域·待复核（代表 $leaderName）"
+                    DuplicateMatchReason.SAME_HOST_ADVISORY -> if (a.isNotEmpty()) "同标识域名·待复核（$a，代表 $leaderName）" else "同标识域名·待复核（代表 $leaderName）"
+                    DuplicateMatchReason.SAME_HOST -> if (a.isNotEmpty()) "同站重复（$a，保留 $leaderName）" else "同站重复（保留 $leaderName）"
+                }
+                item.copy(
+                    duplicateHint = hint,
+                    isDuplicate = isDup,
+                    duplicateClusterId = e.cluster.id,
+                    duplicateClusterSize = e.cluster.totalSize,
+                    confirmedSameSiteClusterSize = if (e.reason.isAdvisoryReview) 1 else e.cluster.confirmedSize,
+                    duplicateMatchReason = e.reason,
+                    duplicateOfSourceUrl = leaderUrl,
+                    duplicateOfSourceName = leaderName,
+                )
+            }
+        }
     }
 }

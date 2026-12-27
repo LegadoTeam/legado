@@ -36,8 +36,24 @@ object ContentNormalizer {
     private val whitespaceRegex = Regex("[\\s\\u3000\\u00A0\\u200B-\\u200D\\uFEFF]+")
     private val urlLineRegex = Regex("https?://\\S+|www\\.[a-zA-Z0-9-]+\\.[a-zA-Z]{2,}", RegexOption.IGNORE_CASE)
 
+    /**
+     * 独立整行分页/未完提示（如「本章未完，请点击下一页继续阅读」），不含句中换行分隔的正文。
+     */
+    private val standalonePaginationLineRegex = Regex(
+        "^[（(\\[【\\s]*(?:本章未完|本节未完|未完待续|精彩内容未完)[^。！？!\\n]{0,24}" +
+            "(?:下一页|下页|翻页|继续阅读|点击|精彩继续|敬请期待)[^。！？!\\n]{0,16}" +
+            "[。！!？?~…\\s]*[）)\\]】\\s]*$"
+    )
+
     val defaultAdPatterns: List<Regex> = listOf(
-        Regex("本章未完.*?(下一页|继续阅读|点击)"),
+        // 行内分页/未完提示短语：连续吞并完整提示词组（不提前停在「点击」），同时保留同一行前后真正正文
+        Regex(
+            "[（(\\[【]?(?:本章未完|本节未完|未完待续|精彩内容未完)" +
+                "(?:[，,、：:；;“”\"'「」『』\\[\\]()（）\\s]*" +
+                "(?:请点击|点击|请翻页|翻页|请翻到|翻到|请跳转|跳转|请进入|进入|请继续阅读|继续阅读|" +
+                "下一页|下页|此处|这里|下方的?|上方的?|屏幕|页面|按钮|链接|精彩继续|后面更精彩|阅读后续|敬请期待|支持正版|无弹窗|免费阅读))+" +
+                "[。！!？?~…]*[）)\\]】]?"
+        ),
         Regex("^(?:请记住本站域名|最新章节请访问|手机版阅读网址|天才一秒记住|一秒记住).*"),
         Regex("^(ps|p\\.s\\.|作者有话说|求月票|求订阅|求推荐票|求打赏|感谢.*?(打赏|月票|推荐))[:：\\s].*", RegexOption.IGNORE_CASE),
         Regex("[（(](?:求月票|求订阅|求推荐票|求追读|求收藏|未完待续)[^）)]{0,20}[）)]$"),
@@ -242,8 +258,11 @@ object ContentNormalizer {
         val half = fullWidthToHalfWidth(line)
         val compact = whitespaceRegex.replace(half, " ").trim()
         if (compact.isEmpty()) return ""
-        // 整行是网址或站点广告直接剔除
+        // 整行是网址、站点广告或独立分页提示直接剔除
         if (urlLineRegex.containsMatchIn(compact) && compact.length < 80) {
+            return ""
+        }
+        if (standalonePaginationLineRegex.matches(compact)) {
             return ""
         }
         var current = compact
@@ -251,15 +270,18 @@ object ContentNormalizer {
             current = pattern.replace(current, "").trim()
             if (current.isEmpty()) return ""
         }
-        // 兼容繁体防盗/站点占位行（如「請記住本站域名」）：仅在繁简不同时以简体副本校验广告正则
-        val simplified = toSimplified(current)
-        if (simplified != current) {
-            var simplifiedCurrent = simplified
+        // 兼容繁体及简繁混排防盗/站点占位行与分页提示（对原始 compact 的简体副本整体校验，防止混排被半截剥离）
+        val simplifiedCompact = toSimplified(compact)
+        if (simplifiedCompact != compact) {
+            if (standalonePaginationLineRegex.matches(simplifiedCompact)) {
+                return ""
+            }
+            var simplifiedCurrent = simplifiedCompact
             for (pattern in adPatterns) {
                 simplifiedCurrent = pattern.replace(simplifiedCurrent, "").trim()
                 if (simplifiedCurrent.isEmpty()) return ""
             }
-            if (simplifiedCurrent != simplified) {
+            if (simplifiedCurrent != simplifiedCompact && simplifiedCurrent.length < current.length) {
                 return simplifiedCurrent
             }
         }

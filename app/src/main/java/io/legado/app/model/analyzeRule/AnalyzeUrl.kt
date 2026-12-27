@@ -713,7 +713,9 @@ class AnalyzeUrl(
         getByteArrayIfDataUri()?.let {
             return it
         }
-        return getResponseAwait().body.bytes()
+        val response = getResponseAwait()
+        checkTransientHttpError(response)
+        return response.body.bytes()
     }
 
     fun getByteArray(): ByteArray {
@@ -729,7 +731,9 @@ class AnalyzeUrl(
         getByteArrayIfDataUri()?.let {
             return ByteArrayInputStream(it)
         }
-        return getResponseAwait().body.byteStream()
+        val response = getResponseAwait()
+        checkTransientHttpError(response)
+        return response.body.byteStream()
     }
 
     fun getInputStream(): InputStream {

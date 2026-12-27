@@ -65,6 +65,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toStringArray
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
@@ -92,6 +93,7 @@ import java.util.SimpleTimeZone
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import androidx.core.net.toUri
@@ -174,6 +176,13 @@ interface JsExtensions : JsEncodeUtils {
             getSourceNavigationContext()
 
     /**
+     * 用于在 JS 同步桥接里调用 `runBlocking`：移除原调度器以避免单线程工作池自我阻塞死锁，
+     * 同时保留 Job（取消/超时）、受限状态检查、分页并发上限与导航抑制标记。
+     */
+    private val blockingContext: CoroutineContext
+        get() = context.minusKey(ContinuationInterceptor)
+
+    /**
      * 访问网络,返回String
      */
     fun ajax(url: Any): String? {
@@ -204,13 +213,13 @@ interface JsExtensions : JsEncodeUtils {
         return ajaxAll(urlList, false)
     }
     fun ajaxAll(urlList: Array<String>, skipRateLimit: Boolean): Array<StrResponse> {
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
             urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),
-                    coroutineContext = coroutineContext
+                    coroutineContext = currentCoroutineContext()
                 )
                 analyzeUrl.getStrResponseAwait(skipRateLimit = skipRateLimit)
             }.flowOn(IO).toList().toTypedArray()
@@ -224,13 +233,13 @@ interface JsExtensions : JsEncodeUtils {
         return ajaxTestAll(urlList, timeout, false)
     }
     fun ajaxTestAll(urlList: Array<String>, timeout: Int, skipRateLimit: Boolean): Array<StrResponse> {
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
             urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),
-                    coroutineContext = coroutineContext,
+                    coroutineContext = currentCoroutineContext(),
                     callTimeout = timeout.toLong()
                 )
                 analyzeUrl.getStrResponseAwait(isTest = true, skipRateLimit = skipRateLimit)
@@ -297,7 +306,7 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webView must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,
@@ -331,7 +340,7 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webViewGetSource must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,
@@ -367,7 +376,7 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webViewGetOverrideUrl must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,

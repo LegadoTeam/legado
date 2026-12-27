@@ -432,4 +432,73 @@ class TextSimilarityTest {
         assertTrue(traditionalAdSecond.hasEmptySplitPart)
         assertEquals(listOf("第2章 归途(2/2)"), traditionalAdSecond.emptyCleanPartTitles)
     }
+
+    @Test
+    fun `pagination prompt cleaning strips standalone and inline prompts without losing real prose`() {
+        val part1Text = "青石河谷中部偏南是青石河与两条支流交汇的冲积平原肥沃河谷孕育了密布城镇与商路".repeat(8)
+
+        // 整行分页提示必须彻底清空（不得残余「下一页继续阅读」7 字）
+        val standalone = ContentNormalizer.normalize(
+            "本章未完，请点击下一页继续阅读",
+            toSimplified = { it },
+        )
+        assertEquals("", standalone.cleanText)
+        assertEquals("", standalone.bodyWithoutTitle)
+
+        val bracketed = ContentNormalizer.normalize(
+            "（本章未完，请点击下一页继续阅读！）",
+            toSimplified = { it },
+        )
+        assertEquals("", bracketed.cleanText)
+
+        val traditional = ContentNormalizer.normalize(
+            "本章未完，請點擊下一頁繼續閱讀",
+            toSimplified = {
+                it.replace("請點擊下一頁繼續閱讀", "请点击下一页继续阅读")
+            },
+        )
+        assertEquals("", traditional.cleanText)
+
+        // 同一行含真正正文 + 尾随分页提示：仅剔除完整分页提示，保留正文
+        val inlineTrailing = ContentNormalizer.normalize(
+            "青石河谷夜色渐深，守军仍在城头警戒。本章未完，请点击下一页继续阅读！",
+            toSimplified = { it },
+        )
+        assertEquals("青石河谷夜色渐深守军仍在城头警戒", inlineTrailing.cleanText)
+        assertFalse(inlineTrailing.bodyWithoutTitle.contains("下一页"))
+        assertFalse(inlineTrailing.bodyWithoutTitle.contains("继续阅读"))
+
+        // 同一行前后均有真正正文，中间夹分页提示：前后正文均保留
+        val inlineMiddle = ContentNormalizer.normalize(
+            "青石河谷夜色渐深。本章未完，请点击下一页继续阅读。林远转身离去。",
+            toSimplified = { it },
+        )
+        assertEquals("青石河谷夜色渐深林远转身离去", inlineMiddle.cleanText)
+
+        // 简繁混排行内分页提示同样完整剥除并保留正文
+        val inlineMixedTrad = ContentNormalizer.normalize(
+            "青石河谷夜色渐深。本章未完，请点击下一頁繼續閱讀",
+            toSimplified = { it.replace("下一頁繼續閱讀", "下一页继续阅读") },
+        )
+        assertEquals("青石河谷夜色渐深", inlineMixedTrad.cleanText)
+
+        // 非分页提示的正常对话不得误删
+        val realProse = ContentNormalizer.normalize(
+            "林远说道：本章未完，请大家明日再来。",
+            toSimplified = { it },
+        )
+        assertEquals("林远说道本章未完请大家明日再来", realProse.cleanText)
+
+        // 两节目录中第二节仅含「本章未完，请点击下一页继续阅读」必须判定缺节
+        val splitPrompt = ContentNormalizer.aggregateChapterParts(
+            parts = listOf(
+                "第2章 归途(1/2)" to part1Text,
+                "第2章 归途(2/2)" to "本章未完，请点击下一页继续阅读",
+            ),
+            toSimplified = { it },
+        )
+        assertTrue(splitPrompt.hasEmptySplitPart)
+        assertEquals(listOf("第2章 归途(2/2)"), splitPrompt.emptyCleanPartTitles)
+        assertEquals(part1Text.length, splitPrompt.combinedClean.length)
+    }
 }
