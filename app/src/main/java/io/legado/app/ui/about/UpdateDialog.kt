@@ -105,7 +105,7 @@ class UpdateDialog() : BaseDialogFragment(R.layout.dialog_update) {
                     R.id.menu_ignore_version -> {
                         LocalConfig.ignoreUpdateVersion = arguments?.getString("newVersion")
                         toastOnUi(R.string.ignore_this_version)
-                        dismiss()
+                        dismissWithMenu()
                     }
                 }
                 return@setOnMenuItemClickListener true
@@ -156,6 +156,12 @@ class UpdateDialog() : BaseDialogFragment(R.layout.dialog_update) {
             mirrors = mirrors, expectedSize = arguments?.getLong("size") ?: 0L
         )
         toastOnUi(R.string.download_start)
+        dismissWithMenu()
+    }
+
+    private fun dismissWithMenu() {
+        // 先移除菜单窗口，再关闭它依附的更新对话框。
+        binding.toolBar.dismissPopupMenus()
         dismiss()
     }
 

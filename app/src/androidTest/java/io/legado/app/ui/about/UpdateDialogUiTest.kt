@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.View
 import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -115,12 +116,17 @@ class UpdateDialogUiTest {
                         alternateMirrorDownloadUrl = "${base}cgu/$name",
                         size = apk.length()
                     ))
+                    var popup: View? = null
                     if (label == null) {
                         onView(withId(R.id.btn_beta_update)).inRoot(isDialog()).perform(click())
                     } else {
                         onView(withContentDescription(androidx.appcompat.R.string.abc_action_menu_overflow_description))
                             .inRoot(isDialog()).perform(click())
                         val option = onView(withText(label)).inRoot(isPlatformPopup())
+                        option.check { view, failure ->
+                            if (failure != null) throw failure
+                            popup = checkNotNull(view).rootView
+                        }
                         if (label == "GIGU CDN") {
                             option.check(matches(withText(label)))
                             instrumentation.waitForIdleSync()
@@ -164,6 +170,12 @@ class UpdateDialogUiTest {
                         }
                         check(SystemClock.elapsedRealtime() < deadline) { "No result for $name, requests=$requests" }
                         SystemClock.sleep(100)
+                    }
+                    if (label != null) scenario.onActivity {
+                        assertFalse(
+                            "Update menu remained attached after $label",
+                            checkNotNull(popup).isAttachedToWindow
+                        )
                     }
                     assertEquals(expected, requests.toList())
                 }
