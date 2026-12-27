@@ -12,6 +12,7 @@ import io.legado.app.help.http.text
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.CoroutineScope
+import okhttp3.OkHttpClient
 import splitties.init.appCtx
 
 @Keep
@@ -22,10 +23,10 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         get() = AppConst.appInfo.appVariant.takeUnless { it == AppVariant.UNKNOWN }
             ?: AppVariant.OFFICIAL
 
-    private suspend fun getLatestRelease(): List<AppReleaseInfo> {
+    internal suspend fun getLatestRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
         val lastReleaseUrl =
             "https://api.github.com/repos/LegadoTeam/legado/releases?per_page=30"
-        val res = okHttpClient.newCallResponse {
+        val res = client.newCallResponse {
             url(lastReleaseUrl)
         }
         if (!res.isSuccessful) {
@@ -44,8 +45,8 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             .sortedByDescending { it.createdAt }
     }
 
-    private suspend fun getBetaRelease(): List<AppReleaseInfo> {
-        val res = okHttpClient.newCallResponse {
+    internal suspend fun getBetaRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
+        val res = client.newCallResponse {
             url("https://api.github.com/repos/LegadoTeam/legado/releases/tags/beta")
         }
         if (!res.isSuccessful) {

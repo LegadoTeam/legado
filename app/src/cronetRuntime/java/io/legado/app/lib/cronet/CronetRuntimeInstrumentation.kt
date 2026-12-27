@@ -255,9 +255,11 @@ class CronetRuntimeInstrumentation : Instrumentation() {
                 "componentBytes=${storage.sumOf { it.length() }}\nnativeMtime=${native.lastModified()}\n" +
                 "nativeFile=${native.canonicalPath}\n" +
                 File("/proc/self/maps").readLines().filter { it.contains(nativeName) }.joinToString("\n"))
+            val bookSource = verifyBookSourceRequests(engine)
+            val updates = verifyUpdateRequests(engine)
             RssImageRuntimeRegression.verify(this)
             val rssVideo = RssVideoRuntimeRegression.verify(this)
-            return "$version; rssVideo=$rssVideo; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
+            return "$version; $bookSource; $updates; rssVideo=$rssVideo; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
                 "dnsAttempts=$dnsAttempts; uid=${android.os.Process.myUid()}; " +
                 "webDav=authenticated,encoded-paths,cronet-first,on-off-on; " +
                 "firstInstallFailures=$firstInstallFailures; " +

@@ -13,8 +13,10 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.lib.dialogs.SelectItem
+import io.legado.app.model.AudioPlay
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.audio.ImmersiveListenState
 import io.legado.app.utils.GSON
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.buildMainHandler
@@ -22,7 +24,6 @@ import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicLong
 
@@ -164,7 +165,7 @@ class TTSReadAloudService : BaseReadAloudService() {
                 val paragraphText = unit.text
                 val firstOffset = if (i == startSpeak) startParagraphPos else 0
                 val text = paragraphText.substring(firstOffset)
-                if (text.matches(AppPattern.notReadAloudRegex)) continue
+                if (text.isBlank() || text.matches(AppPattern.notReadAloudRegex)) continue
                 var chunkStart = unit.chapterPosition + firstOffset
                 val textEnd = chunkStart + text.length
                 // Range-less engines can follow the next punctuation without advancing the paragraph.
@@ -199,14 +200,33 @@ class TTSReadAloudService : BaseReadAloudService() {
             }
             LogUtils.d(TAG, "朗读内容添加完成")
             if (!isAddedText && isCurrentPlayback(sessionId)) {
-                playStop()
-                val stoppedSessionId = playbackSessionId.get()
-                delay(1000)
-                if (stoppedSessionId == playbackSessionId.get()) nextChapter(auto = true)
+                // 空队列兜底：不能在被取消的朗读协程里 delay + nextChapter——
+                // playStop() 会把本协程一起取消，delay 之后的推进跑不到，服务留在无声卡死。
+                // 切到主线程处理器按会话守卫收尾；中间静音章照常往后走，只有单章循环且本章
+                // 从头就无可读内容时才终止，避免回本章空转。
+                callbackHandler.post {
+                    if (!isCurrentPlayback(sessionId)) return@post
+                    playStop()
+                    if (chapterHasReadableText || !shouldStopOnEmptyChapter()) {
+                        nextChapter(auto = true)
+                    } else {
+                        stopSelf()
+                    }
+                }
             }
         }.onError {
             AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)
         }
+    }
+
+    /** 本章无可读内容时，是否应当终止：单章循环本章立即停；列表/随机连续静音走完一轮才停。 */
+    private fun shouldStopOnEmptyChapter(): Boolean {
+        if (!immersiveListenActive) return false
+        if (ImmersiveListenState.playMode == AudioPlay.PlayMode.SINGLE_LOOP) return true
+        val chapterCount = ReadBook.simulatedChapterSize
+        if (chapterCount <= 0) return false
+        // 列表循环/随机模式连续静音走完一轮即终止，不重复计算随机目标
+        return consecutiveSilentChapters >= chapterCount
     }
 
     private fun playParagraphQueue(sessionId: Long) {

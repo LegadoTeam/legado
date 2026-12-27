@@ -45,7 +45,9 @@ internal suspend fun refreshBookResources(
         val preparedImages = images.withIndex().associate { (index, src) ->
             currentCoroutineContext().ensureActive()
             val bytes = BookHelp.fetchImage(source, book, src)
-            if (bytes == null || !BookHelp.checkImage(bytes)) throw NoStackTraceException("刷新图片失败：$src")
+            if (bytes == null || !BookHelp.checkImage(bytes, verifyHeif = true)) {
+                throw NoStackTraceException("刷新图片失败：$src")
+            }
             src to File(staging, "image-$index").apply { writeBytes(bytes) }
         }
         return withContext(Main) {

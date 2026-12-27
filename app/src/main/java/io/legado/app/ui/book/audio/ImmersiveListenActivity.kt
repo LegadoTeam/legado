@@ -106,8 +106,9 @@ class ImmersiveListenActivity :
     override val binding by viewBinding(ActivityAudioPlayBinding::inflate)
     private val speedControlPopup by lazy { ImmersiveSpeedPopup(this) { upSpeedDisplay() } }
     private val subtitlePager: AudioSubtitlePager by lazy {
-        AudioSubtitlePager(binding.playerPager) { index ->
-            seekToParagraphIndex(index)
+        AudioSubtitlePager(binding.playerPager) { displayIndex ->
+            val raw = displayToRaw.getOrNull(displayIndex) ?: return@AudioSubtitlePager
+            seekToParagraphIndex(raw)
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -119,10 +120,18 @@ class ImmersiveListenActivity :
     private var menuCustomBtn: MenuItem? = null
     private var subtitleKey: String? = null
     private var currentParagraphs: List<TextParagraph> = emptyList()
+    private var displayToRaw: List<Int> = emptyList()
+    private var rawToDisplay: IntArray = IntArray(0)
     private var currentSpeechParagraph = -1
+    private var lastValidParagraph = -1
+    /** 圆形歌词与完整列表共用的定位锚点（原始段下标），停止/结束时回退到上次有效段。 */
+    private var anchorParagraph = -1
     private var lyricPositioned = false
     private var lyricSnapPending = false
     private var pendingSeekParagraph = -1
+    /** 进度条/百分比独立的跳转冻结：与歌词 snap 状态解耦，到达目标段即解除，短超时兜底。 */
+    private var barSeekPending = false
+    private var barPendingParagraph = -1
     private var dragPercentView: TextView? = null
     private var dragStartProgress = -1
     private var dragStartY = 0f
@@ -138,22 +147,23 @@ class ImmersiveListenActivity :
     }
     private val updateDragPercent = object : Runnable {
         override fun run() {
-            val last = currentParagraphs.lastIndex.coerceAtLeast(0)
+            // 手势起点、边界、位移都在显示行号空间计算，最后一步才映射回原始段算百分比
+            val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
             if (currentParagraphs.isNotEmpty()) {
                 val center = lyricCenterLine()
                 val dy = dragStartY - lastDragY
                 val trustCenter = center >= 0 && when (dragBoundary) {
                     -1 -> dy >= 0 || center <= 1
-                    1 -> dy <= 0 || center >= last - 1
+                    1 -> dy <= 0 || center >= lastDisplay - 1
                     else -> true
                 }
                 if (trustCenter) {
                     val entry = lyricViewX.getLyricEntryList().getOrNull(center)
-                    dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
-                        .coerceIn(0, last)
+                    val display = entry?.let { (it.time / 1000L).toInt() } ?: center
+                    dragLineIndex = display.coerceIn(0, lastDisplay)
                     dragBoundary = when (dragLineIndex) {
                         0 -> -1
-                        last -> 1
+                        lastDisplay -> 1
                         else -> 0
                     }
                 } else {
@@ -161,16 +171,16 @@ class ImmersiveListenActivity :
                     val lineHeight = 50f + 24f.dpToPx()
                     val linesMoved = ((dragStartY - lastDragY) / lineHeight)
                         .roundToInt()
-                        .coerceIn(-last, last)
+                        .coerceIn(-lastDisplay, lastDisplay)
                     val target = dragStartLine + linesMoved
-                    dragLineIndex = target.coerceIn(0, last)
+                    dragLineIndex = target.coerceIn(0, lastDisplay)
                     dragBoundary = when {
                         target <= 0 -> -1
-                        target >= last -> 1
+                        target >= lastDisplay -> 1
                         else -> 0
                     }
                 }
-                dragPercentView?.text = "${paragraphPercent(dragLineIndex)}%"
+                dragPercentView?.text = "${paragraphPercent(rawDisplayIndex(dragLineIndex))}%"
             }
             if (dragPercentView?.isVisible == true) {
                 lyricViewX.removeCallbacks(this)
@@ -311,11 +321,9 @@ class ImmersiveListenActivity :
         }
         subtitlePager.onPageChanged = { showingList ->
             if (!showingList) {
-                // 切回封面页时清除拖拽横线与百分比，并直接重置 LyricViewX 的时间线，
-                // 避免 ACTION_CANCEL 后其内置横线还要等 3 秒才消失
+                // 切回封面页：结束拖拽态并清掉横线/百分比，再归位到当前锚点；
+                // 不再重载歌词——重载会把库重置回首行，章末停住后应停在末行而不是顶部
                 hideDragPercentImmediately()
-                val entries = lyricViewX.getLyricEntryList()
-                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
                 lyricViewX.post { forceLyricToCurrent() }
             }
         }
@@ -388,9 +396,12 @@ class ImmersiveListenActivity :
                 adjustProgress = false
                 // 段落数超过 100 时多个段落回显同一百分比，没移动滑块就松手要保留原段
                 if (seekBar.progress == dragStartProgress) {
-                    val percent = paragraphPercent(currentSpeechParagraph)
-                    binding.playerProgress.progress = percent
-                    binding.tvDurTime.text = "$percent%"
+                    // 回显锚点与刷新进度共用 anchorParagraph；停止态当前段为 -1，不能参与百分比计算
+                    val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+                    val percent = if (anchor != null) paragraphPercent(anchor) else 0
+                    if (seekBar.progress != percent) seekBar.progress = percent
+                    val percentText = "$percent%"
+                    if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
                     return
                 }
                 seekToParagraph(seekBar.progress)
@@ -453,13 +464,14 @@ class ImmersiveListenActivity :
                     dragStartY = event.y
                     lastDragY = event.y
                     val center = lyricCenterLine()
+                    val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
                     if (center >= 0) {
                         val entry = lyricViewX.getLyricEntryList().getOrNull(center)
-                        dragLineIndex = (entry?.let { (it.time / 1000L).toInt() } ?: center)
-                            .coerceIn(0, currentParagraphs.lastIndex.coerceAtLeast(0))
+                        val display = entry?.let { (it.time / 1000L).toInt() } ?: center
+                        dragLineIndex = display.coerceIn(0, lastDisplay)
                         dragBoundary = when (dragLineIndex) {
                             0 -> -1
-                            currentParagraphs.lastIndex.coerceAtLeast(0) -> 1
+                            lastDisplay -> 1
                             else -> 0
                         }
                     } else if (dragLineIndex < 0) {
@@ -685,6 +697,7 @@ class ImmersiveListenActivity :
 
     /**
      * 从正文自然段构造字幕，只保留小说文本文字，去掉评论、图片气泡与首行缩进。
+     * 纯图片/HTML/表格/段评占位段从字幕中剔除；章首段与标题段强制保留作为入口行。
      */
     private fun cleanParagraphText(paragraph: TextParagraph): String {
         return paragraph.textLines.asSequence()
@@ -697,10 +710,35 @@ class ImmersiveListenActivity :
             .trimEnd()
     }
 
+    private fun buildSubtitleRows(paragraphs: List<TextParagraph>): List<SubtitleRow> {
+        val rows = ArrayList<SubtitleRow>(paragraphs.size)
+        paragraphs.forEachIndexed { index, paragraph ->
+            val cleaned = cleanParagraphText(paragraph)
+            val isTitle = paragraph.textLines.any { it.isTitle }
+            val purePlaceholder = cleaned.isBlank() && paragraph.textLines.all {
+                it.isImage || it.isHtml || it.isTableRow || it.isReviewTitle
+            }
+            val keep = !purePlaceholder || index == 0 || isTitle
+            // 入口行只给标题和空白占位行；普通正文首段不标入口，保留波纹与当前朗读高亮
+            if (keep) rows.add(SubtitleRow(index, cleaned, isEntry = isTitle || cleaned.isBlank()))
+        }
+        return rows
+    }
+
+    private data class SubtitleRow(
+        val paragraphIndex: Int,
+        val text: String,
+        val isEntry: Boolean,
+    )
+
     private fun refreshSubtitleAndProgress() {
         val textChapter = ReadBook.curTextChapter
         val paragraphs = textChapter?.getParagraphs(false).orEmpty()
-        val cleaned = paragraphs.map(::cleanParagraphText)
+        val rows = buildSubtitleRows(paragraphs)
+        displayToRaw = rows.map { it.paragraphIndex }
+        rawToDisplay = IntArray(paragraphs.size) { -1 }
+        rows.forEachIndexed { display, row -> rawToDisplay[row.paragraphIndex] = display }
+        val cleaned = rows.map { it.text }
         val key = listOfNotNull(
             ReadBook.book?.bookUrl,
             textChapter?.chapter?.url,
@@ -708,25 +746,76 @@ class ImmersiveListenActivity :
             cleaned.firstOrNull()?.take(12),
             cleaned.lastOrNull()?.take(12),
         ).joinToString("|")
+        if (key != subtitleKey) {
+            lastValidParagraph = -1
+            barSeekPending = false
+            barPendingParagraph = -1
+            lyricViewX.removeCallbacks(clearBarSeek)
+        }
         currentParagraphs = paragraphs
         currentSpeechParagraph = if (paragraphs.isEmpty()) {
             -1
         } else {
             val pos = BaseReadAloudService.readAloudChapterStart
-            paragraphs.indexOfFirst { pos in it.chapterIndices }
-                .takeIf { it >= 0 }
-                ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
+            if (pos < 0) {
+                // 位置失效（停止/结束）：沿用同章上次有效段，不能回顶到第 0 段
+                -1
+            } else {
+                paragraphs.indexOfFirst { pos in it.chapterIndices }
+                    .takeIf { it >= 0 }
+                    ?: paragraphs.indexOfLast { it.chapterPosition <= pos }.coerceAtLeast(0)
+            }
         }
+        // 点击字幕/松手跳转后、尚未播到目标段期间，忽略中间段落回写，避免进度条与百分比来回闪动
+        val snapping = lyricSnapPending && pendingSeekParagraph >= 0 &&
+            currentSpeechParagraph != pendingSeekParagraph
+        if (currentSpeechParagraph >= 0 && !snapping) lastValidParagraph = currentSpeechParagraph
+
+        val running = BaseReadAloudService.isRun
+        val anchorRaw = when {
+            snapping && pendingSeekParagraph in paragraphs.indices -> pendingSeekParagraph
+            currentSpeechParagraph >= 0 -> currentSpeechParagraph
+            lastValidParagraph in paragraphs.indices -> lastValidParagraph
+            paragraphs.isNotEmpty() -> 0
+            else -> -1
+        }
+        // 进度条/百分比独立冻结：播到目标段（或其后首个可读段）即解除；未到期间不被中间段回写
+        if (barSeekPending) {
+            val arrived = barPendingParagraph in paragraphs.indices &&
+                currentSpeechParagraph >= 0 && currentSpeechParagraph >= barPendingParagraph
+            if (arrived) {
+                barSeekPending = false
+                barPendingParagraph = -1
+                lyricViewX.removeCallbacks(clearBarSeek)
+            }
+        }
+        val barAnchor = when {
+            barSeekPending && barPendingParagraph in paragraphs.indices -> barPendingParagraph
+            anchorRaw >= 0 -> anchorRaw
+            else -> -1
+        }
+        anchorParagraph = barAnchor
+        val anchorDisplay = when {
+            anchorParagraph < 0 -> -1
+            rawToDisplay[anchorParagraph] >= 0 -> rawToDisplay[anchorParagraph]
+            else -> displayToRaw.indexOfLast { it <= anchorParagraph }.takeIf { it >= 0 } ?: -1
+        }
+
         // 跳转期间忽略中间朗读进度，避免高亮在列表中乱跳；到达目标段后再平滑定位
         if (!lyricSnapPending || currentSpeechParagraph == pendingSeekParagraph) {
             subtitlePager.setActiveIndex(
-                currentSpeechParagraph,
+                anchorDisplay,
                 scrollToActive = lyricSnapPending,
+                showHighlight = running,
             )
         }
-        val percent = paragraphPercent(currentSpeechParagraph)
-        if (!adjustProgress) binding.playerProgress.progress = percent
-        binding.tvDurTime.text = "$percent%"
+        val percent = paragraphPercent(barAnchor)
+        // 拖动中不写回滑块与百分比，松手后再回显；数值相同不重绘
+        if (!adjustProgress) {
+            if (binding.playerProgress.progress != percent) binding.playerProgress.progress = percent
+            val percentText = "$percent%"
+            if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
+        }
         binding.tvAllTime.text = "100%"
         if (key != subtitleKey) {
             subtitleKey = key
@@ -734,16 +823,16 @@ class ImmersiveListenActivity :
             dragLineIndex = -1
             dragBoundary = 0
             hideDragPercentImmediately()
-            loadSubtitles(cleaned, key)
-        } else if (lyricOn && currentSpeechParagraph >= 0) {
+            loadSubtitles(rows, key)
+        } else if (lyricOn && anchorDisplay >= 0) {
             if (lyricSnapPending) {
-                // 拖动字幕点击播放后，忽略跳转过程中的中间进度，避免来回乱滚
+                // 拖动字幕点击播放后，忽略跳转过程中的中间进度，冻结在目标锚点，避免来回乱滚
                 if (currentSpeechParagraph == pendingSeekParagraph) {
                     lyricSnapPending = false
-                    lyricViewX.updateTime(currentSpeechParagraph * 1000L, true)
+                    lyricViewX.updateTime(anchorDisplay * 1000L, true)
                 }
             } else {
-                lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+                lyricViewX.updateTime(anchorDisplay * 1000L, false)
             }
         }
     }
@@ -753,13 +842,18 @@ class ImmersiveListenActivity :
         return paragraphProgressPercent(index, currentParagraphs.size)
     }
 
+    /** 圆形页条目按显示行号编码；浮层百分比/跳转需要原始段下标，经映射换回。 */
+    private fun rawDisplayIndex(display: Int): Int = displayToRaw.getOrNull(display) ?: display
+
     private fun positionLyric() {
-        if (!lyricOn || lyricPositioned || lyricSnapPending || currentSpeechParagraph < 0) return
+        if (!lyricOn || lyricPositioned || lyricSnapPending) return
+        val current = anchorParagraph.takeIf { it in currentParagraphs.indices } ?: return
+        val anchorDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: return
         lyricPositioned = true
         // 先跳到目标段前几段，再短距离滚动到目标段，保留滚动动画但大幅缩短滚动时间
-        val startLine = (currentSpeechParagraph - 4).coerceAtLeast(0)
+        val startLine = (anchorDisplay - 4).coerceAtLeast(0)
         lyricViewX.updateTime(startLine * 1000L, true)
-        lyricViewX.updateTime(currentSpeechParagraph * 1000L, false)
+        lyricViewX.updateTime(anchorDisplay * 1000L, false)
     }
 
     private fun hideDragPercentImmediately() {
@@ -776,33 +870,41 @@ class ImmersiveListenActivity :
         }
     }
 
-    /** 强制把圆形页字幕对齐到当前播放段落；先错位再归位以绕过 LyricViewX 的同位置跳过。 */
+    /** 强制把圆形页字幕对齐到定位锚点；先错位再归位以绕过 LyricViewX 的同位置跳过。 */
     private fun forceLyricToCurrent() {
-        if (!lyricOn || currentSpeechParagraph < 0 || currentParagraphs.isEmpty()) return
-        val current = currentSpeechParagraph.coerceIn(0, currentParagraphs.lastIndex)
-        val nudge = if (current > 0) current - 1 else (current + 1).coerceAtMost(currentParagraphs.lastIndex)
+        if (!lyricOn || currentParagraphs.isEmpty()) return
+        val current = anchorParagraph.takeIf { it in currentParagraphs.indices } ?: return
+        var currentDisplay = rawToDisplay.getOrNull(current)?.takeIf { it >= 0 } ?: -1
+        if (currentDisplay < 0) {
+            currentDisplay = displayToRaw.indexOfLast { it <= current }.takeIf { it >= 0 } ?: return
+        }
+        val lastDisplay = displayToRaw.lastIndex.coerceAtLeast(0)
+        val nudge = if (currentDisplay > 0) currentDisplay - 1 else (currentDisplay + 1).coerceAtMost(lastDisplay)
         lyricViewX.updateTime(nudge * 1000L, true)
-        lyricViewX.updateTime(current * 1000L, true)
+        lyricViewX.updateTime(currentDisplay * 1000L, true)
     }
 
-    private fun loadSubtitles(paragraphs: List<String>, key: String) {
-        if (paragraphs.isEmpty()) {
+    private fun loadSubtitles(rows: List<SubtitleRow>, key: String) {
+        if (rows.isEmpty()) {
             hideDragPercentImmediately()
             lyricViewX.gone()
             subtitlePager.setSubtitles(emptyList())
             return
         }
-        subtitlePager.setSubtitles(paragraphs.map { it.ifEmpty { " " } })
+        subtitlePager.setSubtitles(
+            rows.map { it.text.ifEmpty { " " } },
+            rows.map { it.isEntry },
+        )
         val lrc = buildString {
-            paragraphs.forEachIndexed { index, text ->
+            rows.forEachIndexed { display, row ->
                 // LyricUtil.parseLrc 会跳过时间戳后为空的行，用零宽空格占位保证条目与自然段一一对应
-                val displayText = text.ifEmpty { "\u200B" }
+                val displayText = row.text.ifEmpty { "\u200B" }
                 append(
                     String.format(
                         Locale.ROOT,
                         "[%02d:%02d.00]%s\n",
-                        index / 60,
-                        index % 60,
+                        display / 60,
+                        display % 60,
                         displayText,
                     )
                 )
@@ -820,8 +922,10 @@ class ImmersiveListenActivity :
                     setTimelineTextColor(accentColor)
                     setDraggable(true, object : OnPlayClickListener {
                         override fun onPlayClick(time: Long): Boolean {
-                            val index = (time / 1000L).toInt().coerceIn(0, currentParagraphs.lastIndex)
-                            seekToParagraphIndex(index)
+                            if (displayToRaw.isEmpty()) return true
+                            val display = (time / 1000L).toInt().coerceIn(0, displayToRaw.lastIndex)
+                            val raw = displayToRaw.getOrNull(display) ?: return true
+                            seekToParagraphIndex(raw)
                             return true
                         }
                     })
@@ -851,6 +955,8 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
+        // 跳转目标段立即记为有效段：即使刷新回调前停止，也锚定目标段，不回退到跳转前位置
+        lastValidParagraph = index
         lyricViewX.removeCallbacks(hideDragPercent)
         lyricViewX.removeCallbacks(updateDragPercent)
         dragPercentView?.gone()
@@ -858,6 +964,10 @@ class ImmersiveListenActivity :
         pendingSeekParagraph = index
         lyricViewX.removeCallbacks(clearLyricSnap)
         lyricViewX.postDelayed(clearLyricSnap, 2000L)
+        barSeekPending = true
+        barPendingParagraph = index
+        lyricViewX.removeCallbacks(clearBarSeek)
+        lyricViewX.postDelayed(clearBarSeek, barSeekFallbackMs)
         val position = paragraph.chapterPosition
         if (AppConfig.paragraphReadMode) {
             // 段落朗读只认章内字符位置，页码与页内偏移会被忽略，这里直接按段落位置起播
@@ -872,6 +982,14 @@ class ImmersiveListenActivity :
     private val clearLyricSnap = Runnable {
         lyricSnapPending = false
         pendingSeekParagraph = -1
+    }
+
+    /** 进度条/百分比跳转冻结的兜底时长：主路径到达目标段即解除，这里只防目标段一直不上报。 */
+    private val barSeekFallbackMs = 500L
+
+    private val clearBarSeek = Runnable {
+        barSeekPending = false
+        barPendingParagraph = -1
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {

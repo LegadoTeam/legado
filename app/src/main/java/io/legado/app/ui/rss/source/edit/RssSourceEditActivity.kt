@@ -19,6 +19,7 @@ import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.databinding.ActivityRssSourceEditBinding
 import io.legado.app.help.config.AppConfig
@@ -106,6 +107,7 @@ class RssSourceEditActivity :
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        savedInstanceState?.getString(STATE_SOURCE_URL)?.let { intent.putExtra("sourceUrl", it) }
         pendingEditKey = savedInstanceState?.getString(STATE_PENDING_EDIT_KEY)
         pendingEditTabPosition = savedInstanceState?.getInt(STATE_PENDING_EDIT_TAB) ?: 0
         super.onCreate(savedInstanceState)
@@ -113,6 +115,7 @@ class RssSourceEditActivity :
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_SOURCE_URL, viewModel.rssSource?.sourceUrl)
         outState.putString(STATE_PENDING_EDIT_KEY, pendingEditKey)
         outState.putInt(STATE_PENDING_EDIT_TAB, pendingEditTabPosition)
     }
@@ -255,18 +258,18 @@ class RssSourceEditActivity :
         when (item.itemId) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
 
-            R.id.menu_save -> viewModel.save(getRssSource()) {
+            R.id.menu_save -> saveSource {
                 setResult(RESULT_OK)
                 finish()
             }
 
-            R.id.menu_debug_source -> viewModel.save(getRssSource()) { source ->
+            R.id.menu_debug_source -> saveSource { source ->
                 startActivity<RssSourceDebugActivity> {
                     putExtra("key", source.sourceUrl)
                 }
             }
 
-            R.id.menu_login -> viewModel.save(getRssSource()) {
+            R.id.menu_login -> saveSource {
                 startActivity<SourceLoginActivity> {
                     putExtra("type", "rssSource")
                     putExtra("key", it.sourceUrl)
@@ -618,8 +621,85 @@ class RssSourceEditActivity :
         return source
     }
 
+    private fun saveSource(onSuccess: (RssSource) -> Unit) {
+        val original = viewModel.rssSource
+        val source = getRssSource()
+        // 查重和等待用户确认期间，另一笔保存可能已经完成，不能改用它的编辑对象。
+        val save: (RssSource?) -> Unit = { confirmedTarget ->
+            viewModel.save(original, source, confirmedTarget) { saved ->
+                intent.putExtra("sourceUrl", saved.sourceUrl)
+                onSuccess(saved)
+            }
+        }
+        lifecycleScope.launch {
+            if (source.sourceUrl == original?.sourceUrl) {
+                save(null)
+                return@launch
+            }
+            val holder = queryUrlHolder(source.sourceUrl)
+            if (holder.isFailure) {
+                // 查不成就不知道会不会覆盖别人，不能当成"没冲突"直接存
+                showUrlCheckFailed()
+                return@launch
+            }
+            val occupied = holder.getOrNull()
+            if (occupied == null) {
+                save(null)
+            } else {
+                confirmOverwrite(source, occupied, save)
+            }
+        }
+    }
+
+    private suspend fun queryUrlHolder(url: String): Result<RssSource?> = withContext(Dispatchers.IO) {
+        runCatching { appDb.rssSourceDao.getByKey(url) }
+    }
+
+    private fun showUrlCheckFailed() {
+        alert(
+            title = getString(R.string.overwrite_rss_source_title),
+            message = getString(R.string.overwrite_rss_source_check_failed)
+        ) {
+            positiveButton(R.string.ok)
+        }
+    }
+
+    private fun confirmOverwrite(
+        source: RssSource,
+        occupied: RssSource,
+        save: (RssSource?) -> Unit
+    ) {
+        // URL 与其他订阅源重复时，保存会用当前源覆盖对方，先把覆盖关系说清楚
+        alert(
+            title = getString(R.string.overwrite_rss_source_title),
+            message = getString(
+                R.string.overwrite_book_source_message,
+                source.sourceName,
+                occupied.sourceName.ifBlank { occupied.sourceUrl }
+            )
+        ) {
+            positiveButton(R.string.overwrite_book_source_confirm) {
+                this@RssSourceEditActivity.lifecycleScope.launch {
+                    // 弹窗停留期间占位者可能被换掉或删掉，落库前再核一次，别覆盖没提示过的源
+                    val holder = queryUrlHolder(source.sourceUrl)
+                    if (holder.isFailure) {
+                        showUrlCheckFailed()
+                        return@launch
+                    }
+                    val current = holder.getOrNull()
+                    when {
+                        current == null -> save(null)
+                        isSameOccupied(current, occupied) -> save(occupied)
+                        else -> confirmOverwrite(source, current, save)
+                    }
+                }
+            }
+            negativeButton(R.string.cancel)
+        }
+    }
+
     private fun setSourceVariable() {
-        viewModel.save(getRssSource()) { source ->
+        saveSource { source ->
             lifecycleScope.launch {
                 val comment =
                     source.getDisplayVariableComment("源变量可在js中通过source.getVariable()获取")
@@ -703,6 +783,7 @@ class RssSourceEditActivity :
     }
 
     private companion object {
+        const val STATE_SOURCE_URL = "editedSourceUrl"
         const val STATE_PENDING_EDIT_KEY = "pendingEditKey"
         const val STATE_PENDING_EDIT_TAB = "pendingEditTab"
     }

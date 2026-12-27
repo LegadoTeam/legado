@@ -828,6 +828,8 @@
     <string name="web_dav_account">WebDav 账号</string>
     <string name="web_dav_account_s">输入你的 WebDav 账号</string>
     <string name="rss_source">订阅源</string>
+    <string name="rss_source_move_conflict">目标地址有重复的收藏或文章，未保存。两个订阅源均保持原样，请换一个地址。</string>
+    <string name="source_changed_during_edit">原地址或目标地址的内容已变化，本次未保存。请重新打开编辑页核对最新内容。</string>
     <string name="rss_source_edit">编辑订阅源</string>
     <string name="screen">筛选</string>
     <string name="screen_find">筛选发现源</string>
@@ -1821,6 +1823,12 @@
     <string name="no_book_selected">未选择书籍</string>
     <string name="no_tts_to_share">没有可分享的朗读引擎</string>
     <string name="import_book_list_empty">书单中没有可导入的书籍</string>
+    <string name="overwrite_book_source_title">书源 URL 重复</string>
+    <string name="overwrite_book_source_message">「%1$s」与「%2$s」URL 相同，保存将由「%1$s」覆盖「%2$s」，是否覆盖？</string>
+    <string name="overwrite_book_source_confirm">覆盖保存</string>
+    <string name="overwrite_book_source_check_failed">无法确认 URL 是否已被其他书源占用，本次未保存，请重试</string>
+    <string name="overwrite_rss_source_title">订阅源 URL 重复</string>
+    <string name="overwrite_rss_source_check_failed">无法确认 URL 是否已被其他订阅源占用，本次未保存，请重试</string>
     <string name="source_similarity_filter">书源相似度过滤</string>
     <string name="source_similarity_filter_selection">相似度过滤所选</string>
     <string name="source_similarity_filter_by_chapter">以此章过滤书源</string>

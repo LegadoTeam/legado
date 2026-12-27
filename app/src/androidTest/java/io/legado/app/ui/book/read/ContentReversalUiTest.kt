@@ -53,6 +53,7 @@ import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
 import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.defaultSharedPreferences
 import org.hamcrest.Matchers.allOf
 import org.junit.After
@@ -530,9 +531,21 @@ class ContentReversalUiTest {
             BookHelp.writeImage(book, imageSrc, bytes)
             BookHelp.writeImage(book, reviewSrc, bytes)
         } finally { bitmap.recycle() }
+        instrumentation.runOnMainSync {
+            // Simulate a previous reader with the same width but a shorter window.
+            val display = context.resources.displayMetrics
+            ChapterProvider.upViewSize(display.widthPixels, display.heightPixels / 2)
+            ChapterProvider.applyPendingViewSize()
+        }
         scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
             .putExtra("bookUrl", book.bookUrl).putExtra("inBookshelf", true))
         awaitReader(0)
+        scenario!!.onActivity {
+            val page = it.findViewById<ReadView>(R.id.read_view).curPage
+            val content = page.findViewById<ContentTextView>(R.id.content_text_view)
+            assertEquals("The first page must use this window's height before a menu tap",
+                content.height, ChapterProvider.viewHeight)
+        }
     }
 
     @After fun tearDown() {
@@ -605,8 +618,12 @@ class ContentReversalUiTest {
     }
 
     @Test fun visibleReverseMenuPreservesImagesAndReviewAndRestoresExactRawCache() {
+        val initialChapter = ReadBook.curTextChapter
         assertRenderedImages()
         screenshot("content-reversal-original")
+        showReaderMenu()
+        assertSame("A delayed resize must not replace the chapter during the first tap",
+            initialChapter, ReadBook.curTextChapter)
         reverseFromMenu(false, reversed)
         assertRenderedImages()
         assertTrue(BookHelp.getContent(book, chapters[0])!!.contains(html))

@@ -11,9 +11,7 @@ import io.legado.app.model.AudioCacheKey
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.FileDoc
-import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.checkWrite
-import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.delete
 import io.legado.app.utils.exists
@@ -41,8 +39,9 @@ internal data class CachedAudio(
 object AudioCacheManager {
 
     private const val USER_CACHE_FOLDER = "LegadoAudioCache"
-    private const val COMPLETE_SUFFIX = ".complete"
     private const val STALE_PARTIAL_AGE_MILLIS = 60 * 60 * 1000L
+    // Different books or chapters may have the same display name. Serialize name allocation only.
+    private val directoryLock = Mutex()
     private val chapterLocks = Array(16) { Mutex() }
 
     @WorkerThread
@@ -66,21 +65,23 @@ object AudioCacheManager {
         chapter: BookChapter,
     ): CachedAudio? {
         return runCatching {
-            val folder = getBookFolder(treeUri, bookUrl) ?: return null
-            val file = findCachedFile(folder, AudioCacheKey.from(chapter)) ?: return null
+            val key = AudioCacheKey.from(chapter)
+            val entry = bookFolders(treeUri, bookUrl).firstNotNullOfOrNull { folder ->
+                folder.entries().filter { it.key == key && it.complete }
+                    .maxByOrNull { it.audio?.lastModified ?: 0L }
+            } ?: return null
+            // The original URL is optional. A damaged URL must not prevent local playback.
             CachedAudio(
-                mediaUri = file.uri.toString(),
-                playUrl = readCompletePlayUrl(folder, file.name),
+                mediaUri = checkNotNull(entry.audio).uri.toString(),
+                playUrl = runCatching { readCompletePlayUrl(entry.marker) }.getOrNull(),
             )
         }.getOrNull()
     }
 
     @WorkerThread
     fun listCachedChapterKeys(treeUri: String?, bookUrl: String): Set<AudioCacheKey> {
-        val folder = getBookFolder(treeUri, bookUrl) ?: return emptySet()
-        return committedCacheFiles(folder)
-            .mapNotNull { AudioCachePolicy.parseFileName(it.name)?.key }
-            .toSet()
+        return bookFolders(treeUri, bookUrl).flatMap { it.entries() }
+            .filter { it.complete }.mapTo(hashSetOf()) { it.key }
     }
 
     suspend fun removeCachedChapter(
@@ -98,10 +99,10 @@ object AudioCacheManager {
     ): Boolean {
         return withContext(Dispatchers.IO) {
             chapterLock(bookUrl, key).withLock {
-                val folder = getBookFolder(treeUri, bookUrl) ?: return@withLock false
-                if (!hasCacheFiles(folder, key)) return@withLock false
-                removeCacheFiles(folder, key)
-                !hasCacheFiles(folder, key)
+                val folders = bookFolders(treeUri, bookUrl)
+                var found = false
+                for (folder in folders) if (removeCacheFiles(folder, key)) found = true
+                found && folders.none { folder -> folder.entries().any { it.key == key } }
             }
         }
     }
@@ -145,8 +146,12 @@ object AudioCacheManager {
             needSave = false
         )
         AudioCachePolicy.requireCacheablePlayUrl(playUrl)
-        val folder = requireBookFolder(treeUri, book.bookUrl)
-        cleanupUncommittedFiles(folder, key)
+        val folder = directoryLock.withLock {
+            val root = getCacheRoot(treeUri, requireWritable = true)
+                ?: throw IllegalStateException("音频缓存目录不可用")
+            AudioCacheFolder.writable(root.createFolderIfNotExist(USER_CACHE_FOLDER), book.bookUrl, book.name)
+        }
+        cleanupPartialFiles(folder.media, key)
         val response = AnalyzeUrl(
             playUrl,
             source = bookSource,
@@ -161,20 +166,10 @@ object AudioCacheManager {
                 finalUrl = it.request.url.toString(),
                 playUrl = playUrl
             )
-            val revision = UUID.randomUUID().toString().replace("-", "").take(8)
-            val finalName = AudioCachePolicy.buildFileName(
-                chapterIndex = chapter.index,
-                key = key,
-                chapterTitle = chapter.title,
-                playUrlHash = MD5Utils.md5Encode16(playUrl),
-                revision = revision,
-                extension = extension
-            )
-            val staged = folder.createFileIfNotExist(
-                "tmp_${key.value}_${revision}_${UUID.randomUUID()}.part"
-            )
+            val staged = folder.media.createNew("tmp_${key.value}_${UUID.randomUUID()}.part")
             val expectedSize = it.body.contentLength().takeIf { size -> size > 0L }
             var installed: FileDoc? = null
+            var marker: FileDoc? = null
             try {
                 it.body.byteStream().use { input ->
                     staged.openOutputStream().getOrThrow().use { output ->
@@ -182,35 +177,30 @@ object AudioCacheManager {
                     }
                 }
                 requireComplete(staged, expectedSize)
-                val installedFile = installStagedFile(folder, staged, finalName, expectedSize)
+                val installedFile = installStagedFile(folder, staged, chapter, extension, expectedSize)
                 installed = installedFile
                 currentCoroutineContext().ensureActive()
-                createCompleteMarker(folder, installedFile, playUrl)
+                marker = createCompleteMarker(folder, key, installedFile, playUrl)
                 currentCoroutineContext().ensureActive()
-                runCatching { removeCacheFiles(folder, key, installedFile.name) }
+                runCatching {
+                    for (dir in bookFolders(treeUri, book.bookUrl)) {
+                        removeCacheFiles(dir, key, installedFile)
+                    }
+                }
                 return installedFile.uri.toString()
             } catch (e: Throwable) {
-                installed?.let { file ->
-                    runCatching { file.delete() }
-                    runCatching { deleteCompleteMarker(folder, file.name) }
-                }
+                runCatching { marker?.delete() }
+                runCatching { installed?.delete() }
                 runCatching { staged.delete() }
                 throw e
             }
         }
     }
 
-    private fun findCachedFile(folder: FileDoc, key: AudioCacheKey): FileDoc? {
-        return committedCacheFiles(folder, key).maxByOrNull { it.lastModified }
-    }
-
-    private fun getBookFolder(treeUri: String?, bookUrl: String): FileDoc? {
-        val root = getCacheRoot(treeUri) ?: return null
-        val cacheRoot = root.list { it.isDir && it.name == USER_CACHE_FOLDER }
-            ?.firstOrNull()
-            ?: return null
-        val bookFolderName = "book_${MD5Utils.md5Encode16(bookUrl)}"
-        return cacheRoot.list { it.isDir && it.name == bookFolderName }?.firstOrNull()
+    private fun bookFolders(treeUri: String?, bookUrl: String): List<AudioCacheFolder> {
+        val root = getCacheRoot(treeUri)?.list { it.isDir && it.name == USER_CACHE_FOLDER }
+            ?.singleOrNull() ?: return emptyList()
+        return AudioCacheFolder.find(root, bookUrl)
     }
 
     private fun getCacheRoot(treeUri: String?, requireWritable: Boolean = false): FileDoc? {
@@ -222,33 +212,38 @@ object AudioCacheManager {
         }.getOrNull()
     }
 
-    private fun requireBookFolder(treeUri: String?, bookUrl: String): FileDoc {
-        val root = getCacheRoot(treeUri, requireWritable = true)
-            ?: throw IllegalStateException("音频缓存目录不可用")
-        return root.createFolderIfNotExist(
-            USER_CACHE_FOLDER,
-            "book_${MD5Utils.md5Encode16(bookUrl)}"
-        )
+    // Never open a pre-existing file for writing when the provider cannot rename.
+    private fun FileDoc.createNew(name: String): FileDoc {
+        asFile()?.let {
+            val target = File(it, name)
+            check(target.createNewFile()) { "音频缓存文件已存在" }
+            return FileDoc.fromFile(target)
+        }
+        val doc = checkNotNull(asDocumentFile()?.createFile("", name)) { "无法创建音频缓存文件" }
+        return FileDoc.fromDocumentFile(doc)
     }
 
     private suspend fun installStagedFile(
-        folder: FileDoc,
+        folder: AudioCacheFolder,
         staged: FileDoc,
-        finalName: String,
+        chapter: BookChapter,
+        extension: String,
         expectedSize: Long?,
     ): FileDoc {
-        currentCoroutineContext().ensureActive()
-        rename(staged, finalName)?.let { renamed ->
-            return try {
-                currentCoroutineContext().ensureActive()
-                requireComplete(renamed, expectedSize)
-            } catch (e: Throwable) {
-                runCatching { renamed.delete() }
-                throw e
+        val installed = directoryLock.withLock {
+            val finalName = folder.availableAudioName(chapter.title, chapter.index, extension)
+            currentCoroutineContext().ensureActive()
+            rename(staged, finalName)?.let { renamed ->
+                return try {
+                    currentCoroutineContext().ensureActive()
+                    requireComplete(renamed, expectedSize)
+                } catch (e: Throwable) {
+                    runCatching { renamed.delete() }
+                    throw e
+                }
             }
+            folder.media.createNew(finalName)
         }
-
-        val installed = folder.createFileIfNotExist(finalName)
         try {
             staged.openInputStream().getOrThrow().use { input ->
                 installed.openOutputStream().getOrThrow().use { output ->
@@ -265,28 +260,26 @@ object AudioCacheManager {
         }
     }
 
-    private fun createCompleteMarker(folder: FileDoc, installed: FileDoc, playUrl: String) {
-        val marker = folder.createFileIfNotExist(installed.name + COMPLETE_SUFFIX)
+    private fun createCompleteMarker(
+        folder: AudioCacheFolder,
+        key: AudioCacheKey,
+        installed: FileDoc,
+        playUrl: String,
+    ): FileDoc {
+        check(AudioCachePolicy.isAudioFile(installed.name)) { "无法识别音频文件名" }
+        val name = folder.markerName(key, installed)
+        val marker = folder.markers.createNew(name)
         try {
+            check(marker.name == name) { "音频缓存完成标记名称已变更" }
             marker.openOutputStream().getOrThrow().use { output ->
                 output.write(AudioCacheMetadata.encode(playUrl).toByteArray(Charsets.UTF_8))
-                output.flush()
             }
+            check(readCompletePlayUrl(marker) == playUrl) { "音频缓存完成标记校验失败" }
+            return marker
         } catch (error: Throwable) {
             runCatching { marker.delete() }
             throw error
         }
-        if (readCompletePlayUrl(marker) != playUrl) {
-            runCatching { marker.delete() }
-            throw IllegalStateException("音频缓存完成标记校验失败")
-        }
-    }
-
-    private fun readCompletePlayUrl(folder: FileDoc, fileName: String): String? {
-        val marker = folder.list {
-            !it.isDir && it.name == fileName + COMPLETE_SUFFIX
-        }?.firstOrNull() ?: return null
-        return readCompletePlayUrl(marker)
     }
 
     private fun readCompletePlayUrl(marker: FileDoc): String? {
@@ -296,30 +289,17 @@ object AudioCacheManager {
         return AudioCacheMetadata.decode(metadata)
     }
 
-    private fun deleteCompleteMarker(folder: FileDoc, fileName: String) {
-        folder.list { !it.isDir && it.name == fileName + COMPLETE_SUFFIX }
-            ?.forEach { it.delete() }
-    }
-
-    private fun cleanupUncommittedFiles(folder: FileDoc, key: AudioCacheKey) {
-        val files = folder.list() ?: return
+    private fun cleanupPartialFiles(folder: FileDoc, key: AudioCacheKey) {
         val staleBefore = System.currentTimeMillis() - STALE_PARTIAL_AGE_MILLIS
-        val completeNames = files.asSequence()
-            .filter { !it.isDir && it.name.endsWith(COMPLETE_SUFFIX) }
-            .map { it.name.removeSuffix(COMPLETE_SUFFIX) }
-            .toHashSet()
-        files.filter {
-            val uncommitted = isTemporaryFile(it, key) ||
-                    (isCacheFile(it, key) && it.name !in completeNames)
-            uncommitted && it.lastModified in 1..staleBefore
-        }.forEach { it.delete() }
+        folder.list { isTemporaryFile(it, key) && it.lastModified in 1..staleBefore }
+            ?.forEach { it.delete() }
     }
 
     private fun rename(file: FileDoc, newName: String): FileDoc? {
         file.asFile()?.let { source ->
             val parent = source.parentFile ?: return null
             val target = File(parent, newName)
-            if (source.renameTo(target)) return FileDoc.fromFile(target)
+            if (!target.exists() && source.renameTo(target)) return FileDoc.fromFile(target)
         }
         if (!file.isContentScheme) return null
         // Single-document wrappers cannot rename. A tree provider may return a new document URI.
@@ -340,62 +320,27 @@ object AudioCacheManager {
     }
 
     private fun removeCacheFiles(
-        folder: FileDoc,
+        folder: AudioCacheFolder,
         key: AudioCacheKey,
-        exceptFileName: String? = null,
-    ): Int {
-        val files = folder.list() ?: return 0
-        val dataTargets = files.filter {
-            it.name != exceptFileName &&
-                    (isCacheFile(it, key) || isTemporaryFile(it, key))
-        }
-        val markerTargets = files.filter {
-            if (it.isDir || !it.name.endsWith(COMPLETE_SUFFIX)) return@filter false
-            val dataName = it.name.removeSuffix(COMPLETE_SUFFIX)
-            dataName != exceptFileName &&
-                    AudioCachePolicy.parseFileName(dataName)?.key == key
-        }
-        (dataTargets + markerTargets).forEach { it.delete() }
-        return dataTargets.size
-    }
-
-    private fun committedCacheFiles(
-        folder: FileDoc,
-        key: AudioCacheKey? = null,
-    ): List<FileDoc> {
-        val files = folder.list() ?: return emptyList()
-        val completeNames = files.asSequence()
-            .filter {
-                !it.isDir &&
-                        it.name.endsWith(COMPLETE_SUFFIX)
+        keep: FileDoc? = null,
+    ): Boolean {
+        var found = false
+        for (entry in folder.entries()) {
+            if (entry.key != key || (keep != null && entry.audio?.uri == keep.uri)) continue
+            if (entry.audio != null) {
+                val deleted = entry.audio.asFile()?.delete() ?: entry.audio.asDocumentFile()?.delete()
+                if (deleted != true && entry.audio.exists()) continue
             }
-            .map { it.name.removeSuffix(COMPLETE_SUFFIX) }
-            .toHashSet()
-        return files.filter {
-            it.size > 0L && it.name in completeNames && isCacheFile(it, key)
+            entry.marker.delete()
+            found = true
         }
-    }
-
-    private fun hasCacheFiles(folder: FileDoc, key: AudioCacheKey): Boolean {
-        return folder.list()?.any {
-            isCacheFile(it, key) || isTemporaryFile(it, key) ||
-                    (!it.isDir && it.name.endsWith(COMPLETE_SUFFIX) &&
-                            AudioCachePolicy.parseFileName(
-                                it.name.removeSuffix(COMPLETE_SUFFIX)
-                            )?.key == key)
-        } == true
+        return found
     }
 
     private fun isTemporaryFile(file: FileDoc, key: AudioCacheKey): Boolean {
         return !file.isDir &&
                 file.name.startsWith("tmp_${key.value}_") &&
                 file.name.endsWith(".part")
-    }
-
-    private fun isCacheFile(file: FileDoc, key: AudioCacheKey? = null): Boolean {
-        if (file.isDir) return false
-        val parsed = AudioCachePolicy.parseFileName(file.name) ?: return false
-        return key == null || parsed.key == key
     }
 
     internal suspend fun copyCancellable(input: InputStream, output: OutputStream): Long {
