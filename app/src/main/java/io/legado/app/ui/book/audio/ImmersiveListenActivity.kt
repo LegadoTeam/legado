@@ -125,8 +125,9 @@ class ImmersiveListenActivity :
     private var rawToDisplay: IntArray = IntArray(0)
     private var currentSpeechParagraph = -1
     private var lastValidParagraph = -1
-    /** 冷启动切章后待起播的章节下标；-1 表示无，只保留最近一次目标。 */
-    private var pendingChapterToStart = -1
+    /** 冷启动切章待起播记录：书籍身份 + 章节下标；null 表示无待播，只保留最近一次目标。 */
+    private var pendingStartBookUrl: String? = null
+    private var pendingStartChapter = -1
     /** 圆形歌词与完整列表共用的定位锚点（原始段下标），停止/结束时回退到上次有效段。 */
     private var anchorParagraph = -1
     private var lyricPositioned = false
@@ -194,6 +195,8 @@ class ImmersiveListenActivity :
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let { result ->
+            // 目录选章取代原待播目标，旧冷启动起播作废。
+            clearPendingStart()
             val index = result[0] as Int
             val pos = result[1] as Int
             ReadBook.openChapter(index, pos, navigation = true, success = {
@@ -363,7 +366,7 @@ class ImmersiveListenActivity :
 
     override fun onDestroy() {
         super.onDestroy()
-        pendingChapterToStart = -1
+        clearPendingStart()
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
         coverBorderFadeAnimator?.let {
             it.cancel()
@@ -596,12 +599,14 @@ class ImmersiveListenActivity :
         }
         binding.fabPlayStop.setOnClickListener { playButton() }
         binding.fabPlayStop.onLongClick {
-            pendingChapterToStart = -1
+            clearPendingStart()
             ReadAloud.stop(this)
             finish()
         }
         binding.ivSkipNext.setOnClickListener {
             hideDragPercentImmediately()
+            // 新的切章操作取代原待播目标，旧冷启动起播作废。
+            clearPendingStart()
             if (BaseReadAloudService.isRun) {
                 ReadAloud.nextChapter(this)
             } else {
@@ -611,6 +616,7 @@ class ImmersiveListenActivity :
         }
         binding.ivSkipPrevious.setOnClickListener {
             hideDragPercentImmediately()
+            clearPendingStart()
             if (BaseReadAloudService.isRun) {
                 ReadAloud.prevChapter(this)
             } else {
@@ -625,7 +631,10 @@ class ImmersiveListenActivity :
 
     private fun playButton() {
         when {
-            BaseReadAloudService.isPlay() -> ReadAloud.pause(this)
+            BaseReadAloudService.isPlay() -> {
+                clearPendingStart()
+                ReadAloud.pause(this)
+            }
             BaseReadAloudService.isRun -> ReadAloud.resume(this)
             else -> ReadAloud.play(this, play = true)
         }
@@ -638,21 +647,33 @@ class ImmersiveListenActivity :
      * 只记录最近一次待播目标，正文就绪后校验仍有效才起播一次。
      */
     private fun playChapterFromStart(targetIndex: Int) {
-        pendingChapterToStart = targetIndex
+        pendingStartBookUrl = ReadBook.book?.bookUrl
+        pendingStartChapter = targetIndex
         ReadBook.openChapter(targetIndex, 0, navigation = true, success = {
             startPendingSpeechIfStillValid(targetIndex)
         })
     }
 
     /**
-     * 冷启动切章的起播收口：仅当页面未销毁、待播目标未被新切章取代、当前章仍是目标章时才起播一次。
+     * 作废冷启动待播：换目标、暂停/停止、退出、换源或跳章后，旧请求就绪不再起播。
+     * 待播只负责把章节加载出来，是否起播、起成什么状态以用户最新操作为准。
+     */
+    private fun clearPendingStart() {
+        pendingStartBookUrl = null
+        pendingStartChapter = -1
+    }
+
+    /**
+     * 冷启动切章的起播收口：仅当页面未销毁、待播目标未被新切章/暂停/停止/退出取代、
+     * 书籍身份与当前章仍是目标章时才起播一次。
      * 目标章正在后台预取、本次请求回调被去重丢弃时，由 [EventBus.TEXT_CHAPTER_READY] 兜底回调。
      */
     private fun startPendingSpeechIfStillValid(targetIndex: Int) {
         if (isFinishing || isDestroyed) return
-        if (pendingChapterToStart != targetIndex) return
+        if (pendingStartChapter != targetIndex) return
+        if (pendingStartBookUrl != ReadBook.book?.bookUrl) return
         if (ReadBook.book == null || ReadBook.durChapterIndex != targetIndex) return
-        pendingChapterToStart = -1
+        clearPendingStart()
         ReadAloud.restoreReadAloudFollow()
         ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)
         upChapterInfo()
@@ -997,6 +1018,8 @@ class ImmersiveListenActivity :
     private fun seekToParagraphIndex(index: Int) {
         val paragraph = currentParagraphs.getOrNull(index) ?: return
         val textChapter = ReadBook.curTextChapter ?: return
+        // 段落跳转是新的定位意图，取代原冷启动待播目标。
+        clearPendingStart()
         // 跳转目标段立即记为有效段：即使刷新回调前停止，也锚定目标段，不回退到跳转前位置
         lastValidParagraph = index
         lyricViewX.removeCallbacks(hideDragPercent)
@@ -1127,6 +1150,7 @@ class ImmersiveListenActivity :
     ) {
         // 换源会重建整本书的章节，旧队列里的发声任务已不属于任何有效章节。
         // 先记下当前是播放还是暂停，并让旧任务作废，避免换源后旧书继续朗读。
+        clearPendingStart()
         val resume = resolveSourceChangeResume(
             isRun = BaseReadAloudService.isRun,
             isPlaying = BaseReadAloudService.isPlay(),
@@ -1174,7 +1198,10 @@ class ImmersiveListenActivity :
         observeEvent<Boolean>(EventBus.MEDIA_BUTTON) {
             if (it) playButton()
         }
-        observeEventSticky<Int>(EventBus.ALOUD_STATE) {
+        observeEventSticky<Int>(EventBus.ALOUD_STATE) { state ->
+            // 明确暂停/停止后，旧的冷启动待播作废：正文就绪也不再强行起播。
+            // 之后再点开始或切章属于新任务，会重新记录。
+            if (state == Status.PAUSE || state == Status.STOP) clearPendingStart()
             upPlayState()
             upChapterInfo()
             coverRotationController?.sync()
