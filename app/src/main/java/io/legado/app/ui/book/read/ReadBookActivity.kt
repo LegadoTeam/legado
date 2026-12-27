@@ -2422,6 +2422,8 @@ class ReadBookActivity : BaseReadBookActivity(),
                     binding.readView.curPage.upAutoPageCountdown(elapsed, total)
                 }
             }
+            // 绑定后立即同步当前进度,切入墨水屏时进度条不空等一秒
+            binding.readView.autoPager.syncCountdown()
         } else {
             binding.readView.autoPager.countdownListener = null
         }

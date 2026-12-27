@@ -62,7 +62,6 @@ class AutoPager(private val readView: ReadView) : Runnable {
         readView.curPage.upSelectAble(AppConfig.textSelectAble)
         countdownListener?.invoke(null, 0)
         readView.invalidate()
-        reset()
         canvasRecorder.recycle()
     }
 
@@ -96,6 +95,10 @@ class AutoPager(private val readView: ReadView) : Runnable {
         scrollOffsetRemain = 0.0
         scrollOffset = 0
         canvasRecorder.invalidate()
+        // 仅运行中重置倒计时;stop() 后 reset 只做内部清理,不再发进度(否则进度条复现)
+        if (!isRunning) {
+            return
+        }
         if (instantPageTurns) {
             // 手动翻页后倒计时重新计时,tick 循环继续
             flipStartElapsed = 0
@@ -164,7 +167,8 @@ class AutoPager(private val readView: ReadView) : Runnable {
             if (progress >= height) {
                 if (!readView.fillPage(PageDirection.NEXT)) {
                     if (isBookEnd()) {
-                        stop()
+                        // 统一走阅读页停止流程:清理菜单/倒计时监听/屏幕超时
+                        readView.callBack.autoPageStop()
                     } else {
                         // 章节未加载,跳过本帧进度,下帧重试
                         AppLog.putDebug("自动翻页等待章节加载")
@@ -189,6 +193,18 @@ class AutoPager(private val readView: ReadView) : Runnable {
         }
     }
 
+    /**
+     * 绑定监听器后立即同步当前进度:切入墨水屏时进度条即显示,不等首个秒级 tick
+     */
+    fun syncCountdown() {
+        if (isRunning && !isPausing && instantPageTurns) {
+            countdownListener?.invoke(
+                flipStartElapsed.coerceIn(0, ReadBookConfig.autoReadSpeed.coerceAtLeast(1)),
+                ReadBookConfig.autoReadSpeed.coerceAtLeast(1)
+            )
+        }
+    }
+
     override fun run() {
         if (!isRunning || isPausing) {
             return
@@ -201,7 +217,8 @@ class AutoPager(private val readView: ReadView) : Runnable {
             flipStartElapsed = 0
             if (!readView.fillPage(PageDirection.NEXT)) {
                 if (isBookEnd()) {
-                    stop()
+                    // 统一走阅读页停止流程:清理菜单/倒计时监听/屏幕超时
+                    readView.callBack.autoPageStop()
                     return
                 }
                 // 章节未加载:不停止,重置倒计时等下个 tick 重试(快速连按跨章时会撞上)
