@@ -883,7 +883,7 @@
     <string name="dict">Diccionario</string>
     <string name="external_dict">Aplicaciones de diccionario</string>
     <string name="external_dict_empty">No hay aplicaciones de diccionario disponibles</string>
-    <string name="external_dict_direct_launch">Abrir el diccionario predeterminado directamente</string>
+    <string name="external_dict_direct_launch">Abrir sin preguntar</string>
     <string name="external_dict_direct_launch_desc">Si está desactivado, pulse Aplicaciones de diccionario para ver la lista; si está activado, usa la app predeterminada</string>
     <string name="external_dict_default_app">Aplicación de diccionario predeterminada</string>
     <string name="external_dict_auto_default">Automática (primera disponible)</string>
