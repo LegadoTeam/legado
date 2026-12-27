@@ -12,7 +12,8 @@ internal data class ReadAloudSpeechUnit(
 internal enum class SystemSpeechPunctuation(val value: String) {
     AUTO("auto"),
     SENTENCE("sentence"),
-    COMMA("comma");
+    COMMA("comma"),
+    PARAGRAPH("paragraph");
 
     companion object {
         fun fromPreference(value: String?) = entries.firstOrNull { it.value == value } ?: AUTO
@@ -103,6 +104,8 @@ internal fun ReadAloudSpeechUnit.systemSpeechChunkEnd(
     pageStarts: List<Int>,
     punctuation: SystemSpeechPunctuation = SystemSpeechPunctuation.AUTO,
 ): Int {
+    // Multi-voice engines may match both ends of a quote across several sentences and pages.
+    if (punctuation == SystemSpeechPunctuation.PARAGRAPH) return speechChunkEnd(text, start, limit)
     if (punctuation != SystemSpeechPunctuation.AUTO) {
         val maxEnd = start + (text.length - start).coerceAtMost(limit)
         return text.configuredPunctuationEnd(start, maxEnd, punctuation) ?: speechChunkEnd(text, start, limit)

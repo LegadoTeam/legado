@@ -69,6 +69,34 @@ class ReadAloudSpeechUnitsTest {
     }
 
     @Test
+    fun `whole paragraphs keep multi-voice context across pages and stop at newlines`() {
+        val mode = SystemSpeechPunctuation.fromPreference("paragraph")
+        assertEquals(SystemSpeechPunctuation.PARAGRAPH, mode)
+        val quote = "“First sentence. Second sentence.” Narration (a note. More detail)."
+        val next = "Next paragraph."
+        val pages = listOf(0, quote.indexOf("sentence"), quote.indexOf("note"))
+        val text = "$quote\n$next"
+        assertTrue(systemChunks(text, pages).size > 2)
+        assertEquals(
+            listOf(ReadAloudSpeechUnit(quote, 0), ReadAloudSpeechUnit(next, quote.length + 1)),
+            systemChunks(text, pages, mode = mode)
+        )
+        val unit = ReadAloudSpeechUnit(quote, 0)
+        val start = quote.indexOf("Second")
+        assertEquals(quote.length, unit.systemSpeechChunkEnd(start, 4000, pages, mode))
+    }
+
+    @Test
+    fun `whole paragraphs still respect the engine limit without breaking surrogate pairs`() {
+        val chunks = systemChunks(
+            "甲".repeat(6) + "😀乙，丙。", listOf(0, 2, 8), limit = 7,
+            mode = SystemSpeechPunctuation.PARAGRAPH
+        )
+        assertEquals(listOf("甲".repeat(6), "😀乙，丙。"), chunks.map { it.text })
+        assertEquals(listOf(0, 6), chunks.map { it.chapterPosition })
+    }
+
+    @Test
     fun `cross page word stays in first unit until next punctuation`() {
         val text = "他在养老院里住了很久，后来搬走了。"
         val units = systemChunks(
