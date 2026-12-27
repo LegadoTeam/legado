@@ -59,6 +59,12 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_similarity_filter_selection"
+        android:icon="@drawable/ic_check_source"
+        android:title="@string/source_similarity_filter_selection"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_check_selected_interval"
         android:title="@string/check_selected_interval"
         app:showAsAction="never" />

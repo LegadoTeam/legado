@@ -1,13 +1,5 @@
 plugins {
-//    id "com.android.application"
-//    id 'org.jetbrains.kotlin.android'
-//    id 'kotlin-parcelize'
-//    //id 'kotlin-kapt'
-//    id 'com.google.devtools.ksp'
-//    id "com.google.gms.google-services"
-
     alias libs.plugins.android.application
-    alias libs.plugins.kotlin.android
     alias libs.plugins.kotlin.parcelize
     alias libs.plugins.room
     alias libs.plugins.ksp
@@ -30,7 +22,6 @@ static def releaseTime() {
     return new Date().format("yyMMddHH", TimeZone.getTimeZone("GMT+8"))
 }
 
-def name = "legado"
 def version = "3." + releaseTime()
 def versionCodeValue = 30000
 // Preserve the published code at this point, then ignore GitHub wrapper merge commits.
@@ -49,22 +40,25 @@ try {
 }
 def armOnly = project.findProperty("armOnly")?.toBoolean() ?: false
 
+base {
+    archivesName.set("legado_" + version)
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
 android {
-    compileSdk = compile_sdk_version
+    compileSdk = rootProject.ext.compile_sdk_version
     namespace = 'io.legado.app'
-    kotlin {
-        jvmToolchain {
-            languageVersion.set(JavaLanguageVersion.of(21))
-        }
-    }
 
     signingConfigs {
         if (project.hasProperty("RELEASE_STORE_FILE")) {
             myConfig {
-                storeFile file(RELEASE_STORE_FILE)
-                storePassword RELEASE_STORE_PASSWORD
-                keyAlias RELEASE_KEY_ALIAS
-                keyPassword RELEASE_KEY_PASSWORD
+                storeFile = file(RELEASE_STORE_FILE)
+                storePassword = RELEASE_STORE_PASSWORD
+                keyAlias = RELEASE_KEY_ALIAS
+                keyPassword = RELEASE_KEY_PASSWORD
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -73,14 +67,35 @@ android {
         }
     }
     defaultConfig {
-        applicationId "com.legado.app"
-        minSdk 23
-        targetSdk 36
+        applicationId = "com.legado.app"
+        minSdk = 23
+        targetSdk = 36
         versionCode = versionCodeValue
-        versionName version
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        versionName = version
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        if (armOnly) {
+            ndk {
+                abiFilters.addAll(['arm64-v8a', 'armeabi-v7a'])
+            }
+        }
+
+        buildConfigField "String", "Cronet_Version", "\"$CronetVersion\""
+        buildConfigField "String", "Cronet_Main_Version", "\"$CronetMainVersion\""
+
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments.putAll([
+                        "room.incremental"     : "true",
+                        "room.expandProjection": "true",
+                        "room.schemaLocation"  : "$projectDir/schemas".toString()
+                ])
+            }
+        }
+    }
+    androidResources {
         // Keep app translations while dropping unused transitive dependency locales.
-        resourceConfigurations += [
+        localeFilters.addAll([
                 'en',
                 'es-rES',
                 'ja-rJP',
@@ -91,27 +106,7 @@ android {
                 'zh-rCN',
                 'zh-rHK',
                 'zh-rTW'
-        ]
-        project.ext.set("archivesBaseName", name + "_" + version)
-
-        if (armOnly) {
-            ndk {
-                abiFilters 'arm64-v8a', 'armeabi-v7a'
-            }
-        }
-
-        buildConfigField "String", "Cronet_Version", "\"$CronetVersion\""
-        buildConfigField "String", "Cronet_Main_Version", "\"$CronetMainVersion\""
-
-        javaCompileOptions {
-            annotationProcessorOptions {
-                arguments += [
-                        "room.incremental"     : "true",
-                        "room.expandProjection": "true",
-                        "room.schemaLocation"  : "$projectDir/schemas".toString()
-                ]
-            }
-        }
+        ])
     }
     buildFeatures {
         buildConfig = true
@@ -122,14 +117,14 @@ android {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig = signingConfigs.myConfig
             }
-            applicationIdSuffix '.release'
+            applicationIdSuffix = '.release'
             if (getApplicationIdSuffix() == '.releaseA') {
                 manifestPlaceholders.put("app_name", "@string/app_name_a")
             } else {
                 manifestPlaceholders.put("app_name", "@string/app_name")
             }
 
-            minifyEnabled true
+            minifyEnabled = true
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
         }
@@ -139,39 +134,26 @@ android {
             }
             manifestPlaceholders.put("app_name", "@string/app_name")
 
-            applicationIdSuffix '.debug'
-            versionNameSuffix 'debug'
-            minifyEnabled false
+            applicationIdSuffix = '.debug'
+            versionNameSuffix = 'debug'
+            minifyEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
         }
     }
-    //noinspection GrDeprecatedAPIUsage
-    flavorDimensions = ['mode']
+    flavorDimensions.add('mode')
     productFlavors {
         app {
-            dimension "mode"
+            dimension = "mode"
             manifestPlaceholders.put("APP_CHANNEL_VALUE", "app")
         }
-    }
-
-    room {
-        schemaDirectory "$projectDir/schemas"
-    }
-    // 设定Room的KSP参数
-    ksp {
-        arg("room.incremental", "true")
-        arg("room.expandProjection", "true")
-        arg("room.generateKotlin", "false")
-        //arg("room.schemaLocation", "$projectDir/schemas")
-
     }
 
     compileOptions {
         // Flag to enable support for the new language APIs
         coreLibraryDesugaringEnabled = true
         // Sets Java compatibility
-        sourceCompatibility JavaVersion.VERSION_21
-        targetCompatibility JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
     packaging {
         resources.excludes.add('META-INF/*')
@@ -187,7 +169,7 @@ android {
         ])
         jniLibs {
             // These dependencies already ship stripped; skip redundant strip attempts.
-            keepDebugSymbols += [
+            keepDebugSymbols.addAll([
                     '**/libandroidx.graphics.path.so',
                     '**/libarchive-jni.so',
                     '**/libdatastore_shared_counter.so',
@@ -195,25 +177,35 @@ android {
                     '**/librenderscript-toolkit.so',
                     '**/librtmp-jni.so',
                     '**/libsurface_util_jni.so'
-            ]
+            ])
         }
     }
 
     sourceSets {
         // Adds exported schema location as test app assets.
-        androidTest.assets.srcDirs += files("$projectDir/schemas".toString())
+        androidTest.assets.directories.add('schemas')
     }
     lint {
         checkDependencies = true
+        disable.add('MissingTranslation')
     }
-    tasks.withType(JavaCompile).tap {
-        configureEach {
-            //options.compilerArgs << "-Xlint:unchecked"
-        }
+}
+
+androidComponents {
+    // CI runs release unit tests as well as debug device tests.
+    beforeVariants(selector().withBuildType('release')) { variant ->
+        variant.enableUnitTest = true
     }
-    lint { //忽略string翻译缺失，后面需要翻译时去掉，todo
-        disable 'MissingTranslation'
-    }
+}
+
+room {
+    schemaDirectory "$projectDir/schemas"
+}
+// 设定Room的KSP参数
+ksp {
+    arg("room.incremental", "true")
+    arg("room.expandProjection", "true")
+    arg("room.generateKotlin", "false")
 }
 
 def mockitoAgent = configurations.create('mockitoAgent') {
@@ -229,7 +221,6 @@ tasks.withType(Test).configureEach {
 }
 
 dependencies {
-    //compileOnly "com.android.tools.build:gradle:$agp_version"
     //noinspection GradleDependency,GradlePackageUpdate
     //coreLibraryDesugaring('com.android.tools:desugar_jdk_libs_nio:2.0.4')
     coreLibraryDesugaring(libs.desugar)

@@ -334,7 +334,7 @@ object BitmapUtils {
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun isImageWithImageDecoder(bytes: ByteArray): Boolean {
+    internal fun isImageWithImageDecoder(bytes: ByteArray): Boolean {
         return try {
             val bitmap = android.graphics.ImageDecoder.decodeBitmap(
                 android.graphics.ImageDecoder.createSource(ByteBuffer.wrap(bytes))

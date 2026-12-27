@@ -10,8 +10,14 @@ import io.legado.app.data.entities.BookSourceCheckState
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.config.SourceConfig
+import io.legado.app.model.jsSource.JsSourceUpsert
+import io.legado.app.ui.book.source.edit.clearMovedBookSourceState
 import io.legado.app.ui.book.source.edit.saveEditedBookSource
 import io.legado.app.utils.GSON
+import io.legado.app.web.mcp.McpSourceStore
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -38,6 +44,55 @@ class BookSourceCheckStateTest {
         context.deleteDatabase(name)
     }
 
+    @Test fun sourceReplacementAtEitherAddressInvalidatesOnlyTheStaleEdit() {
+        val db = open()
+        val a = BookSource(bookSourceUrl = "https://old.invalid", bookSourceName = "Original")
+        val b = BookSource(bookSourceUrl = "https://other.invalid", bookSourceName = "Other")
+        val old = db.saveEditedBookSource(null, a, null)
+        val target = db.saveEditedBookSource(null, b, null)
+        val moved = a.copy(bookSourceUrl = b.bookSourceUrl)
+        // A previously vacant destination has been occupied since the initial lookup.
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedBookSource(old, moved, null) }
+        val replaced = db.saveEditedBookSource(target, b.copy(searchUrl = "/replacement"), null)
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedBookSource(old, moved, target) }
+
+        db.bookSourceDao.insert(a.copy(searchUrl = "/reimport"))
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedBookSource(old, moved, replaced) }
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedBookSource(old, a, null) }
+        assertEquals("/reimport", db.bookSourceDao.getBookSource(a.bookSourceUrl)?.searchUrl)
+        assertEquals("/replacement", db.bookSourceDao.getBookSource(b.bookSourceUrl)?.searchUrl)
+    }
+
+    @Test fun checkingASourceDoesNotBlockEditingOrLoseTheNewResponseTime() {
+        val db = open()
+        val a = BookSource(bookSourceUrl = "https://check.invalid", bookSourceName = "Original")
+        val opened = db.saveEditedBookSource(null, a, null)
+        val checked = db.bookSourceDao.beginCheck(listOf(opened)).single()
+        assertTrue(db.bookSourceDao.completeCheck(checked, true, "ok", 12L))
+        val running = db.bookSourceDao.beginCheck(listOf(checked)).single()
+        assertNotEquals(checked.checkRevision, running.checkRevision)
+        val saved = db.saveEditedBookSource(opened, a.copy(bookSourceName = "Renamed"), null)
+        assertEquals(12L, saved.respondTime)
+        assertEquals("Renamed", saved.bookSourceName)
+        assertFalse(db.bookSourceDao.completeCheck(running, false, "late", 33L))
+    }
+
+    @Test fun confirmedMoveRequiresUnchangedSettingsEvenWithoutRevisionChange() {
+        val db = open()
+        val a = BookSource(bookSourceUrl = "https://old.invalid", bookSourceName = "Original")
+        val b = BookSource(bookSourceUrl = "https://other.invalid", bookSourceName = "Other")
+        val old = db.saveEditedBookSource(null, a, null)
+        val target = db.saveEditedBookSource(null, b, null)
+        val moved = a.copy(bookSourceUrl = b.bookSourceUrl)
+        db.bookSourceDao.enableExplore(b.bookSourceUrl, !target.enabledExplore)
+        val updated = checkNotNull(db.bookSourceDao.getBookSourcePart(b.bookSourceUrl))
+        assertEquals(target.sourceRevision, updated.sourceRevision)
+        assertThrows(NoStackTraceException::class.java) { db.saveEditedBookSource(old, moved, target) }
+        val saved = db.saveEditedBookSource(old, moved, updated)
+        assertNull(db.bookSourceDao.getBookSource(a.bookSourceUrl))
+        assertEquals(a.bookSourceName, saved.bookSourceName)
+    }
+
     @Test fun rejectedEditRollsBackBothSourcesAndTheirData() {
         val db = open()
         val a = BookSource(bookSourceUrl = "https://a.invalid", bookSourceName = "A")
@@ -60,7 +115,10 @@ class BookSourceCheckStateTest {
         for (target in sources) {
             val edited = a.copy(bookSourceUrl = target.bookSourceUrl, bookSourceName = "Edited")
             val error = assertThrows(android.database.sqlite.SQLiteException::class.java) {
-                db.saveEditedBookSource(a.bookSourceUrl, edited)
+                db.saveEditedBookSource(
+                    db.bookSourceDao.getBookSourcePart(a.bookSourceUrl), edited,
+                    db.bookSourceDao.getBookSourcePart(target.bookSourceUrl)
+                )
             }
             assertTrue(error.message.orEmpty().contains("reject edited state"))
             for (source in sources) {
@@ -78,20 +136,81 @@ class BookSourceCheckStateTest {
         val old = "https://source.invalid"
         val new = "$old/book"
         val original = BookSource(bookSourceUrl = old, bookSourceName = "Original")
-        db.saveEditedBookSource(null, original)
+        val created = db.saveEditedBookSource(null, original, null)
         db.cacheDao.insert(Cache(key = "sourceVariable_$old", value = "original"),
             Cache(key = "sourceVariable_$new", value = "target"))
-        db.saveEditedBookSource(old, original.copy(bookSourceName = "Renamed"))
+        val renamed = db.saveEditedBookSource(created, original.copy(bookSourceName = "Renamed"), null)
         assertEquals("Renamed", db.bookSourceDao.getBookSource(old)?.bookSourceName)
         assertEquals("original", db.cacheDao.get("sourceVariable_$old")?.value)
 
-        db.saveEditedBookSource(old, original.copy(bookSourceUrl = new, bookSourceName = "Moved"))
+        db.saveEditedBookSource(renamed, original.copy(bookSourceUrl = new, bookSourceName = "Moved"), null)
         assertNull(db.bookSourceDao.getBookSource(old))
         assertNull(db.bookSourceDao.getCheckState(old))
         assertNull(db.cacheDao.get("sourceVariable_$old"))
         assertEquals("Moved", db.bookSourceDao.getBookSource(new)?.bookSourceName)
         assertNotNull(db.bookSourceDao.getCheckState(new))
         assertEquals("target", db.cacheDao.get("sourceVariable_$new")?.value)
+    }
+
+    @Test fun onlyMovingABookSourceClearsItsVotes() {
+        val url = "https://$name.invalid"
+        try {
+            SourceConfig.setBookScore(url, "Title", "Author", 1)
+            clearMovedBookSourceState(url, url)
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+            assertEquals(1, SourceConfig.getSourceScore(url))
+
+            clearMovedBookSourceState(url, "$url/moved")
+            assertEquals(0, SourceConfig.getBookScore(url, "Title", "Author"))
+            assertEquals(0, SourceConfig.getSourceScore(url))
+        } finally {
+            SourceConfig.removeSource(url)
+        }
+    }
+
+    @Test fun savingScriptsAndDeclarativeRulesAtTheSameAddressKeepsVotes() = runBlocking {
+        val url = "https://$name.invalid"
+        val js = """
+            var config = { bookSourceUrl: "$url", bookSourceName: "Script" };
+            function search(key, page) { return []; }
+            function getChapters(book) { return []; }
+            function getContent(chapter, book) { return "content"; }
+        """.trimIndent()
+        try {
+            appDb.bookSourceDao.insert(BookSource(bookSourceUrl = url, bookSourceName = "Original"))
+            SourceConfig.setBookScore(url, "Title", "Author", 1)
+            JsSourceUpsert.save(js, url)
+            assertEquals("Script", appDb.bookSourceDao.getBookSource(url)?.bookSourceName)
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+            McpSourceStore.saveDeclarative("""{"bookSourceUrl":"$url","bookSourceName":"Rules"}""")
+            assertEquals("Rules", appDb.bookSourceDao.getBookSource(url)?.bookSourceName)
+            assertEquals(1, SourceConfig.getSourceScore(url))
+            assertEquals(1, SourceConfig.getBookScore(url, "Title", "Author"))
+        } finally {
+            appDb.bookSourceDao.delete(url)
+            SourceConfig.removeSource(url)
+        }
+    }
+
+    @Test fun movingABookSourceKeepsLoginAndVariablesForTheFeedAtItsOldAddress() {
+        val db = open()
+        val url = "https://shared.invalid"
+        val book = BookSource(bookSourceUrl = url, bookSourceName = "Book")
+        val opened = db.saveEditedBookSource(null, book, null)
+        db.rssSourceDao.insert(RssSource(sourceUrl = url, sourceName = "Feed"))
+        val keys = listOf("v_${url}_token", "userInfo_$url", "loginHeader_$url",
+            "sourceVariable_$url", "infoMap_$url")
+        keys.forEach { db.cacheDao.insert(Cache(it, it)) }
+
+        db.saveEditedBookSource(opened, book.copy(bookSourceUrl = "$url/moved"), null)
+
+        assertNull(db.bookSourceDao.getBookSource(url))
+        assertEquals("Feed", db.rssSourceDao.getByKey(url)?.sourceName)
+        keys.forEach { assertEquals(it, db.cacheDao.get(it)?.value) }
+
+        db.rssSourceDao.delete(url)
+        db.cacheDao.deleteSourceVariables(url)
+        keys.forEach { assertNull(it, db.cacheDao.get(it)) }
     }
 
     @Test fun deletingSourceVariablesKeepsOtherBookAndRssSources() {
