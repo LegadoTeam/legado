@@ -16,6 +16,7 @@ import io.legado.app.help.storage.Restore
 import io.legado.app.model.similarity.BookSourceUrlNormalizer
 import io.legado.app.model.similarity.SimilarityFilterBenchmark
 import io.legado.app.model.similarity.SimilarityFilterStatus
+import io.legado.app.model.similarity.SourceSimilarityFilterManager
 import io.legado.app.service.SourceSimilarityFilterService
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.runBlocking
@@ -137,7 +138,7 @@ class SourceSimilarityRevisionAndRestoreTest {
 
         // 新书源 B 及其源变量完好保留且未入黑名单；仅版本匹配的 C 被删除、清变量并加黑
         assertEquals("New Source B", db.bookSourceDao.getBookSource(urlReplaced)?.bookSourceName)
-        assertEquals("token-B", db.cacheDao.get("sourceVariable_$urlReplaced"))
+        assertEquals("token-B", db.cacheDao.get("sourceVariable_$urlReplaced")?.value)
         assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(urlReplaced)))
 
         assertNull(db.bookSourceDao.getBookSource(urlUnchanged))
@@ -446,6 +447,154 @@ class SourceSimilarityRevisionAndRestoreTest {
             assertFalse(run2.fromCache)
             assertEquals(SimilarityFilterStatus.PASSED, run2.status)
             assertTrue("Expected candidate 2 similarity >= 0.95, got ${run2.similarity}", run2.similarity >= 0.95f)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun deleteAndBlacklistSkipsBlacklistEntryWhenNormalizedKeySiblingSurvives() {
+        val db = openDb()
+        val keepUrl = "https://a.test"
+        val deleteUrl = "https://a.test/"
+        db.bookSourceDao.insert(
+            BookSource(bookSourceUrl = keepUrl, bookSourceName = "Keep A"),
+            BookSource(bookSourceUrl = deleteUrl, bookSourceName = "Delete A Slash"),
+        )
+        val deletePart = db.bookSourceDao.getBookSourcePart(deleteUrl)!!
+
+        val result = SourceHelp.deleteBookSourcesAndBlacklistIfRevisionMatches(
+            targets = listOf(
+                BookSourceRevisionTarget(
+                    bookSourceUrl = deleteUrl,
+                    expectedRevision = deletePart.sourceRevision,
+                    blacklistEntry = BookSourceBlacklist(
+                        normalizedUrl = BookSourceUrlNormalizer.normalize(deleteUrl),
+                        bookSourceUrl = deleteUrl,
+                        bookSourceName = deletePart.bookSourceName,
+                        reason = SimilarityFilterStatus.LOW_SIMILARITY.name,
+                    ),
+                )
+            ),
+            db = db,
+            onAfterDeleteCommit = {},
+        )
+
+        assertEquals(setOf(deleteUrl), result.succeededUrls)
+        assertEquals(setOf(deleteUrl), result.skippedBlacklistConflictUrls)
+        assertNull(db.bookSourceDao.getBookSource(deleteUrl))
+        assertNotNull(db.bookSourceDao.getBookSource(keepUrl))
+        assertNull(db.bookSourceBlacklistDao.getByNormalizedUrl(BookSourceUrlNormalizer.normalize(keepUrl)))
+    }
+
+    @Test
+    fun relaxedLengthRatioRechecksShorterCandidateAndLowSimilarityPreservesFingerprintForClustering() = runBlocking {
+        val db = openDb()
+        val unit = "甲乙丙丁戊"
+        val benchBody = unit.repeat(200) // 1000 字
+        val cand1200 = unit.repeat(240)  // 1200 字 (1.2x)
+        val cand3000 = unit.repeat(600)  // 3000 字 (3.0x)
+
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                val html = when (session.uri) {
+                    "/search" -> """
+                        <html><body>
+                          <div class="item"><a class="name" href="/book/1">青石河谷纪事</a><span class="author">甲</span></div>
+                          <div class="item"><a class="name" href="/book/2">青石河谷纪事</a><span class="author">乙</span></div>
+                        </body></html>
+                    """.trimIndent()
+                    "/book/1" -> """<html><body><ul class="toc"><li><a href="/ch/1">第2章 归途</a></li></ul></body></html>"""
+                    "/book/2" -> """<html><body><ul class="toc"><li><a href="/ch/2">第2章 归途</a></li></ul></body></html>"""
+                    "/ch/1" -> """<html><body><div class="content">$cand1200</div></body></html>"""
+                    "/ch/2" -> """<html><body><div class="content">$cand3000</div></body></html>"""
+                    else -> "<html><body>404</body></html>"
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.listeningPort}"
+            val source = BookSource(
+                bookSourceUrl = baseUrl,
+                bookSourceName = "Multi Length Source",
+                searchUrl = "$baseUrl/search?q={{key}}",
+                ruleSearch = SearchRule(
+                    bookList = "class.item",
+                    name = "class.name@text",
+                    author = "class.author@text",
+                    bookUrl = "class.name@href",
+                ),
+                ruleToc = TocRule(
+                    chapterList = "class.toc@tag.li",
+                    chapterName = "tag.a@text",
+                    chapterUrl = "tag.a@href",
+                ),
+                ruleContent = ContentRule(content = "class.content@text"),
+            )
+            db.bookSourceDao.insert(source)
+            val part = db.bookSourceDao.getBookSourcePart(baseUrl)!!
+            val service = SourceSimilarityFilterService()
+
+            // Run 1: maxLengthRatio = 1.1 -> 两个候选均超长，优先缓存较接近 1.0x 的 1200 字候选并标记多候选
+            val benchStrict = SimilarityFilterBenchmark(
+                bookName = "青石河谷纪事",
+                chapterTitle = "第2章 归途",
+                rawContent = benchBody,
+                maxLengthRatio = 1.1f,
+                timeoutSeconds = 15,
+                incrementalOnly = false,
+            )
+            val run1 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchStrict,
+                benchmarkHash = benchStrict.benchmarkHash,
+                benchmarkClean = benchStrict.normalizedContent.cleanText,
+                benchmarkCleanLen = benchStrict.normalizedContent.cleanLength,
+                cachedRecord = null,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )
+            assertEquals(SimilarityFilterStatus.LENGTH_MISMATCH, run1.status)
+            assertEquals(1200, run1.candidateCleanLength)
+
+            // Run 2: maxLengthRatio 放宽至 2.0 + 增量模式 -> 重查并通过 1200 字候选，与全量一致
+            val cached = db.sourceSimilarityFilterRecordDao
+                .getByBenchmarkHash(benchStrict.benchmarkHash)
+                .single { it.bookSourceUrl == baseUrl }
+            assertTrue(cached.hasMultipleCandidates)
+            val benchRelaxed = benchStrict.copy(maxLengthRatio = 2.0f, incrementalOnly = true)
+            val run2 = service.evaluateOneSource(
+                selected = part,
+                benchmark = benchRelaxed,
+                benchmarkHash = benchRelaxed.benchmarkHash,
+                benchmarkClean = benchRelaxed.normalizedContent.cleanText,
+                benchmarkCleanLen = benchRelaxed.normalizedContent.cleanLength,
+                cachedRecord = cached,
+                globalSemaphore = Semaphore(2),
+                hostSemaphores = ConcurrentHashMap(),
+                perHostLimit = 2,
+                db = db,
+            )
+            assertFalse(run2.fromCache)
+            assertEquals(SimilarityFilterStatus.PASSED, run2.status)
+            assertEquals(1200, run2.candidateCleanLength)
+            assertNotNull(run2.contentFingerprint)
+
+            // 验证不同域低分缓存升格通过后仍具备一致指纹并归入同一聚类
+            val clusterAnnotated = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+                listOf(
+                    run2.copy(hostKey = "domain-a.example"),
+                    run2.copy(
+                        source = part.copy(bookSourceUrl = "https://domain-b.example", bookSourceName = "Domain B"),
+                        hostKey = "domain-b.example",
+                    ),
+                )
+            )
+            assertEquals(1, clusterAnnotated.map { it.duplicateClusterId }.distinct().size)
         } finally {
             server.stop()
         }

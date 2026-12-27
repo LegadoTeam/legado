@@ -2,6 +2,7 @@ package io.legado.app.model.similarity
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -110,7 +111,8 @@ class TextSimilarityTest {
         val eval = TextSimilarity.evaluate(bench.cleanText, fake)
         assertEquals(SimilarityFilterStatus.LOW_SIMILARITY, eval.status)
         assertTrue("Expected score < 0.20, got ${eval.similarity}", eval.similarity < 0.20f)
-        assertNull(eval.contentFingerprint)
+        // 低分结果也保留 64-bit SimHash 指纹，避免放宽阈值后增量升格通过时缺失指纹导致聚类偏差
+        assertNotNull(eval.contentFingerprint)
     }
 
     @Test
@@ -207,6 +209,51 @@ class TextSimilarityTest {
                 minSimilarity = 0.65f,
             ),
         )
+        // 低分记录缺少指纹（旧缓存）时，放宽阈值升格为 PASSED 必须返回 null 重新抓取补算指纹
+        assertNull(
+            TextSimilarity.reclassifyWithThresholds(
+                cachedStatus = SimilarityFilterStatus.LOW_SIMILARITY,
+                candidateCleanLength = 3000,
+                lengthRatio = 1.0f,
+                similarity = 0.76f,
+                minLengthRatio = 0.5f,
+                maxLengthRatio = 2.0f,
+                minSimilarity = 0.65f,
+                hasContentFingerprint = false,
+            ),
+        )
+        // 多候选来源在阈值不变时可复用缓存，阈值变更（如上限 1.1 -> 2.0）时必须返回 null 重查
+        assertEquals(
+            SimilarityFilterStatus.LENGTH_MISMATCH,
+            TextSimilarity.reclassifyWithThresholds(
+                cachedStatus = SimilarityFilterStatus.LENGTH_MISMATCH,
+                candidateCleanLength = 3000,
+                lengthRatio = 3.0f,
+                similarity = 0f,
+                minLengthRatio = 0.5f,
+                maxLengthRatio = 1.1f,
+                minSimilarity = 0.65f,
+                hasMultipleCandidates = true,
+                evaluatedMinLengthRatio = 0.5f,
+                evaluatedMaxLengthRatio = 1.1f,
+                evaluatedMinSimilarity = 0.65f,
+            ),
+        )
+        assertNull(
+            TextSimilarity.reclassifyWithThresholds(
+                cachedStatus = SimilarityFilterStatus.LENGTH_MISMATCH,
+                candidateCleanLength = 3000,
+                lengthRatio = 3.0f,
+                similarity = 0f,
+                minLengthRatio = 0.5f,
+                maxLengthRatio = 2.0f,
+                minSimilarity = 0.65f,
+                hasMultipleCandidates = true,
+                evaluatedMinLengthRatio = 0.5f,
+                evaluatedMaxLengthRatio = 1.1f,
+                evaluatedMinSimilarity = 0.65f,
+            ),
+        )
     }
 
     @Test
@@ -286,5 +333,37 @@ class TextSimilarityTest {
             normalizedAuthor = "示例作者",
         )
         assertNotEquals(withoutAuthor, withAuthor)
+    }
+
+    @Test
+    fun `benchmarkHash invalidates cache when actual search keyword changes`() {
+        val body = buildBaseBody()
+        val plain = SimilarityFilterBenchmark(
+            bookName = "青石河谷纪事",
+            chapterTitle = "第2章 归途",
+            rawContent = body,
+            concurrency = 4,
+        )
+        val padded = SimilarityFilterBenchmark(
+            bookName = "  青石河谷纪事  ",
+            chapterTitle = "第2章 归途",
+            rawContent = body,
+            concurrency = 4,
+        )
+        val bracketed = SimilarityFilterBenchmark(
+            bookName = "《青石河谷纪事》",
+            chapterTitle = "第2章 归途",
+            rawContent = body,
+            concurrency = 4,
+        )
+        val traditional = SimilarityFilterBenchmark(
+            bookName = "青石河谷紀事",
+            chapterTitle = "第2章 归途",
+            rawContent = body,
+            concurrency = 4,
+        )
+        assertEquals(plain.benchmarkHash, padded.benchmarkHash)
+        assertNotEquals(plain.benchmarkHash, bracketed.benchmarkHash)
+        assertNotEquals(plain.benchmarkHash, traditional.benchmarkHash)
     }
 }

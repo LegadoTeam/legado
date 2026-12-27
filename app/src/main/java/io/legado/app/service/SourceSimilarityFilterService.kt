@@ -66,6 +66,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.min
 
 /**
@@ -398,7 +400,7 @@ class SourceSimilarityFilterService : BaseService() {
             )
         }
 
-        // 增量模式复用判断（基于当前 sourceRevision + 当前阈值重算）
+        // 增量模式复用判断（基于当前 sourceRevision + 当前阈值重算 + 内容指纹/多候选一致性校验）
         if (benchmark.incrementalOnly && cachedRecord != null &&
             currentPart.sourceRevision.isNotEmpty() &&
             cachedRecord.sourceRevision == currentPart.sourceRevision
@@ -412,6 +414,11 @@ class SourceSimilarityFilterService : BaseService() {
                 minLengthRatio = benchmark.minLengthRatio,
                 maxLengthRatio = benchmark.maxLengthRatio,
                 minSimilarity = benchmark.minSimilarity,
+                hasContentFingerprint = cachedRecord.contentFingerprint != null,
+                hasMultipleCandidates = cachedRecord.hasMultipleCandidates,
+                evaluatedMinLengthRatio = cachedRecord.evaluatedMinLengthRatio,
+                evaluatedMaxLengthRatio = cachedRecord.evaluatedMaxLengthRatio,
+                evaluatedMinSimilarity = cachedRecord.evaluatedMinSimilarity,
             )
             if (reclassified != null) {
                 return SimilarityFilterItemResult(
@@ -451,7 +458,7 @@ class SourceSimilarityFilterService : BaseService() {
                     currentCoroutineContext().ensureActive()
                     val startAt = SystemClock.elapsedRealtime()
                     val deadline = startAt + benchmark.timeoutSeconds * 1000L
-                    val item = withContext(SuppressSourceNavigation + FailOnTransientHttpError) {
+                    val pipelineResult = withContext(SuppressSourceNavigation + FailOnTransientHttpError) {
                         runSingleSourcePipeline(
                             source = source,
                             selected = currentPart,
@@ -463,6 +470,7 @@ class SourceSimilarityFilterService : BaseService() {
                             hostKey = hostKey,
                         )
                     }
+                    val item = pipelineResult.item
                     persistRecord(
                         db = db,
                         source = source,
@@ -479,6 +487,10 @@ class SourceSimilarityFilterService : BaseService() {
                         contentPreview = item.contentPreview,
                         contentFingerprint = item.contentFingerprint,
                         detail = item.detail,
+                        hasMultipleCandidates = pipelineResult.hasMultipleCandidates,
+                        evaluatedMinLengthRatio = benchmark.minLengthRatio,
+                        evaluatedMaxLengthRatio = benchmark.maxLengthRatio,
+                        evaluatedMinSimilarity = benchmark.minSimilarity,
                     )
                     item
                 } finally {
@@ -493,6 +505,11 @@ class SourceSimilarityFilterService : BaseService() {
         }
     }
 
+    private data class PipelineEvaluationResult(
+        val item: SimilarityFilterItemResult,
+        val hasMultipleCandidates: Boolean = false,
+    )
+
     private suspend fun runSingleSourcePipeline(
         source: BookSource,
         selected: BookSourcePart,
@@ -502,25 +519,28 @@ class SourceSimilarityFilterService : BaseService() {
         deadline: Long,
         startAt: Long,
         hostKey: String,
-    ): SimilarityFilterItemResult {
+    ): PipelineEvaluationResult {
         fun elapsed() = (SystemClock.elapsedRealtime() - startAt).coerceAtLeast(1L)
 
         try {
-            // 1. 搜索书名（预算内最多 1 次轻量 IO 重试）
+            // 1. 搜索书名（预算内最多 1 次轻量 IO 重试，使用与 benchmarkHash 一致的去空白搜索词）
             val searchBooks = runStageWithRetry(deadline, STAGE_CAP_SEARCH_MS) {
-                WebBook.searchBookAwait(source, benchmark.bookName)
+                WebBook.searchBookAwait(source, benchmark.searchKeyword)
             }
             val matchedBooks = selectCandidateBooks(searchBooks, benchmark)
             if (matchedBooks.isEmpty()) {
-                return SimilarityFilterItemResult(
-                    source = selected,
-                    status = SimilarityFilterStatus.BOOK_NOT_FOUND,
-                    benchmarkCleanLength = benchmarkCleanLen,
-                    respondTime = elapsed(),
-                    detail = "未搜到匹配书名",
-                    hostKey = hostKey,
+                return PipelineEvaluationResult(
+                    item = SimilarityFilterItemResult(
+                        source = selected,
+                        status = SimilarityFilterStatus.BOOK_NOT_FOUND,
+                        benchmarkCleanLength = benchmarkCleanLen,
+                        respondTime = elapsed(),
+                        detail = "未搜到匹配书名",
+                        hostKey = hostKey,
+                    ),
                 )
             }
+            val hasMultipleCandidates = matchedBooks.size > 1
 
             var bestFallback: SimilarityFilterItemResult? = null
             var firstNetworkError: SimilarityFilterItemResult? = null
@@ -581,7 +601,10 @@ class SourceSimilarityFilterService : BaseService() {
                     )
                 }
                 if (attempt.status == SimilarityFilterStatus.PASSED) {
-                    return attempt
+                    return PipelineEvaluationResult(
+                        item = attempt,
+                        hasMultipleCandidates = hasMultipleCandidates,
+                    )
                 }
                 if (attempt.status == SimilarityFilterStatus.NETWORK_OR_ERROR && firstNetworkError == null) {
                     firstNetworkError = attempt
@@ -590,8 +613,8 @@ class SourceSimilarityFilterService : BaseService() {
                     bestFallback = attempt
                 }
             }
-            // 若无候选通过且任一候选遭遇 429/5xx/超时等临时故障，返回异常状态保留重试，避免被其他候选的“不符”覆盖并默认勾选
-            return firstNetworkError ?: bestFallback ?: SimilarityFilterItemResult(
+            // 若无候选通过且任一候选遭遇 429/5xx/超时/单节整章不可比等状态，返回待复核异常保留重试，避免被其他候选的“不符”覆盖并默认勾选
+            val finalItem = firstNetworkError ?: bestFallback ?: SimilarityFilterItemResult(
                 source = selected,
                 status = SimilarityFilterStatus.BOOK_NOT_FOUND,
                 benchmarkCleanLength = benchmarkCleanLen,
@@ -599,41 +622,51 @@ class SourceSimilarityFilterService : BaseService() {
                 detail = "未搜到匹配书名",
                 hostKey = hostKey,
             )
-        } catch (e: SourceBudgetExceededException) {
-            return SimilarityFilterItemResult(
-                source = selected,
-                status = SimilarityFilterStatus.NETWORK_OR_ERROR,
-                benchmarkCleanLength = benchmarkCleanLen,
-                respondTime = elapsed(),
-                detail = "抓取超时（>${benchmark.timeoutSeconds}s）",
-                hostKey = hostKey,
+            return PipelineEvaluationResult(
+                item = finalItem,
+                hasMultipleCandidates = hasMultipleCandidates,
             )
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                return SimilarityFilterItemResult(
+        } catch (e: SourceBudgetExceededException) {
+            return PipelineEvaluationResult(
+                item = SimilarityFilterItemResult(
                     source = selected,
                     status = SimilarityFilterStatus.NETWORK_OR_ERROR,
                     benchmarkCleanLength = benchmarkCleanLen,
                     respondTime = elapsed(),
                     detail = "抓取超时（>${benchmark.timeoutSeconds}s）",
                     hostKey = hostKey,
+                ),
+            )
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                return PipelineEvaluationResult(
+                    item = SimilarityFilterItemResult(
+                        source = selected,
+                        status = SimilarityFilterStatus.NETWORK_OR_ERROR,
+                        benchmarkCleanLength = benchmarkCleanLen,
+                        respondTime = elapsed(),
+                        detail = "抓取超时（>${benchmark.timeoutSeconds}s）",
+                        hostKey = hostKey,
+                    ),
                 )
             }
             throw e
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
-            return mapThrowableToResult(
-                throwable = e,
-                selected = selected,
-                benchmark = benchmark,
-                benchmarkCleanLen = benchmarkCleanLen,
-                elapsedMs = elapsed(),
-                hostKey = hostKey,
+            return PipelineEvaluationResult(
+                item = mapThrowableToResult(
+                    throwable = e,
+                    selected = selected,
+                    benchmark = benchmark,
+                    benchmarkCleanLen = benchmarkCleanLen,
+                    elapsedMs = elapsed(),
+                    hostKey = hostKey,
+                ),
             )
         }
     }
 
-    private fun shouldPreferFallback(
+    internal fun shouldPreferFallback(
         candidate: SimilarityFilterItemResult,
         currentBest: SimilarityFilterItemResult,
     ): Boolean {
@@ -649,6 +682,18 @@ class SourceSimilarityFilterService : BaseService() {
         }
         if (candidate.similarity != currentBest.similarity) {
             return candidate.similarity > currentBest.similarity
+        }
+        if (candidate.status == SimilarityFilterStatus.LENGTH_MISMATCH &&
+            currentBest.status == SimilarityFilterStatus.LENGTH_MISMATCH
+        ) {
+            val candValid = candidate.candidateCleanLength > 0 && candidate.lengthRatio > 0f
+            val bestValid = currentBest.candidateCleanLength > 0 && currentBest.lengthRatio > 0f
+            if (candValid != bestValid) return candValid
+            if (candValid && bestValid) {
+                val candDist = abs(ln(candidate.lengthRatio.toDouble()))
+                val bestDist = abs(ln(currentBest.lengthRatio.toDouble()))
+                if (candDist != bestDist) return candDist < bestDist
+            }
         }
         return candidate.candidateCleanLength > currentBest.candidateCleanLength
     }
@@ -773,7 +818,8 @@ class SourceSimilarityFilterService : BaseService() {
         val candidates = chapters.mapIndexed { idx, ch ->
             ChapterCandidate(index = idx, title = ch.title, url = ch.url, isVolume = ch.isVolume)
         }
-        val matched = ChapterTitleMatcher.matchTargetChapters(candidates, benchmark.chapterTitle)
+        val matchResult = ChapterTitleMatcher.matchTargetChaptersWithInfo(candidates, benchmark.chapterTitle)
+        val matched = matchResult.chapters
         if (matched.isEmpty()) {
             return SimilarityFilterItemResult(
                 source = selected,
@@ -824,7 +870,7 @@ class SourceSimilarityFilterService : BaseService() {
             minSimilarity = benchmark.minSimilarity,
         )
 
-        val detail = buildStatusDetail(
+        val baseDetail = buildStatusDetail(
             status = eval.status,
             similarity = eval.similarity,
             candidateCleanLength = eval.candidateCleanLength,
@@ -832,10 +878,23 @@ class SourceSimilarityFilterService : BaseService() {
             lengthRatio = eval.lengthRatio,
             fallbackDetail = "",
         )
+        // 当单节基准命中整章目录、或整章基准仅命中残缺分节且未通过比对时，缺乏直接可比性，保留待复核不默认归为不符删除
+        val needsManualReview = matchResult.granularityMismatch &&
+            eval.status != SimilarityFilterStatus.PASSED
+        val finalStatus = if (needsManualReview) {
+            SimilarityFilterStatus.NETWORK_OR_ERROR
+        } else {
+            eval.status
+        }
+        val detail = if (needsManualReview) {
+            "单节与整章缺乏可比性，保留待复核 · $baseDetail"
+        } else {
+            baseDetail
+        }
 
         return SimilarityFilterItemResult(
             source = selected,
-            status = eval.status,
+            status = finalStatus,
             similarity = eval.similarity,
             jaccard = eval.jaccard,
             containment = eval.containment,
@@ -930,6 +989,10 @@ class SourceSimilarityFilterService : BaseService() {
         contentPreview: String = "",
         contentFingerprint: Long? = null,
         detail: String = "",
+        hasMultipleCandidates: Boolean = false,
+        evaluatedMinLengthRatio: Float = 0f,
+        evaluatedMaxLengthRatio: Float = 0f,
+        evaluatedMinSimilarity: Float = 0f,
     ) {
         runCatching {
             db.sourceSimilarityFilterRecordDao.upsertIfSourceExists(
@@ -950,6 +1013,10 @@ class SourceSimilarityFilterService : BaseService() {
                     contentFingerprint = contentFingerprint,
                     detail = detail,
                     checkedAt = System.currentTimeMillis(),
+                    hasMultipleCandidates = hasMultipleCandidates,
+                    evaluatedMinLengthRatio = evaluatedMinLengthRatio,
+                    evaluatedMaxLengthRatio = evaluatedMaxLengthRatio,
+                    evaluatedMinSimilarity = evaluatedMinSimilarity,
                 )
             )
         }

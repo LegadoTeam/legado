@@ -38,4 +38,8 @@ data class SourceSimilarityFilterRecord(
     val contentFingerprint: Long? = null,
     val detail: String = "",
     val checkedAt: Long = 0L,
+    val hasMultipleCandidates: Boolean = false,
+    val evaluatedMinLengthRatio: Float = 0f,
+    val evaluatedMaxLengthRatio: Float = 0f,
+    val evaluatedMinSimilarity: Float = 0f,
 )

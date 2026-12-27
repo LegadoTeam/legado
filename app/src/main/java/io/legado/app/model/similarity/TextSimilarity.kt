@@ -109,14 +109,14 @@ object TextSimilarity {
             lengthRatio = ratio,
             candidateCleanLength = candLen,
             benchmarkCleanLength = benchLen,
-            contentFingerprint = if (passed) computeSimHash64FromHashes(candShingles) else null,
+            contentFingerprint = computeSimHash64FromHashes(candShingles),
         )
     }
 
     /**
      * 使用当前阈值重算已缓存指标的状态（增量过滤复用记录时使用）。
-     * 返回 null 表示无法仅靠缓存判定（例如原 LENGTH_MISMATCH 因阈值放宽现需补算相似度，
-     * 或原 PASSED 因阈值收紧变为不通过，可能存在上次因首个候选通过而尚未检查的其他同名候选），需要重新抓取。
+     * 返回 null 表示无法仅靠缓存判定（例如原 LENGTH_MISMATCH 因阈值放宽现需补算相似度、
+     * 原 PASSED 因阈值收紧需重查剩余候选、多同名候选在阈值变更后需重查、或通过结果缺少内容指纹），需要重新抓取。
      */
     fun reclassifyWithThresholds(
         cachedStatus: SimilarityFilterStatus,
@@ -126,7 +126,27 @@ object TextSimilarity {
         minLengthRatio: Float,
         maxLengthRatio: Float,
         minSimilarity: Float,
+        hasContentFingerprint: Boolean = true,
+        hasMultipleCandidates: Boolean = false,
+        evaluatedMinLengthRatio: Float = 0f,
+        evaluatedMaxLengthRatio: Float = 0f,
+        evaluatedMinSimilarity: Float = 0f,
     ): SimilarityFilterStatus? {
+        if (hasMultipleCandidates &&
+            (cachedStatus == SimilarityFilterStatus.PASSED ||
+                cachedStatus == SimilarityFilterStatus.LOW_SIMILARITY ||
+                cachedStatus == SimilarityFilterStatus.LENGTH_MISMATCH)
+        ) {
+            val thresholdsUnchanged = evaluatedMinLengthRatio > 0f &&
+                evaluatedMaxLengthRatio > 0f &&
+                evaluatedMinSimilarity > 0f &&
+                minLengthRatio == evaluatedMinLengthRatio &&
+                maxLengthRatio == evaluatedMaxLengthRatio &&
+                minSimilarity == evaluatedMinSimilarity
+            if (!thresholdsUnchanged) {
+                return null
+            }
+        }
         return when (cachedStatus) {
             SimilarityFilterStatus.NETWORK_OR_ERROR -> null
             SimilarityFilterStatus.LENGTH_MISMATCH -> {
@@ -141,11 +161,12 @@ object TextSimilarity {
                 if (candidateCleanLength > 0 &&
                     lengthRatio >= minLengthRatio &&
                     lengthRatio <= maxLengthRatio &&
-                    similarity >= minSimilarity
+                    similarity >= minSimilarity &&
+                    hasContentFingerprint
                 ) {
                     SimilarityFilterStatus.PASSED
                 } else {
-                    // 阈值收紧导致原 PASSED 不再通过：上次可能在首个候选通过时提前返回，需重查剩余候选
+                    // 阈值收紧导致原 PASSED 不再通过或缺少指纹：需重查剩余候选/补算指纹
                     null
                 }
             }
@@ -155,8 +176,11 @@ object TextSimilarity {
                     null
                 } else if (similarity < minSimilarity) {
                     SimilarityFilterStatus.LOW_SIMILARITY
-                } else {
+                } else if (hasContentFingerprint) {
                     SimilarityFilterStatus.PASSED
+                } else {
+                    // 旧缓存低分记录缺少内容指纹，放宽阈值升格为通过时需重抓补算，保证增量与全量聚类一致
+                    null
                 }
             }
             else -> cachedStatus
@@ -226,8 +250,11 @@ object TextSimilarity {
         normalizedChapterTitle: String,
         cleanContent: String,
         normalizedAuthor: String = "",
+        searchKeyword: String = normalizedBookName,
     ): String {
         val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(searchKeyword.toByteArray(Charsets.UTF_8))
+        digest.update(0)
         digest.update(normalizedBookName.toByteArray(Charsets.UTF_8))
         digest.update(0)
         digest.update(normalizedAuthor.toByteArray(Charsets.UTF_8))

@@ -41,6 +41,11 @@ data class ChapterCandidate(
     val isVolume: Boolean = false,
 )
 
+data class ChapterMatchResult(
+    val chapters: List<ChapterCandidate>,
+    val granularityMismatch: Boolean = false,
+)
+
 /**
  * 书名、作者及章节标题智能归一化与三级匹配引擎（无 Android 依赖）。
  */
@@ -239,8 +244,19 @@ object ChapterTitleMatcher {
         benchmarkTitle: String,
         toSimplified: (String) -> String = ContentNormalizer::safeToSimplified,
     ): List<ChapterCandidate> {
+        return matchTargetChaptersWithInfo(chapters, benchmarkTitle, toSimplified).chapters
+    }
+
+    /**
+     * 三级匹配目标章节并返回单节/整章粒度是否不匹配，便于调用方将缺乏可比性的结果保留待复核。
+     */
+    fun matchTargetChaptersWithInfo(
+        chapters: List<ChapterCandidate>,
+        benchmarkTitle: String,
+        toSimplified: (String) -> String = ContentNormalizer::safeToSimplified,
+    ): ChapterMatchResult {
         val readable = chapters.filterNot { it.isVolume && it.url.startsWith(it.title) }
-        if (readable.isEmpty()) return emptyList()
+        if (readable.isEmpty()) return ChapterMatchResult(emptyList())
 
         val target = parseChapterTitle(benchmarkTitle, toSimplified)
         val parsedList = readable.map { it to parseChapterTitle(it.title, toSimplified) }
@@ -252,12 +268,12 @@ object ChapterTitleMatcher {
             }
             if (exactMatches.isNotEmpty()) {
                 val selected = selectBestMatchGroup(exactMatches, target)
-                if (selected.isNotEmpty()) return selected
+                if (selected.chapters.isNotEmpty()) return selected
                 // 当基准为单节且 L1 已命中同章号（或基准无章号）的分节集合但缺少目标分节时，
                 // 不再跌落至 L2 模糊包含匹配，避免误命中其他无关完整章节。
                 val hasAuthoritativeChapterHit = target.chapterNumber == null ||
                     exactMatches.any { it.second.chapterNumber == target.chapterNumber }
-                if (hasAuthoritativeChapterHit) return emptyList()
+                if (hasAuthoritativeChapterHit) return ChapterMatchResult(emptyList())
             }
         }
 
@@ -281,7 +297,12 @@ object ChapterTitleMatcher {
             if (fuzzyMatches.isNotEmpty()) {
                 val bestScore = fuzzyMatches.maxOf { it.second }
                 val topMatches = fuzzyMatches.filter { it.second >= bestScore - 0.05f }.map { it.first }
-                return selectBestMatchGroup(topMatches, target)
+                val selected = selectBestMatchGroup(topMatches, target)
+                if (selected.chapters.isNotEmpty()) return selected
+                // 若 L2 仅命中了其他章号且分节不匹配，继续跌落 L3 按章号兜底
+                val hasAuthoritativeChapterHit = target.chapterNumber == null ||
+                    topMatches.any { it.second.chapterNumber == target.chapterNumber }
+                if (hasAuthoritativeChapterHit) return ChapterMatchResult(emptyList())
             }
         }
 
@@ -296,14 +317,14 @@ object ChapterTitleMatcher {
             }
         }
 
-        return emptyList()
+        return ChapterMatchResult(emptyList())
     }
 
     private fun selectBestMatchGroup(
         matches: List<Pair<ChapterCandidate, ParsedChapterTitle>>,
         target: ParsedChapterTitle,
-    ): List<ChapterCandidate> {
-        if (matches.isEmpty()) return emptyList()
+    ): ChapterMatchResult {
+        if (matches.isEmpty()) return ChapterMatchResult(emptyList())
 
         // 单节基准（如「第7章 归途(1/3)」或「第7章 归途（下）」）：匹配对应单节，不拼接多节
         if (target.splitPartIndex != null) {
@@ -326,7 +347,7 @@ object ChapterTitleMatcher {
                     target.chapterNumber != null && it.second.chapterNumber == target.chapterNumber
                 }.thenByDescending { it.first.index }
             ).first()
-            return listOf(bestUnsplit.first)
+            return ChapterMatchResult(listOf(bestUnsplit.first), granularityMismatch = false)
         }
 
         // 仅存在分拆子章 (1/N)/(2/N) 或 (上)/(中)/(下) 时，按同核心标题、同章号、同分节样式/总数聚合成连续相邻组
@@ -356,21 +377,30 @@ object ChapterTitleMatcher {
                     .thenByDescending { it.first().first.index } // 目录末尾正文区通常优先于顶部“最新章节”重复区
             ).firstOrNull()
             if (!bestGroup.isNullOrEmpty()) {
-                val expectedTotal = bestGroup.first().second.splitPartTotal ?: 3
-                return bestGroup
+                val firstParsed = bestGroup.first().second
+                val expectedTotal = firstParsed.splitPartTotal ?: 3
+                val selectedEntries = bestGroup
                     .sortedBy { it.second.splitPartIndex }
                     .take(minOf(expectedTotal, 3))
-                    .map { it.first }
+                val isIncomplete = if (firstParsed.splitPartIsChinese) {
+                    selectedEntries.size < 2
+                } else {
+                    firstParsed.splitPartTotal != null && selectedEntries.size < firstParsed.splitPartTotal
+                }
+                return ChapterMatchResult(
+                    chapters = selectedEntries.map { it.first },
+                    granularityMismatch = isIncomplete,
+                )
             }
         }
 
-        return listOf(pool.maxBy { it.first.index }.first)
+        return ChapterMatchResult(listOf(pool.maxBy { it.first.index }.first), granularityMismatch = false)
     }
 
     private fun selectSingleSplitPart(
         matches: List<Pair<ChapterCandidate, ParsedChapterTitle>>,
         target: ParsedChapterTitle,
-    ): List<ChapterCandidate> {
+    ): ChapterMatchResult {
         val pool = if (target.chapterNumber != null) {
             val sameNumber = matches.filter { it.second.chapterNumber == target.chapterNumber }
             if (sameNumber.isNotEmpty()) sameNumber else matches
@@ -398,10 +428,10 @@ object ChapterTitleMatcher {
                 }.thenByDescending { (_, rank) -> rank }
                     .thenByDescending { (entry, _) -> entry.first.index }
             ).first().first
-            return listOf(best.first)
+            return ChapterMatchResult(listOf(best.first), granularityMismatch = false)
         }
 
-        // 若候选站点未拆节，回退到同章完整章节（若仅存在其他分节则返回空列表）
+        // 若候选站点未拆节，回退到同章完整章节并标记单节/整章粒度不一致，由上层在不通过时保留待复核
         val unsplitMatches = pool.filter { it.second.splitPartIndex == null }
         if (unsplitMatches.isNotEmpty()) {
             val bestUnsplit = unsplitMatches.sortedWith(
@@ -409,9 +439,9 @@ object ChapterTitleMatcher {
                     target.chapterNumber != null && it.second.chapterNumber == target.chapterNumber
                 }.thenByDescending { it.first.index }
             ).first()
-            return listOf(bestUnsplit.first)
+            return ChapterMatchResult(listOf(bestUnsplit.first), granularityMismatch = true)
         }
-        return emptyList()
+        return ChapterMatchResult(emptyList())
     }
 
     /**

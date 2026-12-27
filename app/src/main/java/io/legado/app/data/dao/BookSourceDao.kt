@@ -260,6 +260,9 @@ interface BookSourceDao {
     @Query("select * from book_sources_part where bookSourceUrl = :key")
     fun getBookSourcePart(key: String): BookSourcePart?
 
+    @Query("select bookSourceUrl from book_sources")
+    fun allUrls(): List<String>
+
     @Query("select count(*) from book_sources")
     fun allCount(): Int
 

@@ -2,8 +2,13 @@ package io.legado.app.model.similarity
 
 import io.legado.app.data.entities.BookSourcePart
 import io.legado.app.ui.book.source.filter.SimilarityResultFilter
+import io.legado.app.ui.book.source.filter.buildConfirmedBatchActionSnapshot
+import io.legado.app.ui.book.source.filter.computeDuplicateSelection
+import io.legado.app.ui.book.source.filter.countDepletedEnabledClusters
+import io.legado.app.ui.book.source.filter.isBatchActionSnapshotStillValid
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,11 +22,15 @@ class SourceSimilarityDuplicateClusteringTest {
         respondTime: Long = 200L,
         hostKey: String = "",
         fingerprint: Long? = null,
+        enabled: Boolean = true,
+        sourceRevision: String = "rev-1",
     ): SimilarityFilterItemResult {
         return SimilarityFilterItemResult(
             source = BookSourcePart(
                 bookSourceUrl = url,
                 bookSourceName = name,
+                enabled = enabled,
+                sourceRevision = sourceRevision,
             ),
             status = status,
             similarity = similarity,
@@ -98,8 +107,9 @@ class SourceSimilarityDuplicateClusteringTest {
         assertEquals(1, dupA.duplicateClusterId)
         assertEquals(3, dupA.duplicateClusterSize)
         assertEquals(DuplicateMatchReason.CONTENT_FINGERPRINT, dupA.duplicateMatchReason)
+        assertTrue(dupA.duplicateMatchReason.isCrossSiteAdvisory)
         assertEquals("https://site-b.com", dupA.duplicateOfSourceUrl)
-        assertTrue(dupA.duplicateHint.contains("内容指纹重复"))
+        assertTrue(dupA.duplicateHint.contains("跨站单章相似"))
         assertTrue(dupA.duplicateHint.contains("源B-最快最高"))
 
         val dupC = clustered.getValue("https://site-c.com")
@@ -195,5 +205,157 @@ class SourceSimilarityDuplicateClusteringTest {
         assertTrue(dupC.isDuplicate)
         assertEquals("https://b.test", dupC.duplicateOfSourceUrl)
         assertTrue(dupC.duplicateHint.contains("B"))
+    }
+
+    @Test
+    fun `prefers enabled source over faster disabled source as cluster representative`() {
+        val fp = 0x1122_3344_5566_7788L
+        val clustered = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem(
+                    url = "https://same.test/a",
+                    name = "A-已停用更快",
+                    similarity = 0.96f,
+                    respondTime = 100L,
+                    hostKey = "same.test",
+                    fingerprint = fp,
+                    enabled = false,
+                ),
+                makeItem(
+                    url = "https://same.test/b",
+                    name = "B-唯一启用",
+                    similarity = 0.96f,
+                    respondTime = 200L,
+                    hostKey = "same.test",
+                    fingerprint = fp,
+                    enabled = true,
+                ),
+            )
+        ).associateBy { it.source.bookSourceUrl }
+
+        val leaderB = clustered.getValue("https://same.test/b")
+        val dupA = clustered.getValue("https://same.test/a")
+        assertFalse(leaderB.isDuplicate)
+        assertTrue(dupA.isDuplicate)
+        assertEquals("https://same.test/b", dupA.duplicateOfSourceUrl)
+    }
+
+    @Test
+    fun `marks shared search host across different source hosts as advisory and skips auto selection`() {
+        val clustered = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem(
+                    url = "https://site-a.example",
+                    name = "站点A",
+                    similarity = 0.95f,
+                    respondTime = 100L,
+                    hostKey = "shared-search.example",
+                    fingerprint = null,
+                ),
+                makeItem(
+                    url = "https://site-b.example",
+                    name = "站点B",
+                    similarity = 0.92f,
+                    respondTime = 150L,
+                    hostKey = "shared-search.example",
+                    fingerprint = null,
+                ),
+            )
+        )
+        val byUrl = clustered.associateBy { it.source.bookSourceUrl }
+        val dupB = byUrl.getValue("https://site-b.example")
+        assertTrue(dupB.isDuplicate)
+        assertEquals(DuplicateMatchReason.SHARED_SEARCH_HOST, dupB.duplicateMatchReason)
+        assertTrue(dupB.duplicateMatchReason.isCrossSiteAdvisory)
+
+        val (selected, dupResult) = computeDuplicateSelection(
+            results = clustered,
+            currentSelectedUrls = emptySet(),
+            bookshelfCounts = emptyMap(),
+        )
+        assertTrue(selected.isEmpty())
+        assertEquals(0, dupResult.added)
+        assertEquals(1, dupResult.skippedCrossSiteAdvisory)
+    }
+
+    @Test
+    fun `select duplicate sources keeps at least one enabled source unselected when leader was manually selected`() {
+        val fp = 0x2233_4455_6677_8899L
+        val twoItems = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://same.test/a", "A", similarity = 0.98f, respondTime = 100L, hostKey = "same.test", fingerprint = fp),
+                makeItem("https://same.test/b", "B", similarity = 0.95f, respondTime = 200L, hostKey = "same.test", fingerprint = fp),
+            )
+        )
+        // 先手动只勾 A，再点「勾选重复源」不得把 B 也勾上导致整组无可用源
+        val (selectedTwo, resultTwo) = computeDuplicateSelection(
+            results = twoItems,
+            currentSelectedUrls = setOf("https://same.test/a"),
+            bookshelfCounts = emptyMap(),
+        )
+        assertEquals(setOf("https://same.test/a"), selectedTwo)
+        assertEquals(0, resultTwo.added)
+        assertEquals(1, resultTwo.skippedKeepAvailable)
+
+        // 三源同组时手动勾 A，再点「勾选重复源」只勾最慢的 C，保留次优启用源 B
+        val threeItems = SourceSimilarityFilterManager.annotateDuplicatePassedSources(
+            listOf(
+                makeItem("https://same.test/a", "A", similarity = 0.98f, respondTime = 100L, hostKey = "same.test", fingerprint = fp),
+                makeItem("https://same.test/b", "B", similarity = 0.95f, respondTime = 150L, hostKey = "same.test", fingerprint = fp),
+                makeItem("https://same.test/c", "C", similarity = 0.90f, respondTime = 300L, hostKey = "same.test", fingerprint = fp),
+            )
+        )
+        val (selectedThree, resultThree) = computeDuplicateSelection(
+            results = threeItems,
+            currentSelectedUrls = setOf("https://same.test/a"),
+            bookshelfCounts = emptyMap(),
+        )
+        assertEquals(setOf("https://same.test/a", "https://same.test/c"), selectedThree)
+        assertEquals(1, resultThree.added)
+        assertEquals(1, resultThree.skippedKeepAvailable)
+        assertEquals(0, countDepletedEnabledClusters(threeItems, selectedThree))
+        assertEquals(1, countDepletedEnabledClusters(twoItems, setOf("https://same.test/a", "https://same.test/b")))
+    }
+
+    @Test
+    fun `batch action snapshot rejects execution when selection session or revision changes while dialog is open`() {
+        val itemB = makeItem("https://dup-b.test", "B", sourceRevision = "rev-b")
+        val itemC = makeItem("https://bad-c.test", "C", status = SimilarityFilterStatus.LOW_SIMILARITY, sourceRevision = "rev-c")
+        val initialState = SimilarityFilterSessionState(
+            sessionId = 42L,
+            running = false,
+            finished = true,
+            results = listOf(itemB, itemC),
+            stateVersion = 3L,
+        )
+        val snapshot = buildConfirmedBatchActionSnapshot(initialState, setOf("https://bad-c.test"))
+        assertNotNull(snapshot)
+        assertTrue(isBatchActionSnapshotStillValid(snapshot!!, initialState, setOf("https://bad-c.test")))
+
+        // 书架计数首帧延迟返回后自动补选了 B -> 勾选集合变化，必须拒绝执行并要求重新确认
+        assertFalse(
+            isBatchActionSnapshotStillValid(
+                snapshot = snapshot,
+                currentState = initialState,
+                currentSelectedUrls = setOf("https://bad-c.test", "https://dup-b.test"),
+            )
+        )
+        // 会话变化或修订号变化也必须拒绝
+        assertFalse(
+            isBatchActionSnapshotStillValid(
+                snapshot = snapshot,
+                currentState = initialState.copy(sessionId = 43L),
+                currentSelectedUrls = setOf("https://bad-c.test"),
+            )
+        )
+        assertFalse(
+            isBatchActionSnapshotStillValid(
+                snapshot = snapshot,
+                currentState = initialState.copy(
+                    results = listOf(itemB, itemC.copy(source = itemC.source.copy(sourceRevision = "rev-c-new")))
+                ),
+                currentSelectedUrls = setOf("https://bad-c.test"),
+            )
+        )
     }
 }

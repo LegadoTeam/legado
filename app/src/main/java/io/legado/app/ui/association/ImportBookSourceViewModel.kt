@@ -67,6 +67,14 @@ internal fun resolveBoundManualSelection(
     if (previous == null || previous.normalizedUrl.isEmpty() || currentNormalized.isEmpty()) {
         return null
     }
+    // 用户明确取消勾选的同一行，修改/替换 URL 后继续保持未选中；
+    // 旧的手动勾选（同意）仅在归一化 URL 未变化时沿用，换 URL 时丢弃以免绕过黑名单或误覆写其他书源。
+    if (!previous.selected) {
+        return BoundManualSelection(
+            normalizedUrl = currentNormalized,
+            selected = false,
+        )
+    }
     return previous.takeIf { it.normalizedUrl == currentNormalized }
 }
 

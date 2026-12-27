@@ -128,4 +128,55 @@ class SourceHelpRevisionBatchTest {
         assertEquals(1, result.skippedCount)
         assertEquals(setOf("https://changed.example"), result.skippedChangedUrls)
     }
+
+    @Test
+    fun `delete and blacklist skips blacklisting when surviving source shares normalized key`() {
+        val dbRevisions = linkedMapOf(
+            "https://a.test" to "rev-a-keep",
+            "https://a.test/" to "rev-a-slash-del",
+            "https://b.test/" to "rev-b-del",
+        )
+        val deletedUrls = mutableListOf<String>()
+        val blacklisted = mutableListOf<BookSourceBlacklist>()
+
+        val result = executeRevisionCheckedBookSourceActionCore(
+            targets = listOf(
+                BookSourceRevisionTarget(
+                    bookSourceUrl = "https://a.test/",
+                    expectedRevision = "rev-a-slash-del",
+                    blacklistEntry = BookSourceBlacklist(
+                        normalizedUrl = "https://a.test",
+                        bookSourceUrl = "https://a.test/",
+                        bookSourceName = "A Slash",
+                    ),
+                ),
+                BookSourceRevisionTarget(
+                    bookSourceUrl = "https://b.test/",
+                    expectedRevision = "rev-b-del",
+                    blacklistEntry = BookSourceBlacklist(
+                        normalizedUrl = "https://b.test",
+                        bookSourceUrl = "https://b.test/",
+                        bookSourceName = "B Slash",
+                    ),
+                ),
+            ),
+            action = BookSourceRevisionAction.DELETE_AND_BLACKLIST,
+            runInTransaction = { it() },
+            getCurrentRevision = { dbRevisions[it] },
+            disableSource = { error("Should not disable") },
+            deleteSource = { url ->
+                deletedUrls.add(url)
+                dbRevisions.remove(url)
+            },
+            insertBlacklist = { entries -> blacklisted.addAll(entries) },
+            getRemainingSourceUrls = { dbRevisions.keys.toList() },
+        )
+
+        assertEquals(listOf("https://a.test/", "https://b.test/"), deletedUrls)
+        assertEquals(setOf("https://a.test/", "https://b.test/"), result.succeededUrls)
+        assertEquals(setOf("https://a.test/"), result.skippedBlacklistConflictUrls)
+        assertEquals(1, result.skippedBlacklistConflictCount)
+        // https://a.test 仍存活，不得写入 https://a.test 黑名单；无冲突的 https://b.test 正常加黑
+        assertEquals(listOf("https://b.test"), blacklisted.map { it.normalizedUrl })
+    }
 }

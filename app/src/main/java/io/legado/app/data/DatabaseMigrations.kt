@@ -59,6 +59,10 @@ object DatabaseMigrations {
                 `contentFingerprint` INTEGER,
                 `detail` TEXT NOT NULL,
                 `checkedAt` INTEGER NOT NULL,
+                `hasMultipleCandidates` INTEGER NOT NULL,
+                `evaluatedMinLengthRatio` REAL NOT NULL,
+                `evaluatedMaxLengthRatio` REAL NOT NULL,
+                `evaluatedMinSimilarity` REAL NOT NULL,
                 PRIMARY KEY(`bookSourceUrl`),
                 FOREIGN KEY(`bookSourceUrl`) REFERENCES `book_sources`(`bookSourceUrl`)
                 ON UPDATE NO ACTION ON DELETE CASCADE)""".trimIndent()

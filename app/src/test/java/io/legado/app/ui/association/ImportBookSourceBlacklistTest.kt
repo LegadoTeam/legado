@@ -157,6 +157,28 @@ class ImportBookSourceBlacklistTest {
             )
         )
 
+        // 用户明确取消勾选的同一行，修改/替换 URL 后继续保持未选中（并重绑至新归一化 URL）
+        val deselectedA = BoundManualSelection(
+            normalizedUrl = "https://source-a.example",
+            selected = false,
+        )
+        val deselectedAfterUrlEdit = resolveBoundManualSelection(
+            previous = deselectedA,
+            currentUrl = "https://source-edited.example/",
+        )
+        assertEquals(
+            BoundManualSelection("https://source-edited.example", selected = false),
+            deselectedAfterUrlEdit,
+        )
+        assertFalse(
+            resolveImportSourceSelection(
+                status = ImportBookSourceStatus(isNew = true, isUpdate = false),
+                manualSelection = deselectedAfterUrlEdit?.selected,
+                selectExisting = false,
+                isBlacklisted = false,
+            )
+        )
+
         // 空地址不得沿用任何历史选择
         assertNull(resolveBoundManualSelection(selectedA, "   "))
         assertNull(resolveBoundManualSelection(BoundManualSelection("", true), "https://source-a.example"))

@@ -12,11 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicLong
 
-enum class DuplicateMatchReason {
-    NONE,
-    CONTENT_FINGERPRINT,
-    SAME_HOST,
-    CONTENT_AND_HOST,
+enum class DuplicateMatchReason(val isCrossSiteAdvisory: Boolean) {
+    NONE(false),
+    CONTENT_FINGERPRINT(true),
+    SHARED_SEARCH_HOST(true),
+    SAME_HOST(false),
+    CONTENT_AND_HOST(false),
 }
 
 data class SimilarityFilterItemResult(
@@ -167,9 +168,17 @@ object SourceSimilarityFilterManager {
                 }
             }
             if (changed) {
+                val updated = if (_state.value.finished) {
+                    annotateDuplicatePassedSources(accumulatedResults).also { annotated ->
+                        accumulatedResults.clear()
+                        accumulatedResults.addAll(annotated)
+                    }
+                } else {
+                    accumulatedResults.toList()
+                }
                 // BookSourcePart.equals 仅比较 bookSourceUrl，必须递增 stateVersion 避免 StateFlow 吞掉本次发射
                 _state.value = _state.value.copy(
-                    results = accumulatedResults.toList(),
+                    results = updated,
                     stateVersion = _state.value.stateVersion + 1L,
                 )
             }
@@ -261,6 +270,7 @@ object SourceSimilarityFilterManager {
     private class DuplicateCluster(
         val id: Int,
         val leader: SimilarityFilterItemResult,
+        val leaderSourceHost: String,
         var size: Int = 1,
     )
 
@@ -275,8 +285,9 @@ object SourceSimilarityFilterManager {
     )
 
     /**
-     * 对通过的书源按相似度降序、耗时升序排序，基于 64-bit SimHash 内容指纹（汉明距离 <= maxHammingDistance）
-     * 与同域名兜底进行聚类去重，每类仅保留相似度最高、响应最快的一个作为最佳代表源。
+     * 对通过的书源优先按「已启用 > 相似度降序 > 耗时升序」排序，基于 64-bit SimHash 内容指纹（汉明距离 <= maxHammingDistance）
+     * 与同源域名/共用搜索域兜底进行聚类去重；优先保留已启用且相似度最高、响应最快的代表源。
+     * 跨站仅凭单章指纹相同或共用搜索域的结果标记为建议复核（不自动勾选）。
      */
     internal fun annotateDuplicatePassedSources(
         items: List<SimilarityFilterItemResult>,
@@ -285,19 +296,22 @@ object SourceSimilarityFilterManager {
         val passedSorted = items
             .filter { it.status == SimilarityFilterStatus.PASSED }
             .sortedWith(
-                compareByDescending<SimilarityFilterItemResult> { it.similarity }
+                compareByDescending<SimilarityFilterItemResult> { it.source.enabled }
+                    .thenByDescending { it.similarity }
                     .thenBy { it.respondTime }
                     .thenBy { it.source.bookSourceUrl }
             )
 
         val clusters = ArrayList<DuplicateCluster>()
-        val clusterByHost = HashMap<String, DuplicateCluster>()
+        val clusterBySourceHost = HashMap<String, DuplicateCluster>()
+        val clusterBySearchHost = HashMap<String, DuplicateCluster>()
         val assigned = HashMap<String, Pair<DuplicateCluster, DuplicateMatchReason>>()
 
         for (item in passedSorted) {
             val url = item.source.bookSourceUrl
             val fp = item.contentFingerprint
-            val host = item.hostKey
+            val sourceHost = BookSourceUrlNormalizer.extractHttpHost(url).orEmpty()
+            val searchHost = item.hostKey
 
             var matchedCluster: DuplicateCluster? = null
             var matchReason = DuplicateMatchReason.NONE
@@ -313,8 +327,9 @@ object SourceSimilarityFilterManager {
                     }
                 }
                 if (matchedCluster != null) {
-                    val sameHost = host.isNotEmpty() && host == matchedCluster.leader.hostKey
-                    matchReason = if (sameHost) {
+                    val sameSourceHost = sourceHost.isNotEmpty() &&
+                        sourceHost == matchedCluster.leaderSourceHost
+                    matchReason = if (sameSourceHost) {
                         DuplicateMatchReason.CONTENT_AND_HOST
                     } else {
                         DuplicateMatchReason.CONTENT_FINGERPRINT
@@ -322,11 +337,25 @@ object SourceSimilarityFilterManager {
                 }
             }
 
-            if (matchedCluster == null && host.isNotEmpty()) {
-                val hostCluster = clusterByHost[host]
+            if (matchedCluster == null && sourceHost.isNotEmpty()) {
+                val hostCluster = clusterBySourceHost[sourceHost]
                 if (hostCluster != null) {
                     matchedCluster = hostCluster
                     matchReason = DuplicateMatchReason.SAME_HOST
+                }
+            }
+
+            if (matchedCluster == null && searchHost.isNotEmpty()) {
+                val searchCluster = clusterBySearchHost[searchHost]
+                if (searchCluster != null) {
+                    matchedCluster = searchCluster
+                    val sameSourceHost = sourceHost.isNotEmpty() &&
+                        sourceHost == searchCluster.leaderSourceHost
+                    matchReason = if (sameSourceHost) {
+                        DuplicateMatchReason.SAME_HOST
+                    } else {
+                        DuplicateMatchReason.SHARED_SEARCH_HOST
+                    }
                 }
             }
 
@@ -337,10 +366,14 @@ object SourceSimilarityFilterManager {
                 val newCluster = DuplicateCluster(
                     id = clusters.size + 1,
                     leader = item,
+                    leaderSourceHost = sourceHost,
                 )
                 clusters.add(newCluster)
-                if (host.isNotEmpty() && host !in clusterByHost) {
-                    clusterByHost[host] = newCluster
+                if (sourceHost.isNotEmpty() && sourceHost !in clusterBySourceHost) {
+                    clusterBySourceHost[sourceHost] = newCluster
+                }
+                if (searchHost.isNotEmpty() && searchHost !in clusterBySearchHost) {
+                    clusterBySearchHost[searchHost] = newCluster
                 }
                 assigned[url] = newCluster to DuplicateMatchReason.NONE
             }
@@ -358,9 +391,10 @@ object SourceSimilarityFilterManager {
             }
             val hint = when (reason) {
                 DuplicateMatchReason.NONE -> ""
-                DuplicateMatchReason.CONTENT_AND_HOST -> "内容重复·同域名(保留 $leaderName)"
-                DuplicateMatchReason.CONTENT_FINGERPRINT -> "内容指纹重复(保留 $leaderName)"
-                DuplicateMatchReason.SAME_HOST -> "同域名较慢(保留 $leaderName)"
+                DuplicateMatchReason.CONTENT_AND_HOST -> "同站内容重复(保留 $leaderName)"
+                DuplicateMatchReason.CONTENT_FINGERPRINT -> "跨站单章相似·待复核(代表 $leaderName)"
+                DuplicateMatchReason.SHARED_SEARCH_HOST -> "共用搜索域·待复核(代表 $leaderName)"
+                DuplicateMatchReason.SAME_HOST -> "同站较慢(保留 $leaderName)"
             }
             annotationByUrl[url] = DuplicateAnnotation(
                 isDuplicate = isDup,

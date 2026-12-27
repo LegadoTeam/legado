@@ -1,6 +1,7 @@
 package io.legado.app.model.similarity
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -223,5 +224,50 @@ class ChapterTitleMatcherTest {
             "测试源-甲",
             BookSourceUrlNormalizer.extractRateLimitHostKey(null, "测试源-甲"),
         )
+    }
+
+    @Test
+    fun `fuzzy mismatch on different chapter split falls back to L3 chapter number`() {
+        val chapters = listOf(
+            ChapterCandidate(0, "第7章 回家(1/2)", "ch7_p1"),
+            ChapterCandidate(1, "第7章 回家(2/2)", "ch7_p2"),
+            ChapterCandidate(2, "第8章 漫长归途续篇(2/2)", "ch8_p2"),
+        )
+        val matchResult = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = chapters,
+            benchmarkTitle = "第7章 漫长归途(1/2)",
+        )
+        assertEquals(listOf("ch7_p1"), matchResult.chapters.map { it.url })
+        assertFalse(matchResult.granularityMismatch)
+    }
+
+    @Test
+    fun `flags granularity mismatch between single split part and full chapter`() {
+        // 单节基准命中未拆节整章 -> granularityMismatch = true
+        val singleVsFull = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(ChapterCandidate(0, "第7章 漫长归途", "ch7_full")),
+            benchmarkTitle = "第7章 漫长归途(1/2)",
+        )
+        assertEquals(listOf("ch7_full"), singleVsFull.chapters.map { it.url })
+        assertTrue(singleVsFull.granularityMismatch)
+
+        // 整章基准仅命中残缺单节 (1/2) -> granularityMismatch = true
+        val fullVsPartialSplit = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(ChapterCandidate(0, "第7章 漫长归途(1/2)", "ch7_p1")),
+            benchmarkTitle = "第7章 漫长归途",
+        )
+        assertEquals(listOf("ch7_p1"), fullVsPartialSplit.chapters.map { it.url })
+        assertTrue(fullVsPartialSplit.granularityMismatch)
+
+        // 整章基准命中完整分节 (1/2)+(2/2) -> granularityMismatch = false
+        val fullVsCompleteSplit = ChapterTitleMatcher.matchTargetChaptersWithInfo(
+            chapters = listOf(
+                ChapterCandidate(0, "第7章 漫长归途(1/2)", "ch7_p1"),
+                ChapterCandidate(1, "第7章 漫长归途(2/2)", "ch7_p2"),
+            ),
+            benchmarkTitle = "第7章 漫长归途",
+        )
+        assertEquals(listOf("ch7_p1", "ch7_p2"), fullVsCompleteSplit.chapters.map { it.url })
+        assertFalse(fullVsCompleteSplit.granularityMismatch)
     }
 }

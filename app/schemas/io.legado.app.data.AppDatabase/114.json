@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 114,
-    "identityHash": "6375979fdc68be5d75549c0aba6e9c2c",
+    "identityHash": "536741cb21e53c8cdde2d61cea105ba5",
     "entities": [
       {
         "tableName": "books",
@@ -2593,7 +2593,7 @@
       },
       {
         "tableName": "source_similarity_filter_records",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`bookSourceUrl` TEXT NOT NULL, `benchmarkHash` TEXT NOT NULL, `sourceRevision` TEXT NOT NULL, `sourceUpdateTime` INTEGER NOT NULL, `status` TEXT NOT NULL, `similarity` REAL NOT NULL, `jaccard` REAL NOT NULL, `containment` REAL NOT NULL, `lengthRatio` REAL NOT NULL, `candidateCleanLength` INTEGER NOT NULL, `respondTime` INTEGER NOT NULL, `matchedChapterTitle` TEXT NOT NULL, `contentPreview` TEXT NOT NULL, `contentFingerprint` INTEGER, `detail` TEXT NOT NULL, `checkedAt` INTEGER NOT NULL, PRIMARY KEY(`bookSourceUrl`), FOREIGN KEY(`bookSourceUrl`) REFERENCES `book_sources`(`bookSourceUrl`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`bookSourceUrl` TEXT NOT NULL, `benchmarkHash` TEXT NOT NULL, `sourceRevision` TEXT NOT NULL, `sourceUpdateTime` INTEGER NOT NULL, `status` TEXT NOT NULL, `similarity` REAL NOT NULL, `jaccard` REAL NOT NULL, `containment` REAL NOT NULL, `lengthRatio` REAL NOT NULL, `candidateCleanLength` INTEGER NOT NULL, `respondTime` INTEGER NOT NULL, `matchedChapterTitle` TEXT NOT NULL, `contentPreview` TEXT NOT NULL, `contentFingerprint` INTEGER, `detail` TEXT NOT NULL, `checkedAt` INTEGER NOT NULL, `hasMultipleCandidates` INTEGER NOT NULL, `evaluatedMinLengthRatio` REAL NOT NULL, `evaluatedMaxLengthRatio` REAL NOT NULL, `evaluatedMinSimilarity` REAL NOT NULL, PRIMARY KEY(`bookSourceUrl`), FOREIGN KEY(`bookSourceUrl`) REFERENCES `book_sources`(`bookSourceUrl`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "bookSourceUrl",
@@ -2689,6 +2689,30 @@
             "columnName": "checkedAt",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "hasMultipleCandidates",
+            "columnName": "hasMultipleCandidates",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evaluatedMinLengthRatio",
+            "columnName": "evaluatedMinLengthRatio",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evaluatedMaxLengthRatio",
+            "columnName": "evaluatedMaxLengthRatio",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evaluatedMinSimilarity",
+            "columnName": "evaluatedMinSimilarity",
+            "affinity": "REAL",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -2740,7 +2764,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6375979fdc68be5d75549c0aba6e9c2c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '536741cb21e53c8cdde2d61cea105ba5')"
     ]
   }
 }

@@ -18,6 +18,7 @@ data class SimilarityFilterBenchmark(
     val perHostLimit: Int = SourceSimilarityFilterConfig.DEFAULT_PER_HOST_LIMIT,
     val incrementalOnly: Boolean = false,
 ) {
+    val searchKeyword: String by lazy { bookName.trim() }
     val normalizedBookName: String by lazy { ChapterTitleMatcher.normalizeBookTitle(bookName) }
     val normalizedAuthor: String by lazy { ChapterTitleMatcher.normalizeAuthor(author) }
     val parsedChapterTitle: ParsedChapterTitle by lazy { ChapterTitleMatcher.parseChapterTitle(chapterTitle) }
@@ -29,6 +30,7 @@ data class SimilarityFilterBenchmark(
             normalizedChapterTitle = parsedChapterTitle.toCacheKey(),
             cleanContent = normalizedContent.cleanText,
             normalizedAuthor = normalizedAuthor,
+            searchKeyword = searchKeyword,
         )
     }
 }
