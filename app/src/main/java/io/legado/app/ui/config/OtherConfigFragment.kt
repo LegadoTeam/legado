@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import androidx.core.app.NotificationManagerCompat
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.postDelayed
 import androidx.fragment.app.activityViewModels
 import androidx.preference.EditTextPreference
@@ -41,8 +42,10 @@ import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.video.config.SettingsDialog
 import io.legado.app.ui.widget.code.addJsonPattern
 import io.legado.app.ui.widget.number.NumberPickerDialog
+import io.legado.app.ui.dict.ColorDictProtocol
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.getPrefBoolean
+import io.legado.app.utils.getPrefString
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.isJsonObject
@@ -82,6 +85,13 @@ class OtherConfigFragment : PreferenceFragment(),
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
+        findPreference<Preference>(PreferKey.externalDictApp)?.apply {
+            upExternalDictSummary(this)
+            setOnPreferenceClickListener {
+                showExternalDictChooser()
+                true
+            }
+        }
         val startupPrefs = ServiceAutoStart.preferences(requireContext())
         val sessionMinutes = findPreference<Preference>(PreferKey.webSessionMinutes)
         sessionMinutes?.isVisible = webAuthEnabled
@@ -184,6 +194,41 @@ class OtherConfigFragment : PreferenceFragment(),
         }
         findPreference<Preference>(PreferKey.liveUpdateNotifications)?.isVisible =
             canConfigurePromotedNotifications()
+    }
+
+
+    private fun upExternalDictSummary(pref: Preference) {
+        val key = getPrefString(PreferKey.externalDictApp).orEmpty()
+        pref.summary = if (key.isEmpty()) {
+            getString(R.string.external_dict_auto_default)
+        } else {
+            ColorDictProtocol.queryApps(requireContext(), loadIcons = false)
+                .firstOrNull { it.componentKey == key }?.label
+                ?: getString(R.string.external_dict_auto_default)
+        }
+    }
+
+    private fun showExternalDictChooser() {
+        val apps = ColorDictProtocol.queryApps(requireContext(), loadIcons = false)
+        val labels = ArrayList<String>()
+        val keys = ArrayList<String>()
+        labels.add(getString(R.string.external_dict_auto_default))
+        keys.add("")
+        apps.forEach {
+            labels.add(it.label)
+            keys.add(it.componentKey)
+        }
+        val current = getPrefString(PreferKey.externalDictApp).orEmpty()
+        val checked = keys.indexOf(current).coerceAtLeast(0)
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.external_dict_default_app)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                putPrefString(PreferKey.externalDictApp, keys[which])
+                findPreference<Preference>(PreferKey.externalDictApp)?.let { upExternalDictSummary(it) }
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
