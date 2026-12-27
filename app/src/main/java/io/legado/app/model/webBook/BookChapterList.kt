@@ -11,6 +11,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
+import io.legado.app.help.http.checkTransientHttpError
+import io.legado.app.help.http.resolveSubRequestConcurrency
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
@@ -78,6 +80,7 @@ object BookChapterList {
                         coroutineContext = currentCoroutineContext()
                     )
                     val res = analyzeUrl.getStrResponseAwait() //控制并发访问
+                    checkTransientHttpError(res)
                     res.body?.let { nextBody ->
                         chapterData = analyzeChapterList(
                             book, nextUrl, nextUrl,
@@ -92,6 +95,7 @@ object BookChapterList {
             }
 
             else -> {
+                val paginationConcurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
                 Debug.log(
                     bookSource.bookSourceUrl,
                     "◇并发解析目录,总页数:${chapterData.second.size}"
@@ -100,7 +104,7 @@ object BookChapterList {
                     for (urlStr in chapterData.second) {
                         emit(urlStr)
                     }
-                }.mapAsync(AppConfig.threadCount) { urlStr ->
+                }.mapAsync(paginationConcurrency) { urlStr ->
                     val analyzeUrl = AnalyzeUrl(
                         mUrl = urlStr,
                         source = bookSource,
@@ -108,6 +112,7 @@ object BookChapterList {
                         coroutineContext = currentCoroutineContext()
                     )
                     val res = analyzeUrl.getStrResponseAwait() //控制并发访问
+                    checkTransientHttpError(res)
                     analyzeChapterList(
                         book, urlStr, res.url,
                         res.body!!, tocRule, listRule, bookSource, false,

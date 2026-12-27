@@ -7,6 +7,7 @@ import android.util.Size
 import android.view.View
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.constant.PreferKey
@@ -438,18 +439,124 @@ class ContentReversalCacheTest {
         } }
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun byteImageProbeRejectsHtmlAndPreservesSvgFallback() {
+        // Neither input has bitmap bounds. On Android 10 the old ImageDecoder overload
+        // would throw NoSuchMethodError before the caller could check for SVG.
+        val html = "<html><body>Image unavailable</body></html>".toByteArray()
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>""".toByteArray()
+        assertFalse(BitmapUtils.isImage(html))
+        assertFalse(BookHelp.checkImage(html))
+        assertFalse(BitmapUtils.isImage(svg))
+        assertTrue(BookHelp.checkImage(svg))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun truncatedHeifRefreshPreservesResourcesUntilACompleteRetry() = withChapter { book, original ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val oldCronet = preferences.all[PreferKey.cronet] as Boolean?
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        // Both prefixes contain a complete ftyp box. The second also contains ispe,
+        // but neither has the mdat box that carries the pixels.
+        val header = heic.copyOf(28)
+        val metadata = heic.copyOf(371)
+        assertTrue(BitmapUtils.hasHeifFileSignature(header))
+        assertTrue(BookHelp.checkImage(header)) // Ordinary downloads still use the fast path.
+        assertEquals(1024 to 512, BitmapUtils.findHeifImageDimensions(metadata))
+        val response = AtomicReference(header)
+        val requests = AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                return when (session.uri) {
+                    "/chapter" -> newFixedLengthResponse(Response.Status.OK, "text/plain",
+                        """<img src="http://127.0.0.1:$listeningPort/page.jpg"/> Updated chapter""")
+                    "/page.jpg" -> {
+                        requests.incrementAndGet()
+                        val bytes = response.get()
+                        newFixedLengthResponse(Response.Status.OK, "image/heic", bytes.inputStream(), bytes.size.toLong())
+                    }
+                    else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }.apply { addHeader("Cache-Control", "no-store") }
+            }
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.listeningPort}"
+        val src = "$base/page.jpg"
+        val chapter = original.copy(url = "$base/chapter", baseUrl = base)
+        val source = BookSource(bookSourceUrl = "$base/source", bookSourceName = "HEIF refresh")
+        source.getContentRule().content = "@js:result"
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            book.origin = source.bookSourceUrl
+            book.totalChapterNum = 1
+            book.setUseReplaceRule(false)
+            book.setReSegment(false)
+            appDb.bookSourceDao.insert(source)
+            appDb.bookDao.insert(book)
+            appDb.bookChapterDao.insert(chapter)
+            val previous = png(4, 2, Color.RED)
+            val body = """<img src="$src"/> Original chapter"""
+            BookHelp.saveText(book, chapter, body)
+            BookHelp.writeImage(book, src, previous)
+            val file = BookHelp.getImage(book, src)
+            val token = BookHelp.contentSaveToken(book, chapter)
+            val revision = BookHelp.imageSaveVersion(book, src)
+            assertEquals(Color.RED, ImageProvider.getImage(book, src, 2048).getPixel(0, 0))
+
+            runBlocking(IO) {
+                for ((index, bytes) in listOf(header, metadata).withIndex()) {
+                    response.set(bytes)
+                    val failure = runCatching { refreshBookResources(source, book, listOf(chapter)) }.exceptionOrNull()
+                    assertEquals(index + 1, requests.get())
+                    assertTrue("Rejected ${bytes.size} bytes: $failure", failure?.message?.contains(src) == true)
+                    assertTrue(BookHelp.isContentSaveCurrent(token))
+                    assertEquals(revision, BookHelp.imageSaveVersion(book, src))
+                    assertEquals(body, BookHelp.getContent(book, chapter))
+                    assertArrayEquals(previous, file.readBytes())
+                    assertEquals(Color.RED, ImageProvider.getImage(book, src, 2048).getPixel(0, 0))
+                }
+                response.set(heic)
+                refreshBookResources(source, book, listOf(chapter))
+            }
+            assertEquals(3, requests.get())
+            assertFalse(BookHelp.isContentSaveCurrent(token))
+            assertTrue(BookHelp.imageSaveVersion(book, src) > revision)
+            assertTrue(BookHelp.getContent(book, chapter)?.contains("Updated chapter") == true)
+            assertArrayEquals(heic, file.readBytes())
+            val bitmap = ImageProvider.getImage(book, src, 2048)
+            assertEquals(Size(1024, 512), Size(bitmap.width, bitmap.height))
+            val red = bitmap.getPixel(170, 256)
+            val green = bitmap.getPixel(512, 256)
+            val blue = bitmap.getPixel(853, 256)
+            assertTrue(Color.red(red) - Color.blue(red) > 60)
+            assertTrue(Color.green(green) - Color.red(green) > 60)
+            assertTrue(Color.blue(blue) - Color.green(blue) > 60)
+        } finally {
+            server.stop()
+            ImageProvider.clearImage(book, src)
+            appDb.bookSourceDao.delete(source)
+            preferences.edit().apply {
+                if (oldCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, oldCronet)
+            }.commit()
+        }
+    }
+
+    private fun png(width: Int, height: Int, color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            bitmap.eraseColor(color)
+            ByteArrayOutputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                it.toByteArray()
+            }
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun imageRefreshDropsOldPixelsDimensionsAndAnInFlightResponse() = withChapter { book, chapter ->
         runBlocking {
-            fun png(width: Int, height: Int, color: Int): ByteArray {
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                return try {
-                    bitmap.eraseColor(color)
-                    ByteArrayOutputStream().use {
-                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
-                        it.toByteArray()
-                    }
-                } finally { bitmap.recycle() }
-            }
             val oldBytes = png(4, 2, Color.RED)
             val freshBytes = png(8, 3, Color.GREEN)
             val entered = CountDownLatch(1)

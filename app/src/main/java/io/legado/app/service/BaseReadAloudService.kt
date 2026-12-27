@@ -144,6 +144,19 @@ abstract class BaseReadAloudService : BaseService(),
             return ParagraphAloudHighlight(chapter.bookUrl, chapter.url, item.id, readAloudChapterStart)
         }
 
+        internal fun continuePendingChapter(index: Int) {
+            val service = currentService ?: return
+            val previous = service.textChapter?.chapter ?: return
+            if (!isPlay() || !shouldSyncSpeechNavigation() || previous.index == index ||
+                previous.bookUrl != ReadBook.book?.bookUrl || index != ReadBook.durChapterIndex
+            ) return
+            if (service.paragraphMode) {
+                if (service.waitingParagraphChapterIndex != index || service.paragraphDetachedLoadStarted) return
+                service.paragraphDetachedLoadStarted = true
+            }
+            service.loadSpeechChapterOnly(index)
+        }
+
         fun cancelParagraphChapterPlayback() {
             val service = currentService ?: return
             service.lifecycleScope.launch(Main.immediate) {

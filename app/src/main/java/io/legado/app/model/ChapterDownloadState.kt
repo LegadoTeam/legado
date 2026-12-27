@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import io.legado.app.help.book.ContentSaveToken
 import kotlinx.coroutines.CompletableDeferred
 
 /** One owner per chapter; a manual cache request survives a reader borrowing its work. */
@@ -11,6 +12,8 @@ internal class ChapterDownloadState {
     ) {
         // null means that the owner stopped or a batch missed this chapter: callers may retry.
         val result = CompletableDeferred<Result<String>?>()
+        // The reader awaiting this revision owns its layout and navigation callback.
+        @Volatile internal var waitingLayoutToken: ContentSaveToken? = null
     }
 
     private val waiting = linkedSetOf<Int>()
@@ -86,9 +89,19 @@ internal class ChapterDownloadState {
 
     /** Atomic join-or-create, shared by ordinary reading and read-aloud. */
     @Synchronized
-    fun claimRead(index: Int): Pair<Ticket, Boolean> {
-        running[index]?.let { return it to false }
+    fun claimRead(index: Int, layoutToken: ContentSaveToken? = null): Pair<Ticket, Boolean> {
+        running[index]?.let {
+            if (layoutToken != null) it.waitingLayoutToken = layoutToken
+            return it to false
+        }
         return begin(index) to true
+    }
+
+    @Synchronized
+    fun cancelLayoutWait(ticket: Ticket, token: ContentSaveToken) {
+        if (running[ticket.index] === ticket && ticket.waitingLayoutToken === token) {
+            ticket.waitingLayoutToken = null
+        }
     }
 
     @Synchronized

@@ -159,9 +159,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.upData(book)
         } else {
             ReadBook.resetData(book)
-            // Use this reader's measured height before the first layout. A delayed refresh
-            // would otherwise replace the paragraph list during the first chapter gesture.
-            if (!isInitFinish && AppConfig.paragraphReadMode) {
+            // Apply this window's height before laying out a new book. Otherwise the
+            // delayed resize can replace the first page and cancel a tap or chapter swipe.
+            if (!isInitFinish) {
                 withContext(Main.immediate) { ChapterProvider.applyPendingViewSize() }
             }
         }
