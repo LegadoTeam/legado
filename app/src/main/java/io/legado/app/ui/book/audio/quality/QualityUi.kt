@@ -217,7 +217,7 @@ class QualityUi(
             setState(target)
         } else if (running) {
             // 连点开关：从当前动画进度反向出发，不直接跳终态
-            animateTo(target, fromT = (1f - animCurrentT).coerceIn(0f, 1f))
+            animateTo(target, startT = (1f - animCurrentT).coerceIn(0f, 1f))
         } else {
             animateTo(target)
         }
