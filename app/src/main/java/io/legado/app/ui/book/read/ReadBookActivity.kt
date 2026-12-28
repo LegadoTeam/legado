@@ -798,8 +798,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                 return@addCallback
             }
             if (BaseReadAloudService.isPlay()) {
-                ReadAloud.pause(this@ReadBookActivity)
-                toastOnUi(R.string.read_aloud_pause)
+                showActionMenu()
+                return@addCallback
+            }
+            if (BaseReadAloudService.isRun) {
+                ReadAloud.stop(this@ReadBookActivity)
                 return@addCallback
             }
             if (isAutoPage) {
@@ -1980,6 +1983,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 鼠标滚轮翻页
      */
     private fun mouseWheelPage(direction: PageDirection, distance: Float) {
+        if (binding.readView.isReadAloudDragging) return
         if (menuLayoutIsVisible || !AppConfig.mouseWheelPage) {
             return
         }
@@ -2000,6 +2004,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 音量键翻页
      */
     private fun volumeKeyPage(direction: PageDirection, longPress: Boolean): Boolean {
+        if (binding.readView.isReadAloudDragging) return false
         if (!AppConfig.volumeKeyPage) {
             return false
         }
@@ -2011,6 +2016,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun handleKeyPage(direction: PageDirection, longPress: Boolean) {
+        if (binding.readView.isReadAloudDragging) return
         if (AppConfig.keyPageOnLongPress || direction == PageDirection.NONE) {
             keyPage(direction)
         } else {
@@ -2048,6 +2054,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun keyPage(direction: PageDirection) {
+        if (binding.readView.isReadAloudDragging) return
         if (paragraphModeActive) {
             if (direction != PageDirection.NONE) binding.paragraphReadView.scrollScreen(direction == PageDirection.NEXT)
             return
@@ -2233,7 +2240,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     private fun restoreAloudFollowOnVisiblePage() {
         if (paragraphModeActive) return
-        if (!BaseReadAloudService.isRun || ReadAloud.followReadAloudPosition ||
+        if (binding.readView.isReadAloudDragging || BaseReadAloudService.isPositionChangePending ||
+            !BaseReadAloudService.isRun || ReadAloud.followReadAloudPosition ||
             !getPrefBoolean(PreferKey.readAloudControlsRealtime, true)
         ) return
         val chapterStart = ReadAloud.readAloudChapterStart
@@ -2300,6 +2308,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             } else follow()
             return
         }
+        handler.removeCallbacks(restoreAloudFollowRunnable)
+        binding.readView.cancelTouchGestures()
         val speakingChapterIndex = ReadAloud.readAloudChapterIndex
         // 暂停时跟随手动翻页会更新服务游标，但不会发送新的 TTS_PROGRESS。
         val chapterStart = ReadAloud.readAloudChapterStart.takeIf { it >= 0 }
@@ -2337,6 +2347,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (chapterStart < 0) return
         val textChapter = ReadBook.curTextChapter ?: return
         lifecycleScope.launch(Main.immediate) {
+            if (ReadBook.curTextChapter !== textChapter) return@launch
             ReadBook.durChapterPos = chapterStart
             val pageIndex = ReadBook.durPageIndex
             val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
@@ -2391,7 +2402,15 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun showActionMenu() {
         when {
-            BaseReadAloudService.isRun -> showReadAloudDialog()
+            BaseReadAloudService.isRun -> {
+                if (supportFragmentManager.findFragmentByTag("listenTapMenu") == null) {
+                    val wasPlaying = BaseReadAloudService.isPlay()
+                    if (wasPlaying) ReadAloud.pause(this)
+                    ReadAloudDialog().apply {
+                        arguments = Bundle().apply { putBoolean("tapToResume", wasPlaying) }
+                    }.show(supportFragmentManager, "listenTapMenu")
+                }
+            }
             isAutoPage -> showDialogFragment<AutoReadDialog>()
             isShowingSearchResult -> binding.searchMenu.runMenuIn()
             else -> binding.readMenu.runMenuIn()
@@ -3387,7 +3406,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             menuHiding -> bottomDialog > 0 || binding.searchMenu.bottomMenuVisible
             else -> menuLayoutIsVisible
         }
-        aloudControls.update(menuVisible)
+        aloudControls.update(menuVisible || binding.readView.isReadAloudDragging || BaseReadAloudService.isPositionChangePending)
     }
 
     override fun onLayoutPageCompleted(index: Int, page: TextPage) {
@@ -3778,7 +3797,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 updateReadAloudFloatBar()
                 return@observeEvent
             }
-            if (it == Status.STOP || it == Status.PAUSE) {
+            if ((it == Status.STOP || it == Status.PAUSE) &&
+                !readView.isReadAloudDragging && !BaseReadAloudService.isPositionChangePending
+            ) {
                 ReadBook.prevTextChapter?.upParagraphAloudSpan(-1)
                 ReadBook.curTextChapter?.upParagraphAloudSpan(-1)
                 ReadBook.nextTextChapter?.upParagraphAloudSpan(-1)

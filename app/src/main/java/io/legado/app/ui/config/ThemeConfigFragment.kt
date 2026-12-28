@@ -47,6 +47,7 @@ import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.inputStream
 import io.legado.app.utils.postEvent
+import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.putPrefString
 import io.legado.app.utils.readUri
@@ -112,6 +113,18 @@ class ThemeConfigFragment : PreferenceFragment(),
                 } else {
                     false
                 }
+            }
+        }
+        findPreference<ColorPreference>(PreferKey.readAloudHighlightColor)?.let {
+            it.onSaveColor = { _ ->
+                putPrefBoolean(PreferKey.readAloudHighlightColorCustom, true)
+                false
+            }
+        }
+        findPreference<ColorPreference>(PreferKey.readAloudHighlightColorNight)?.let {
+            it.onSaveColor = { _ ->
+                putPrefBoolean(PreferKey.readAloudHighlightColorNightCustom, true)
+                false
             }
         }
         findPreference<SwitchPreference>(PreferKey.wallpaperColorFollow)
@@ -212,6 +225,11 @@ class ThemeConfigFragment : PreferenceFragment(),
             PreferKey.bgImage,
             PreferKey.bgImageN -> {
                 upPreferenceSummary(key, getPrefString(key))
+            }
+
+            PreferKey.readAloudHighlightColor,
+            PreferKey.readAloudHighlightColorNight -> {
+                postEvent(EventBus.UP_CONFIG, arrayListOf(6))
             }
         }
 

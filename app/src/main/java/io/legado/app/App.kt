@@ -78,6 +78,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         if (isWebLoginProcess()) return
+        io.legado.app.help.adaptive.AdaptiveUiController.install(this)
         CrashHandler(this)
         if (isDebuggable) {
             ThreadUtils.hasSubtleSideEffectsSetThreadAssertsDisabledForTesting(true)

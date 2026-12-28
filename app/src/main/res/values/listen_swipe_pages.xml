@@ -1,0 +1,4 @@
+<resources>
+<string name="read_aloud_swipe_pages">Allow page turns while drag seeking</string>
+<string name="read_aloud_swipe_pages_summary">Allow horizontal swipe and tap page turns. Keeps speaking the current position unless "Follow manual page turns" is enabled, in which case turning pages follows the new page; drag vertically to seek.</string>
+</resources>

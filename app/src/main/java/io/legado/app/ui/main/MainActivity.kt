@@ -205,29 +205,18 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onNavigationItemSelected(item: MenuItem): Boolean = binding.run {
-        when (item.itemId) {
-            R.id.menu_bookshelf -> {
-                viewPagerMain.setCurrentItem(0, false)
-                true
-            }
-
-            R.id.menu_discovery -> {
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idExplore), false)
-                true
-            }
-
-            R.id.menu_rss -> {
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idRss), false)
-                true
-            }
-
-            R.id.menu_my_config -> {
-                viewPagerMain.setCurrentItem(realPositions.indexOf(idMy), false)
-                true
-            }
-
-            else -> false
+        val targetPosition = when (item.itemId) {
+            R.id.menu_bookshelf -> 0
+            R.id.menu_discovery -> realPositions.indexOf(idExplore)
+            R.id.menu_rss -> realPositions.indexOf(idRss)
+            R.id.menu_my_config -> realPositions.indexOf(idMy)
+            else -> return false
         }
+        if (!io.legado.app.help.adaptive.AdaptiveUiController.returnToRoot(this@MainActivity)) {
+            return false
+        }
+        viewPagerMain.setCurrentItem(targetPosition, false)
+        true
     }
 
     override fun onNavigationItemReselected(item: MenuItem) {
@@ -632,6 +621,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private inner class PageChangeCallback : ViewPager.SimpleOnPageChangeListener() {
 
         override fun onPageSelected(position: Int) {
+            if (pagePosition != position &&
+                !io.legado.app.help.adaptive.AdaptiveUiController.returnToRoot(this@MainActivity)
+            ) {
+                binding.viewPagerMain.setCurrentItem(pagePosition, false)
+                return
+            }
             pagePosition = position
             binding.bottomNavigationView.menu[realPositions[position]].isChecked = true
         }

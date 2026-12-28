@@ -16,6 +16,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
@@ -161,7 +162,7 @@ class ReadAloudControls(
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         if (key == PreferKey.coverRotation) {
             capsuleRotation.sync()
-        } else if (key?.startsWith("readAloudControls") == true) {
+        } else if (key == PreferKey.readAloudDragSeek || key?.startsWith("readAloudControls") == true) {
             if (key != PreferKey.readAloudControlsX && key != PreferKey.readAloudControlsY) reveal()
             else position()
         }
@@ -213,21 +214,20 @@ class ReadAloudControls(
         val background = context.bottomBackground
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
-        val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
-        (bar.background.mutate() as GradientDrawable).apply {
-            setColor(ColorUtils.withAlpha(background, opacity))
-            setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
-        }
-        binding.ivPauseAloud.setColorFilter(foreground)
-        binding.ivCapsulePause.setColorFilter(foreground)
-        binding.ivCapsuleStop.setColorFilter(foreground)
-        binding.ivBackToSpeech.setColorFilter(foreground)
-        binding.ivReadFromHere.setColorFilter(foreground)
-        // 不给文字或图标加独立底色、阴影：低透明度时统一由浮窗背景不透明度控制，避免突兀色块
-        for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
-            label.setTextColor(foreground)
-        }
-        binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
+        applyReadAloudControlStyle(
+            bar,
+            listOf(
+                binding.ivPauseAloud,
+                binding.ivCapsulePause,
+                binding.ivCapsuleStop,
+                binding.ivBackToSpeech,
+                binding.ivReadFromHere,
+            ),
+            listOf(binding.tvBackToSpeech, binding.tvReadFromHere),
+            binding.vBarDivider,
+            background, foreground,
+            prefs.getInt(PreferKey.readAloudControlsOpacity, 90), 1.dpToPx(), AppConfig.isEInkMode,
+        )
         if (immersive != immersiveMode) {
             if (wasVisible) {
                 switchMode(immersive, showPause)
@@ -895,3 +895,39 @@ internal fun readAloudControlWidth(prefs: SharedPreferences): Int = prefs.getInt
         DEFAULT_BAR_WIDTH
     },
 ).coerceIn(MIN_BAR_WIDTH, 432)
+
+/** Floating controls hide only while actively dragging or covered by a menu, not when drag-seek is idle. */
+internal fun readAloudControlsVisible(
+    running: Boolean,
+    following: Boolean,
+    activeDrag: Boolean,
+    menuVisible: Boolean,
+    hidden: Boolean,
+    pauseEnabled: Boolean,
+    positionEnabled: Boolean,
+): Boolean = ReadAloudBarVisibility.shouldShow(
+    running, following, menuVisible || activeDrag, pauseEnabled, positionEnabled,
+) && !hidden
+
+/** Opacity belongs to the surface; labels, icons and the original outline remain legible. */
+internal fun applyReadAloudControlStyle(
+    root: View,
+    icons: List<ImageView>,
+    labels: List<TextView>,
+    divider: View,
+    background: Int,
+    foreground: Int,
+    opacityPercent: Int,
+    strokeWidth: Int,
+    eInk: Boolean,
+) {
+    root.alpha = 1f
+    root.elevation = 0f
+    (root.background.mutate() as GradientDrawable).apply {
+        setColor(ColorUtils.withAlpha(background, opacityPercent.coerceIn(0, 100) / 100f))
+        setStroke(strokeWidth, ColorUtils.withAlpha(foreground, if (eInk) 1f else .25f))
+    }
+    icons.forEach { it.setColorFilter(foreground) }
+    labels.forEach { it.setTextColor(foreground) }
+    divider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
+}
