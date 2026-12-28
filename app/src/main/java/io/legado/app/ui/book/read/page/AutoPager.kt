@@ -62,6 +62,8 @@ class AutoPager(private val readView: ReadView) : Runnable {
         readView.curPage.upSelectAble(AppConfig.textSelectAble)
         countdownListener?.invoke(null, 0)
         readView.invalidate()
+        // 清零滚动进度,避免重开沿用上次进度(内部进度在上方已通过 null 通知隐藏)
+        reset()
         canvasRecorder.recycle()
     }
 
@@ -80,6 +82,8 @@ class AutoPager(private val readView: ReadView) : Runnable {
         isPausing = false
         instantPageTurns = useInstantPageTurns()
         if (instantPageTurns) {
+            // 暂停恢复时立即同步一次当前进度,不等下一次 tick
+            syncCountdown()
             startCountdownTick()
         } else {
             lastTimeMillis = SystemClock.uptimeMillis()

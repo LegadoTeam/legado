@@ -19,6 +19,7 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.ui.book.read.config.ClickActionConfigDialog
+import io.legado.app.ui.book.read.page.AutoPager
 import io.legado.app.ui.book.read.page.ReadView
 import io.legado.app.ui.book.read.page.delegate.CoverPageDelegate
 import io.legado.app.ui.book.read.page.delegate.NoAnimPageDelegate
@@ -129,15 +130,15 @@ class AutoPageCountdownListenerTest {
                 .putExtra("bookUrl", book.bookUrl)
                 .putExtra("inBookshelf", true)
         )
-        // 关闭点击区域首次引导并限时等排版完成
+        // 关闭点击区域首次引导并限时等排版完成(不限制像素高度,短章节页高可能很小)
         awaitReader("reader layout ready") { activity ->
             activity.supportFragmentManager.fragments
                 .filterIsInstance<ClickActionConfigDialog>()
                 .forEach { it.view?.findViewById<View>(R.id.iv_close)?.performClick() }
-            activity.bottomDialog == 0 && activity.readerView.let { view ->
-                val page = view.curPage.textPage
-                !page.isMsgPage && page.lineSize > 0 && page.height > 400
-            }
+            val page = activity.readerView.curPage.textPage
+            ReadBook.book?.bookUrl == book.bookUrl && activity.bottomDialog == 0 &&
+                !page.isMsgPage && page.text.isNotBlank() && page.height > 0 &&
+                ReadBook.curTextChapter?.isCompleted == true
         }
         var found: ReadBookActivity? = null
         main { found = resumedActivity() }
@@ -279,5 +280,36 @@ class AutoPageCountdownListenerTest {
             assertNull(a.readerView.autoPager.countdownListener)
             assertFalse(a.readerView.isAutoPage)
         }
+    }
+
+    private val autoPagerProgressField = AutoPager::class.java.getDeclaredField("progress")
+        .apply { isAccessible = true }
+
+    @Test
+    fun restartAfterStopInAnimatedModeStartsScrollFromZero() {
+        launchReader()
+        switchAnim(PageAnim.coverPageAnim)
+        // 3 秒滚一屏,走过一小段后立即停止
+        assertTrue(preferences.edit().putInt(PreferKey.autoReadSpeed, 3).commit())
+        main {
+            ReadBookConfig.autoReadSpeed = 3
+            resumedActivity()?.autoPage()
+        }
+        awaitReader("auto page started") { it.readerView.isAutoPage }
+        awaitReader("scrolled part of screen") {
+            it.readerView.isAutoPage && autoPagerProgressField.getInt(it.readerView.autoPager) > 0
+        }
+        main { resumedActivity()?.autoPageStop() }
+        awaitReader("auto page stopped") { !it.readerView.isAutoPage }
+
+        // 同一页重开:必须在零进度开始,不沿用上次滚动量
+        var progressOnRestart = -1
+        main {
+            val a = resumedActivity() ?: throw AssertionError("activity not resumed")
+            a.autoPage()
+            progressOnRestart = autoPagerProgressField.getInt(a.readerView.autoPager)
+        }
+        assertEquals(0, progressOnRestart)
+        withReader("auto page restarted") { assertTrue(it.readerView.isAutoPage) }
     }
 }
