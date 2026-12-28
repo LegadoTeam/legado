@@ -110,25 +110,41 @@ class AudioEpisodeUnitTest {
         ).readText()
         val upLyric = source.substringAfter("override fun upLyric(lyric: String?)")
             .substringBefore("override fun upLyricP(position: Int)")
-        val hide = upLyric.indexOf("binding.lyricViewX.gone()")
+        val hide = upLyric.indexOf("lyricViewX.gone()")
+        val clearTimeline = upLyric.indexOf("lyricTimes = emptyList()")
+        val beginSwitch = upLyric.indexOf("subtitlePager.beginChapterSwitch()")
+        val blankLyric = upLyric.indexOf("if (lyric.isNullOrBlank())")
         val background = upLyric.indexOf("withContext(Default)")
         val parse = upLyric.indexOf("LyricUtil.parseLrc(arrayOf(lyric, null))")
-        val emptyOrStale = upLyric.indexOf(
-            "if (oldLyric != lyric || lyricEntries.isNullOrEmpty()) return@launch"
-        )
+        // 过期结果和空歌词是两条独立分支：先丢弃过期结果，再判断本章是否真的没有时间轴
+        val stale = upLyric.indexOf("if (oldLyric != lyric) return@launch")
+        val emptyParsed = upLyric.indexOf("if (lyricEntries.isNullOrEmpty())")
+        val invisible = upLyric.indexOf("lyricViewX.invisible()")
         val layout = upLyric.indexOf("fun loadLyricWhenWide(view: View)")
         val staleLayout = upLyric.indexOf("if (oldLyric != lyric) return", layout)
         val load = upLyric.indexOf("lyricViewX.loadLyric(lyricEntries)")
 
+        // 换章第一件事是停用旧字幕：清掉上一章时间轴、让旧行不可点，再去解析新歌词
         assertTrue(hide >= 0)
-        assertTrue(background > hide)
+        assertTrue(clearTimeline > hide)
+        assertTrue(beginSwitch > clearTimeline)
+        assertTrue(blankLyric > beginSwitch)
+        assertTrue(background > blankLyric)
         assertTrue(parse > background)
-        assertTrue(emptyOrStale > parse)
-        assertTrue(upLyric.indexOf("lyricViewX.invisible()") > emptyOrStale)
+        assertTrue(stale > parse)
+        assertTrue(emptyParsed > stale)
+        assertTrue(invisible > emptyParsed)
+        assertTrue(layout > invisible)
         assertTrue(staleLayout > layout)
         assertTrue(load > staleLayout)
+        // 三条出口（整章无歌词、解析结果为空、解析成功）都要收尾换章状态
+        assertEquals(3, upLyric.countOccurrences("subtitlePager.endChapterSwitch()"))
+        assertEquals(3, upLyric.countOccurrences("subtitlePager.setSubtitles("))
         assertTrue(upLyric.contains("setLabel(\"\")"))
     }
+
+    private fun String.countOccurrences(part: String): Int =
+        windowed(part.length, 1).count { it == part }
 
     private fun chineseString(name: String) = stringValue("values-zh", name)
 

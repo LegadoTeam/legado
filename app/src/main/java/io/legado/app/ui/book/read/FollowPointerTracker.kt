@@ -1,50 +1,27 @@
 package io.legado.app.ui.book.read
 
-/** Pointer IDs stay stable when Android reorders indices after a finger lifts. */
+/** Follow the most recently pressed finger, independently of MotionEvent index order. */
 internal class FollowPointerTracker {
-    data class Pointer(val id: Int, val x: Float, val y: Float)
-    data class Movement(val dx: Float, val dy: Float, val deltaY: Float)
-    private var activeId: Int? = null
-    private var originX = 0f
-    private var originY = 0f
-    private var lastY = 0f
-    var hadMultiplePointers = false
-        private set
+    private val pressed = ArrayList<Int>(2)
+    val activeId: Int get() = pressed.lastOrNull() ?: -1
 
-    private fun adopt(pointer: Pointer?) {
-        activeId = pointer?.id
-        if (pointer != null) {
-            originX = pointer.x
-            originY = pointer.y
-            lastY = pointer.y
-        }
+    fun begin(id: Int) {
+        clear()
+        pointerDown(id)
     }
 
-    fun begin(pointer: Pointer) {
-        hadMultiplePointers = false
-        adopt(pointer)
+    fun pointerDown(id: Int) {
+        // A missed UP must not leave a reused id in the handoff order twice.
+        pressed.remove(id)
+        pressed.add(id)
     }
 
-    fun pointerDown(pointer: Pointer) {
-        hadMultiplePointers = true
-        adopt(pointer)
+    /** Only lifting the active finger requires rebasing the scroll origin. */
+    fun pointerUp(id: Int): Boolean {
+        val changed = activeId == id
+        pressed.remove(id)
+        return changed
     }
 
-    fun pointerUp(id: Int, remaining: List<Pointer>) {
-        hadMultiplePointers = true
-        if (activeId == id) adopt(remaining.lastOrNull())
-    }
-
-    fun move(pointers: List<Pointer>): Movement {
-        val pointer = pointers.firstOrNull { it.id == activeId }
-        if (pointer == null) {
-            adopt(pointers.lastOrNull())
-            return Movement(0f, 0f, 0f)
-        }
-        val movement = Movement(pointer.x - originX, pointer.y - originY, pointer.y - lastY)
-        lastY = pointer.y
-        return movement
-    }
-
-    fun clear() { activeId = null }
+    fun clear() = pressed.clear()
 }

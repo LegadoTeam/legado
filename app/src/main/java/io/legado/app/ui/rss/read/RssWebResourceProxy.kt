@@ -1,16 +1,24 @@
 package io.legado.app.ui.rss.read
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.Headers
 import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.FilterInputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
 internal object RssWebResourceProxy {
 
     private val mediaDestinations = setOf("image", "video", "audio")
     private val mediaExtensions = setOf(
-        ".aac", ".avi", ".avif", ".bmp", ".flac", ".gif", ".heic", ".heif", ".ico",
-        ".jpeg", ".jpg", ".m4a", ".m4v", ".m3u8", ".mov", ".mp3", ".mp4", ".oga",
+        ".aac", ".avi", ".avif", ".bmp", ".cmfa", ".cmfv", ".flac", ".gif", ".heic", ".heif", ".ico",
+        ".jpeg", ".jpg", ".m4a", ".m4s", ".m4v", ".m3u8", ".mov", ".mp3", ".mp4", ".oga",
         ".ogg", ".opus", ".png", ".svg", ".ts", ".wav", ".webm", ".webp"
     )
     private val skippedRequestHeaders = setOf(
@@ -53,12 +61,13 @@ internal object RssWebResourceProxy {
             ?.split(',')
             ?.map { it.substringBefore(';').trim().lowercase() }
             .orEmpty()
-        if (accept.any { it == "image/*" || it == "video/*" || it == "audio/*"
-                || it.startsWith("image/") || it.startsWith("video/") || it.startsWith("audio/") }) {
-            return true
-        }
+        if (accept.any {
+                it.startsWith("image/") || it.startsWith("video/") || it.startsWith("audio/") ||
+                    it == "application/vnd.apple.mpegurl" || it == "application/x-mpegurl"
+            }
+        ) return true
 
-        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        val path = url.substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
         return mediaExtensions.any(path::endsWith)
     }
 
@@ -126,12 +135,50 @@ internal class RssProxyResponseInputStream(
     body: ResponseBody,
 ) : FilterInputStream(body.byteStream()) {
 
-    private var closed = false
-    private var initialRangeOffset = response.initialRangeOffset()
+    private enum class State { WAITING, IN_USE, CLOSED }
+
+    private val state = AtomicReference(State.WAITING)
+    private val rangeStart = response.initialRangeOffset()
+    private var initialRangeOffset = rangeStart ?: 0L
+    private var cleanup: Job? = null
+
+    // If the user seeks again before the headers arrive, WebView may discard the
+    // entire response without ever reading or closing it. Start the grace period
+    // after headers, and never time out a stream WebView has already taken.
+    fun releaseIfUnused(scope: CoroutineScope, graceMillis: Long = 4_000) {
+        val request = response.request
+        if (rangeStart == null || request.method != "GET" ||
+            request.header("Range")?.trim()?.endsWith('-') != true
+        ) return
+        val video = response.body.contentType()?.type == "video" ||
+            request.header("Sec-Fetch-Dest").equals("video", ignoreCase = true) ||
+            request.url.encodedPath.trimEnd('/').endsWith(".mp4", ignoreCase = true)
+        if (!video) return
+
+        cleanup = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                delay(graceMillis)
+            } finally {
+                if (state.compareAndSet(State.WAITING, State.CLOSED)) {
+                    runCatching { closeResponse() }
+                }
+            }
+        }
+    }
+
+    private fun claim() {
+        if (state.get() == State.IN_USE) return
+        if (state.compareAndSet(State.WAITING, State.IN_USE)) {
+            cleanup?.cancel()
+        } else if (state.get() == State.CLOSED) {
+            throw IOException("Stream closed")
+        }
+    }
 
     // WebView seeks the request Range before inspecting our 206 response headers. Cronet's
     // body already starts there, so acknowledge that initial seek without discarding it twice.
     override fun skip(byteCount: Long): Long {
+        claim()
         if (byteCount <= 0) return 0
         val alreadySkipped = minOf(byteCount, initialRangeOffset)
         initialRangeOffset -= alreadySkipped
@@ -142,10 +189,14 @@ internal class RssProxyResponseInputStream(
 
     // available() describes buffered bytes, not the full resource size. WebView otherwise
     // uses it to reject an absolute Range offset that exceeds the remaining partial body.
-    override fun available(): Int = if (response.code == 206) 0 else super.available()
+    override fun available(): Int {
+        claim()
+        return if (response.code == 206) 0 else super.available()
+    }
 
     // WebView may query available() and read() again after EOF; it owns close().
     override fun read(): Int = try {
+        claim()
         initialRangeOffset = 0
         super.read()
     } catch (error: Throwable) {
@@ -154,6 +205,7 @@ internal class RssProxyResponseInputStream(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = try {
+        claim()
         if (length > 0) initialRangeOffset = 0
         super.read(buffer, offset, length)
     } catch (error: Throwable) {
@@ -162,8 +214,12 @@ internal class RssProxyResponseInputStream(
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
+        if (state.getAndSet(State.CLOSED) == State.CLOSED) return
+        cleanup?.cancel()
+        closeResponse()
+    }
+
+    private fun closeResponse() {
         try {
             super.close()
         } finally {
@@ -171,20 +227,20 @@ internal class RssProxyResponseInputStream(
         }
     }
 
-    private fun Response.initialRangeOffset(): Long {
-        if (code != 206) return 0
+    private fun Response.initialRangeOffset(): Long? {
+        if (code != 206) return null
         val requested = REQUEST_RANGE.matchEntire(request.header("Range")?.trim().orEmpty())
-            ?: return 0
+            ?: return null
         val returned = CONTENT_RANGE.matchEntire(header("Content-Range")?.trim().orEmpty())
-            ?: return 0
-        val start = returned.groupValues[1].toLongOrNull() ?: return 0
-        val end = returned.groupValues[2].toLongOrNull() ?: return 0
-        if (start > end || requested.groupValues[1].toLongOrNull() != start) return 0
+            ?: return null
+        val start = returned.groupValues[1].toLongOrNull() ?: return null
+        val end = returned.groupValues[2].toLongOrNull() ?: return null
+        if (start > end || requested.groupValues[1].toLongOrNull() != start) return null
         val total = returned.groupValues[3]
-        if (total != "*" && (total.toLongOrNull()?.let { it > end } != true)) return 0
+        if (total != "*" && (total.toLongOrNull()?.let { it > end } != true)) return null
         val requestedEnd = requested.groupValues[2]
         if (requestedEnd.isNotEmpty()
-            && (requestedEnd.toLongOrNull()?.let { it >= end } != true)) return 0
+            && (requestedEnd.toLongOrNull()?.let { it >= end } != true)) return null
         return start
     }
 

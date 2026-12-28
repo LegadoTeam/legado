@@ -30,12 +30,10 @@ class ReadAloudSpeakingPositionSourceTest {
         val activityKt = readProjectFile("src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt")
             .replace(Regex("\\s+"), " ")
 
-        assertTrue(activityKt.contains("lastReadAloudChapterIndex == speakingChapterIndex"))
         val jump = activityKt.substringAfter("override fun backToSpeakingPosition()")
             .substringBefore("private fun upTextChapterAloudSpan")
-        val livePosition = jump.indexOf("ReadAloud.readAloudChapterStart.takeIf { it >= 0 }")
-        val cachedPosition = jump.indexOf("lastReadAloudChapterStart.takeIf")
-        assertTrue(livePosition >= 0 && cachedPosition > livePosition)
+        assertTrue(jump.contains("?: lastReadAloudChapterStart.takeIf"))
+        assertTrue(jump.contains("lastReadAloudChapterIndex == speakingChapterIndex"))
         assertTrue(activityKt.contains("lastReadAloudChapterIndex = ReadAloud.readAloudChapterIndex"))
     }
 

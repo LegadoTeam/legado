@@ -1,6 +1,7 @@
 package io.legado.app.help.source
 
 import io.legado.app.exception.NoStackTraceException
+import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -194,6 +195,24 @@ class SourceVerificationHelpTest {
         } finally {
             SourceVerificationHelp.clearResult(expiredKey)
             SourceVerificationHelp.clearResult(activeKey)
+        }
+    }
+
+    @Test
+    fun onlyTheOwnerAndItsParentsWaitForVerificationUntilCleanup() {
+        val request = Job()
+        val nested = Job(Job(request))
+        val other = Job(request)
+        val key = SourceVerificationHelp.registerVerificationAttempt(Thread.currentThread(), nested)
+        try {
+            assertTrue(SourceVerificationHelp.isAwaitingVerification(nested))
+            assertTrue(SourceVerificationHelp.isAwaitingVerification(request))
+            assertFalse(SourceVerificationHelp.isAwaitingVerification(other))
+            SourceVerificationHelp.clearResult(key)
+            assertFalse(SourceVerificationHelp.isAwaitingVerification(request))
+        } finally {
+            SourceVerificationHelp.cancelVerificationAttempt(key)
+            request.cancel()
         }
     }
 

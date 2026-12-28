@@ -38,6 +38,7 @@ import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocalModified
 import io.legado.app.help.book.isPdf
+import io.legado.app.help.book.normalizeExportFileName
 import io.legado.app.help.book.update
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.OkHttpModelLoader
@@ -353,7 +354,7 @@ class ExportBookService : BaseService() {
     }
 
     private data class SrcData(
-        val chapterTitle: String,
+        val chapterDir: String,
         val index: Int,
         val src: String
     )
@@ -374,6 +375,7 @@ class ExportBookService : BaseService() {
 
     private suspend fun exportTxt(fileDoc: FileDoc, book: Book) {
         val filename = book.getExportFileName("txt")
+        val bookDir = normalizeExportFileName("${book.name}_${book.author}")
         fileDoc.find(filename)?.delete()
 
         val bookDoc = fileDoc.createFileIfNotExist(filename)
@@ -387,9 +389,9 @@ class ExportBookService : BaseService() {
                         fileDoc.createFileIfNotExist(
                             "${it.index}-${MD5Utils.md5Encode16(it.src)}.jpg",
                             subDirs = arrayOf(
-                                "${book.name}_${book.author}",
+                                bookDir,
                                 "images",
-                                it.chapterTitle
+                                it.chapterDir
                             )
                         ).writeFile(vFile)
                     }
@@ -771,33 +773,34 @@ class ExportBookService : BaseService() {
     ): Pair<String, ArrayList<SrcData>?> {
         val content = getChapterContentForExport(book, chapter)
             ?: return Pair("", null)
-        val content1 = HtmlFormatter.format(
-            contentProcessor.getContent(
-                book,
-                // 不导出vip标识
-                chapter.apply { isVip = false },
-                removeExportImages(content),
-                includeTitle = !AppConfig.exportNoChapterName,
-                useReplace = useReplace,
-                chineseConvert = false,
-                reSegment = false
-            ).toString()
+        // 先让正文规则匹配原始图片标签，TXT 再移除剩余图片。
+        val processed = contentProcessor.getContent(
+            book,
+            // 不导出vip标识
+            chapter.apply { isVip = false },
+            content,
+            includeTitle = !AppConfig.exportNoChapterName,
+            useReplace = useReplace,
+            chineseConvert = false,
+            reSegment = false
         )
+        val textContent = HtmlFormatter.format(removeExportImages(processed.toString()))
         if (AppConfig.exportPictureFile) {
             //txt导出图片文件
             val srcList = arrayListOf<SrcData>()
+            val chapterDir = normalizeExportFileName(chapter.title, fallback = "chapter")
             content.split("\n").forEachIndexed { index, text ->
                 val matcher = AppPattern.imgPattern.matcher(text)
                 while (matcher.find()) {
                     matcher.group(1)?.let {
                         val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                        srcList.add(SrcData(chapter.title, index, src))
+                        srcList.add(SrcData(chapterDir, index, src))
                     }
                 }
             }
-            return Pair("\n\n$content1", srcList)
+            return Pair("\n\n$textContent", srcList)
         } else {
-            return Pair("\n\n$content1", null)
+            return Pair("\n\n$textContent", null)
         }
     }
 
@@ -1004,38 +1007,17 @@ class ExportBookService : BaseService() {
                 emit(chapter)
             }
         }.mapAsyncIndexed(threads) { index, chapter ->
-            val content = getChapterContentForExport(book, chapter)
-                ?: return@mapAsyncIndexed null
-            val (contentFix, resources) = fixPic(
-                book,
-                content,
-                chapter
+            val (body, resources) = getEpubChapterContent(
+                book, chapter, contentProcessor, useReplace
+            ) ?: return@mapAsyncIndexed null
+            val title = chapter.getDisplayTitle(
+                contentProcessor.getTitleReplaceRules(),
+                useReplace = useReplace,
+                replaceBook = replaceBook
             )
-            // 不导出vip标识
-            chapter.isVip = false
-            val content1 = sanitizeExportContent(
-                contentProcessor.getContent(
-                    book,
-                    chapter,
-                    contentFix,
-                    includeTitle = false,
-                    useReplace = useReplace,
-                    chineseConvert = false,
-                    reSegment = false
-                ).toString()
-            )
-            val title = chapter.run {
-                // 不导出vip标识
-                isVip = false
-                getDisplayTitle(
-                    contentProcessor.getTitleReplaceRules(),
-                    useReplace = useReplace,
-                    replaceBook = replaceBook
-                )
-            }
             val chapterResource = ResourceUtil.createChapterResource(
                 title.replace("\uD83D\uDD12", ""),
-                content1,
+                body,
                 contentModel,
                 "Text/chapter_${index}.html"
             )
@@ -1065,33 +1047,53 @@ class ExportBookService : BaseService() {
         val chapter: BookChapter
     )
 
+    private fun getEpubChapterContent(
+        book: Book,
+        chapter: BookChapter,
+        contentProcessor: ContentProcessor,
+        useReplace: Boolean
+    ): Pair<String, ArrayList<Resource>>? {
+        val content = getChapterContentForExport(book, chapter) ?: return null
+        chapter.isVip = false
+        val processed = contentProcessor.getContent(
+            book,
+            chapter,
+            content,
+            includeTitle = false,
+            useReplace = useReplace,
+            chineseConvert = false,
+            reSegment = false
+        )
+        return fixPic(book, sanitizeExportContent(processed.toString()), chapter)
+    }
+
+    // 仅改写净化后保留的图片标签，不改动正文中相同的网址。
     private fun fixPic(
         book: Book,
         content: String,
         chapter: BookChapter
     ): Pair<String, ArrayList<Resource>> {
-        val data = StringBuilder("")
+        val data = StringBuilder(content.length)
         val resources = arrayListOf<Resource>()
-        content.split("\n").forEach { text ->
-            var text1 = text
-            val matcher = AppPattern.imgPattern.matcher(text)
+        content.lineSequence().forEach { line ->
+            val matcher = AppPattern.imgPattern.matcher(line)
+            var start = 0
             while (matcher.find()) {
-                matcher.group(1)?.let {
-                    val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                    val originalHref =
-                        "${MD5Utils.md5Encode16(src)}.${BookHelp.getImageSuffix(src)}"
-                    val href =
-                        "Images/${MD5Utils.md5Encode16(src)}.${BookHelp.getImageSuffix(src)}"
-                    val vFile = BookHelp.getImage(book, src)
-                    val fp = FileResourceProvider(vFile.parent)
-                    if (vFile.exists()) {
-                        val img = LazyResource(fp, href, originalHref)
-                        resources.add(img)
-                    }
-                    text1 = text1.replace(src, "../${href}")
+                val original = matcher.group(1) ?: continue
+                if (original.isBlank()) continue
+                val src = NetworkUtils.getAbsoluteURL(chapter.url, original)
+                val image = BookHelp.getImage(book, src)
+                val href = "Images/${image.name}"
+                if (image.isFile) {
+                    resources.add(LazyResource(FileResourceProvider(image.parent), href, image.name))
+                } else if (src != original) {
+                    // 没有缓存时保留相对路径，绝对地址仍按原有离线导出方式处理。
+                    continue
                 }
+                data.append(line, start, matcher.start(1)).append("../").append(href)
+                start = matcher.end(1)
             }
-            data.append(text1).append("\n")
+            data.append(line, start, line.length).append('\n')
         }
         return data.toString() to resources
     }
@@ -1206,35 +1208,20 @@ class ExportBookService : BaseService() {
             chapterList.forEachIndexed { index, chapter ->
                 currentCoroutineContext().ensureActive()
                 updateProgress(chapterList, index)
-                val content = getChapterContentForExport(book, chapter)
-                    ?: return@forEachIndexed
-                val (contentFix, resources) = fixPic(book, content, chapter)
+                val (body, resources) = getEpubChapterContent(
+                    book, chapter, contentProcessor, useReplace
+                ) ?: return@forEachIndexed
                 epubBook.resources.addAll(resources)
-                val content1 = sanitizeExportContent(
-                    contentProcessor.getContent(
-                        book,
-                        chapter,
-                        contentFix,
-                        includeTitle = false,
-                        useReplace = useReplace,
-                        chineseConvert = false,
-                        reSegment = false
-                    ).toString()
+                val title = chapter.getDisplayTitle(
+                    contentProcessor.getTitleReplaceRules(),
+                    useReplace = useReplace,
+                    replaceBook = replaceBook
                 )
-                val title = chapter.run {
-                    // 不导出vip标识
-                    isVip = false
-                    getDisplayTitle(
-                        contentProcessor.getTitleReplaceRules(),
-                        useReplace = useReplace,
-                        replaceBook = replaceBook
-                    )
-                }
                 epubBook.addSection(
                     title,
                     ResourceUtil.createChapterResource(
                         title.replace("\uD83D\uDD12", ""),
-                        content1,
+                        body,
                         contentModel,
                         "Text/chapter_${index}.html"
                     )

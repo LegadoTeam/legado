@@ -3,9 +3,9 @@ gradle.beforeProject { project ->
         project.extensions.getByName('androidComponents').finalizeDsl { android ->
             // Keep production minSdk and shrinking; only CI includes the platform test entry point.
             android.buildTypes.getByName('release').signingConfig = android.signingConfigs.getByName('debug')
-            android.sourceSets.getByName('release').java.srcDir('src/pdfRuntime/java')
+            android.sourceSets.getByName('release').kotlin.directories.add('src/pdfRuntime/java')
             android.sourceSets.getByName('release').manifest.srcFile('src/pdfRuntime/AndroidManifest.xml')
-            android.sourceSets.getByName('release').assets.srcDir('src/androidTest/assets')
+            android.sourceSets.getByName('release').assets.directories.add('src/androidTest/assets')
         }
     }
 }

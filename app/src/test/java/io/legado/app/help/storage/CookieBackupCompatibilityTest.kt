@@ -104,14 +104,18 @@ class CookieBackupCompatibilityTest {
                 backupFunction.indexOf("LocalConfig.lastBackup = System.currentTimeMillis()")
         )
         assertTrue(restoreFunction.contains("!BackupConfig.ignoreCookies"))
-        assertTrue(restoreFunction.contains("val password = LocalConfig.password"))
+        val restoreCall = restore.indexOf("restoreUnpacked(restorePath, lanTransfer, backupPassword ?: LocalConfig.password)")
+        assertTrue(restoreCall >= 0)
+        assertTrue(restore.indexOf("if (backupPassword != null) LocalConfig.password = backupPassword") > restoreCall)
         assertTrue(restoreFunction.contains("password.isNullOrBlank()"))
         assertTrue(restoreFunction.contains("val aes = BackupAES(password)"))
         assertTrue(restoreFunction.contains("aes.decryptStr(file.readText())"))
-        assertTrue(
-            restoreFunction.indexOf("val restoredCookies") <
-                restoreFunction.indexOf("fileToListT<Book>")
-        )
+        // Books may be decoded earlier, but invalid protected data must fail before any import mutation.
+        val decodedCookies = restoreFunction.indexOf("parseCookieBackup(aes.decryptStr(file.readText()))")
+        val stopImports = restoreFunction.indexOf("BookListImportCoordinator.cancelAllImports()")
+        assertTrue(decodedCookies >= 0)
+        assertTrue(stopImports > decodedCookies)
+        assertTrue(restoreFunction.indexOf("appDb.bookDao.upsertPreservingVariable(book)") > stopImports)
         assertTrue(restoreFunction.contains("CookieStore.restoreCookie(cookie.url, cookie.cookie)"))
         assertTrue(cookieStore.contains("internal fun restoreCookie"))
         assertTrue(cookieStore.contains("private fun saveCookie"))

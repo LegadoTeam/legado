@@ -3,9 +3,11 @@ package io.legado.app.model
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
+import io.legado.app.help.source.SourceVerificationHelp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -68,6 +70,51 @@ class ReadBookCallbackLifecycleTest {
         }
     }
 
+    @Test
+    fun losingFocusSparesOnlyTheVerifyingRequestAndExitStillCancelsIt() = runBlocking(Dispatchers.Main) {
+        val parent = ReadBook.downloadScope.coroutineContext[Job]!!
+        val adjacent = Job(parent)
+        val sibling = Job(parent)
+        val batch = Job()
+        val callback = NoOpCallback()
+        val previousCallback = ReadBook.callBack
+        val previousMessage = ReadBook.msg
+        val previousBatch = ReadBook.preDownloadTask
+        val key = SourceVerificationHelp.registerVerificationAttempt(Thread.currentThread(), Job(adjacent))
+        try {
+            ReadBook.callBack = callback
+            ReadBook.msg = "Ready"
+            ReadBook.preDownloadTask = batch
+            ReadBook.cancelPreDownloadTask()
+            assertTrue(adjacent.isActive)
+            assertTrue(sibling.isCancelled)
+            assertTrue(batch.isCancelled)
+
+            SourceVerificationHelp.clearResult(key)
+            val verifyingBatch = Job()
+            ReadBook.preDownloadTask = verifyingBatch
+            val batchKey = SourceVerificationHelp.registerVerificationAttempt(Thread.currentThread(), verifyingBatch)
+            try {
+                ReadBook.cancelPreDownloadTask()
+                assertTrue(adjacent.isCancelled)
+                assertTrue(verifyingBatch.isActive)
+                assertTrue(ReadBook.unregister(callback))
+                assertTrue(verifyingBatch.isCancelled)
+            } finally {
+                SourceVerificationHelp.clearResult(batchKey)
+                verifyingBatch.cancel()
+            }
+        } finally {
+            SourceVerificationHelp.clearResult(key)
+            adjacent.cancel()
+            sibling.cancel()
+            batch.cancel()
+            ReadBook.msg = previousMessage
+            ReadBook.callBack = previousCallback
+            ReadBook.preDownloadTask = previousBatch
+        }
+    }
+
     private class NoOpCallback : ReadBook.CallBack {
         override fun upMenuView() = Unit
         override fun loadChapterList(book: Book) = Unit
@@ -87,7 +134,7 @@ class ReadBookCallbackLifecycleTest {
         override fun contentLoadFinish() = Unit
         override fun upPageAnim(upRecorder: Boolean) = Unit
         override fun notifyBookChanged() = Unit
-        override fun sureNewProgress(progress: BookProgress) = Unit
+        override fun sureNewProgress(target: ReadBook.ProgressTarget, progress: BookProgress) = Unit
         override fun cancelSelect() = Unit
     }
 }

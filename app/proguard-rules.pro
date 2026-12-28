@@ -135,6 +135,12 @@ cn.hutool.core.util.**{*;}
 -dontwarn java.lang.management.ManagementFactory
 -dontwarn java.lang.management.RuntimeMXBean
 
+# McpService registers its CIO module directly. Ktor's optional module loading
+# by name and development reload paths reference the excluded kotlin-reflect.
+-dontwarn kotlin.reflect.full.KCallables
+-dontwarn kotlin.reflect.full.KClasses
+-dontwarn kotlin.reflect.jvm.ReflectJvmMapping
+
 # PDFBox reads outline metadata only; Android PdfRenderer renders images.
 # Its optional JPEG 2000 decoder is guarded by Class.forName in JPXFilter.
 -dontwarn com.gemalto.jp2.JP2Decoder

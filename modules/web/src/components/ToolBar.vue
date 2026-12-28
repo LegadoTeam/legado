@@ -71,6 +71,7 @@
 
 <script setup lang="ts">
 import API from '@api'
+import { ignorePromptCancel, isPromptCanceled } from '@/api/session'
 import {
   Check,
   CircleCheckFilled,
@@ -117,6 +118,7 @@ const pull = () => {
         })
       }
     })
+    .catch(ignorePromptCancel)
     .finally(() => loadingMsg.close())
 }
 
@@ -139,7 +141,9 @@ const push = async () => {
   let failCount = 0
 
   if (declarativeSources.length > 0) {
-    const { data } = await API.saveSources(declarativeSources)
+    const response = await API.saveSources(declarativeSources).catch(ignorePromptCancel)
+    if (!response) return
+    const { data } = response
     if (data.isSuccess && Array.isArray(data.data)) {
       okSources.push(...data.data)
       failCount += declarativeSources.length - data.data.length
@@ -157,7 +161,8 @@ const push = async () => {
       } else {
         failCount++
       }
-    } catch {
+    } catch (error) {
+      if (isPromptCanceled(error)) return
       failCount++
     }
   }
@@ -216,7 +221,7 @@ const saveSource = () => {
           type: 'error',
         })
       }
-    })
+    }).catch(ignorePromptCancel)
   } else {
     ElMessage({
       message: `请检查<必填>项是否全部填写`,

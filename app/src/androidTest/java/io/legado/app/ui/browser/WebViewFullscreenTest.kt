@@ -50,14 +50,28 @@ class WebViewFullscreenTest {
                 <canvas width="320" height="180"></canvas></div></body></html>
             """.trimIndent())
         })
+        awaitFullscreenButton()
+    }
+
+    // The bridge can already exist on the initial document. Measure only the rendered fixture.
+    private fun awaitFullscreenButton(): JSONObject {
         val deadline = SystemClock.uptimeMillis() + 10_000
+        val script = """
+            (() => {
+                const button = document.getElementById('enter');
+                if (document.readyState !== 'complete' || !button ||
+                    !String(screen.orientation.lock).includes('lockOrientation')) return null;
+                const r = button.getBoundingClientRect();
+                if (!innerWidth || !r.width || !r.height) return null;
+                return {x:r.x+r.width/2, y:r.y+r.height/2, width:innerWidth};
+            })()
+        """.trimIndent()
         while (SystemClock.uptimeMillis() < deadline) {
-            if (evaluate("String(screen.orientation.lock).includes('lockOrientation')") == "true") {
-                return
-            }
+            val result = evaluate(script)
+            if (result != "null") return JSONObject(result)
             SystemClock.sleep(50)
         }
-        error("The loaded document did not receive the orientation bridge")
+        error("Fullscreen fixture did not render its button with the orientation bridge")
     }
 
     @After
@@ -68,12 +82,7 @@ class WebViewFullscreenTest {
     @Test
     fun canvasPlayerFullscreenButtonRotatesAndBackRestoresPortrait() {
         scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-        val button = JSONObject(evaluate("""
-            (() => {
-                const r = document.getElementById('enter').getBoundingClientRect();
-                return {x:r.x+r.width/2, y:r.y+r.height/2, width:innerWidth};
-            })()
-        """.trimIndent()))
+        val button = awaitFullscreenButton()
         // A real input event is required for requestFullscreen's user-activation check.
         onView(isAssignableFrom(WebView::class.java)).perform(GeneralClickAction(
             Tap.SINGLE,

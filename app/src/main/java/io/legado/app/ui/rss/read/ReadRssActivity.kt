@@ -159,7 +159,7 @@ class ReadRssActivity :
             ) {
                 start(this@ReadRssActivity, it.origin, it.title, it.link, it.sort)
             } else {
-                start(this@ReadRssActivity, true, it.origin, it.title, it.link)
+                start(this@ReadRssActivity, true, it.origin, it.title, it.link, sort = it.sort)
             }
         } ?: run {
             viewModel.initData(intent)
@@ -731,7 +731,7 @@ class ReadRssActivity :
                         webViewHeaders = request.requestHeaders,
                         cookie = cookie,
                     ).forEach { (name, value) -> header(name, value) }
-                }
+                }.forWebViewPlaylist(url)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -740,7 +740,7 @@ class ReadRssActivity :
             }
 
             response.headers("Set-Cookie").forEach { setCookie ->
-                webCookieManager.setCookie(url, setCookie)
+                webCookieManager.setCookie(response.request.url.toString(), setCookie)
             }
             if (!RssWebResourceProxy.supportsStatus(response.code)) {
                 response.close()
@@ -753,7 +753,7 @@ class ReadRssActivity :
             return WebResourceResponse(
                 RssWebResourceProxy.mimeType(contentType) ?: "application/octet-stream",
                 RssWebResourceProxy.encoding(contentType) ?: "utf-8",
-                RssProxyResponseInputStream(response, body),
+                RssProxyResponseInputStream(response, body).also { it.releaseIfUnused(lifecycleScope) },
             ).also { webResponse ->
                 webResponse.setStatusCodeAndReasonPhrase(
                     response.code,
@@ -920,12 +920,21 @@ class ReadRssActivity :
     }
 
     companion object {
-        fun start(context: Context, singleTop: Boolean, origin: String, title: String? = null, url: String? = null, startHtml: String? = null) {
+        fun start(
+            context: Context,
+            singleTop: Boolean,
+            origin: String,
+            title: String? = null,
+            url: String? = null,
+            startHtml: String? = null,
+            sort: String? = null,
+        ) {
             context.startActivity<ReadRssActivity> {
                 putExtra("origin", origin)
                 putExtra("title", title)
                 putExtra("openUrl", url)
                 putExtra("startHtml", startHtml)
+                putExtra("sort", sort)
                 if (singleTop) {
                     addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }

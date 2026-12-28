@@ -85,7 +85,7 @@ class ReadAloudDragSeekSessionTest {
         assertTrue(session.begin("book", true))
         assertFalse(session.begin("book", false))
         assertTrue(session.isActive)
-        assertEquals(ReadAloudDragSeekSession.Result(Action.SEEK, true),
+        assertEquals(ReadAloudDragSeekSession.Result(Action.SEEK, play = true, follow = true),
             session.finish("book", true, false, true))
         assertFalse(session.isActive)
         assertEquals(Action.NONE, session.finish("book", true, false, true).action)
@@ -93,22 +93,33 @@ class ReadAloudDragSeekSessionTest {
 
     @Test fun `paused audio seeks without starting playback`() {
         val session = ReadAloudDragSeekSession()
-        session.begin("book", false)
-        assertEquals(ReadAloudDragSeekSession.Result(Action.SEEK, false),
+        session.begin("book", playing = false, following = false)
+        assertEquals(ReadAloudDragSeekSession.Result(Action.SEEK, play = false, follow = true),
             session.finish("book", true, false, true))
     }
 
-    @Test fun `cancelled or unavailable target restores old speech without seeking`() {
+    @Test fun `cancelled or unavailable target restores prior follow and playback state`() {
         for (cancelled in listOf(false, true)) {
             val session = ReadAloudDragSeekSession()
-            session.begin("book", true)
-            assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, true),
+            session.begin("book", playing = true, following = true)
+            assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, play = true, follow = true),
                 session.finish("book", true, cancelled, false))
         }
-        val session = ReadAloudDragSeekSession()
-        session.begin("book", false)
-        assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, false),
-            session.finish("book", true, true, true))
+        val pausedSession = ReadAloudDragSeekSession()
+        pausedSession.begin("book", playing = false, following = true)
+        assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, play = false, follow = true),
+            pausedSession.finish("book", true, true, true))
+
+        // Detached manual page turns must stay detached after ACTION_CANCEL.
+        val detachedPlaying = ReadAloudDragSeekSession()
+        detachedPlaying.begin("book", playing = true, following = false)
+        assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, play = true, follow = false),
+            detachedPlaying.finish("book", true, cancelled = true, targetReady = true))
+
+        val detachedPaused = ReadAloudDragSeekSession()
+        detachedPaused.begin("book", playing = false, following = false)
+        assertEquals(ReadAloudDragSeekSession.Result(Action.RESUME, play = false, follow = false),
+            detachedPaused.finish("book", true, cancelled = true, targetReady = false))
     }
 
     @Test fun `book change and service stop discard the gesture`() {

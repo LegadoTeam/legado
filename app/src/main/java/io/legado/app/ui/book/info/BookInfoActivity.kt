@@ -39,15 +39,18 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.databinding.ActivityBookInfoBinding
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.GlideImageGetter
 import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.WebCacheManager
+import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.getLocalUri
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
+import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.readProgress
@@ -76,6 +79,8 @@ import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.autoTask.AutoTaskEditActivity
 import io.legado.app.ui.autoTask.ImportAutoTaskDialog
+import io.legado.app.model.similarity.SourceSimilarityFilterConfig
+import io.legado.app.ui.book.source.filter.SourceSimilarityFilterActivity
 import io.legado.app.ui.book.audio.AudioPlayActivity
 import io.legado.app.ui.book.changecover.ChangeCoverDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
@@ -91,6 +96,7 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.ui.widget.dialog.VariableDialog
@@ -144,6 +150,7 @@ class BookInfoActivity :
                 changed = it[2] as Boolean,
                 volumeIndex = it[3] as Int,
                 chapterInVolumeIndex = it[4] as Int,
+                pdfPageIndex = (it[TocActivityResult.PDF_PAGE_INDEX] as Int).takeIf { page -> page >= 0 },
                 highlightLayoutTitleLength =
                     (it[TocActivityResult.HIGHLIGHT_LAYOUT_TITLE_LENGTH_INDEX] as Int)
                         .takeUnless { titleLength ->
@@ -200,7 +207,6 @@ class BookInfoActivity :
             viewModel.refreshBook(book)
         }
     }
-    private var chapterChanged = false
     private val waitDialog by lazy { WaitDialog(this) }
     private var editMenuItem: MenuItem? = null
     private var menuCustomBtn: MenuItem? = null
@@ -317,6 +323,10 @@ class BookInfoActivity :
             } == true
         menu.findItem(R.id.menu_delete_alert)?.isChecked =
             LocalConfig.bookInfoDeleteAlert
+        menu.findItem(R.id.menu_similarity_filter)?.isVisible =
+            viewModel.bookData.value?.let {
+                !it.isImage && !it.isAudio && !it.isVideo && !it.isPdf && !it.isWebFile
+            } == true
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -384,6 +394,29 @@ class BookInfoActivity :
             R.id.menu_top -> viewModel.topBook()
             R.id.menu_set_source_variable -> setSourceVariable()
             R.id.menu_set_book_variable -> setBookVariable()
+            R.id.menu_similarity_filter -> viewModel.getBook()?.let { book ->
+                lifecycleScope.launch {
+                    val hasContent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)
+                            ?: viewModel.chapterListData.value?.getOrNull(book.durChapterIndex)
+                        val title = chapter?.title ?: book.durChapterTitle.orEmpty()
+                        val content = chapter?.let { BookHelp.getContent(book, it) }
+                            ?.takeIf { it.isNotBlank() && !it.startsWith("获取本地书籍内容失败") }
+                            .orEmpty()
+                        SourceSimilarityFilterConfig.savePrefillDraft(
+                            bookName = book.name,
+                            author = book.author,
+                            chapterTitle = title,
+                            rawContent = content,
+                        )
+                        content.isNotBlank()
+                    }
+                    if (!hasContent) {
+                        toastOnUi("当前章未缓存，请在过滤页粘贴或导入正文（或从阅读页打开）")
+                    }
+                    SourceSimilarityFilterActivity.startFromSavedDraft(this@BookInfoActivity)
+                }
+            }
             R.id.menu_copy_book_url -> viewModel.getBook()?.let {
                 SourceCallBack.callBackBtn(
                     this,
@@ -1309,6 +1342,8 @@ class BookInfoActivity :
     }
 
     private fun finishDeleteBook(book: Book, deleteOriginal: Boolean) {
+        // 删除书籍时停止它对应的书单导入后台任务，避免删掉后又被写回
+        BookListImportCoordinator.cancelImport(listOf(book.bookUrl))
         SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, viewModel.bookSource, book)
         viewModel.delBook(deleteOriginal) {
             setResult(RESULT_OK)
@@ -1328,20 +1363,24 @@ class BookInfoActivity :
         changed: Boolean,
         volumeIndex: Int,
         chapterInVolumeIndex: Int,
+        pdfPageIndex: Int?,
         highlightLayoutTitleLength: Int?,
         highlightAnchorText: String?,
     ) {
         viewModel.getBook(false)?.let { book ->
-            val deferHighlightPosition = highlightLayoutTitleLength != null &&
+            val pdfPage = pdfPageIndex?.takeIf { book.isPdf }
+            val deferHighlightPosition = (highlightLayoutTitleLength != null || pdfPage != null) &&
                 !book.isAudio && !book.isVideo &&
                 (book.isLocal || !book.isImage || !AppConfig.showMangaUi)
+            val moved = !deferHighlightPosition && viewModel.inBookshelf &&
+                recordBookInfoNavigation(book, index, pos)
             if (!deferHighlightPosition) {
                 book.durChapterIndex = index
                 book.durChapterPos = pos
                 book.durVolumeIndex = volumeIndex
                 book.chapterInVolumeIndex = chapterInVolumeIndex
             }
-            chapterChanged = changed
+            val chapterChanged = changed || moved
             if (!viewModel.inBookshelf) {
                 book.addType(BookType.notShelf)
                 lifecycleScope.launch {
@@ -1354,7 +1393,9 @@ class BookInfoActivity :
                             index.takeIf { deferHighlightPosition },
                             pos.takeIf { deferHighlightPosition },
                             highlightLayoutTitleLength.takeIf { deferHighlightPosition },
-                            highlightAnchorText.takeIf { deferHighlightPosition }
+                            highlightAnchorText.takeIf { deferHighlightPosition },
+                            pdfPage,
+                            chapterChanged
                         )
                     }
                 }
@@ -1368,7 +1409,9 @@ class BookInfoActivity :
                         index.takeIf { deferHighlightPosition },
                         pos.takeIf { deferHighlightPosition },
                         highlightLayoutTitleLength.takeIf { deferHighlightPosition },
-                        highlightAnchorText.takeIf { deferHighlightPosition }
+                        highlightAnchorText.takeIf { deferHighlightPosition },
+                        pdfPage,
+                        chapterChanged
                     )
                 }
             }
@@ -1490,6 +1533,8 @@ class BookInfoActivity :
         highlightChapterPos: Int? = null,
         highlightLayoutTitleLength: Int? = null,
         highlightAnchorText: String? = null,
+        pdfPageIndex: Int? = null,
+        chapterChanged: Boolean = false,
     ) {
         when {
             book.isAudio -> readBookResult.launch(
@@ -1512,16 +1557,13 @@ class BookInfoActivity :
                     putExtra("bookUrl", book.bookUrl)
                     putExtra("inBookshelf", viewModel.inBookshelf)
                     putExtra("chapterChanged", chapterChanged)
-                    if (highlightIndex != null &&
-                        highlightChapterPos != null &&
-                        highlightLayoutTitleLength != null
-                    ) {
+                    if (highlightIndex != null && highlightChapterPos != null) {
                         putExtra("index", highlightIndex)
                         putExtra("chapterPos", highlightChapterPos)
-                        putExtra(
-                            TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH,
-                            highlightLayoutTitleLength
-                        )
+                        pdfPageIndex?.let { putExtra(TocActivityResult.EXTRA_PDF_PAGE_INDEX, it) }
+                        highlightLayoutTitleLength?.let {
+                            putExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH, it)
+                        }
                         highlightAnchorText?.let {
                             putExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT, it)
                         }
@@ -1611,6 +1653,15 @@ class BookInfoActivity :
         pooledWebView = null
     }
 
+}
+
+// A bookmark result has no chapterChanged flag, even for a different chapter.
+internal fun recordBookInfoNavigation(book: Book, chapter: Int, position: Int): Boolean {
+    if (book.isAudio || book.isVideo || !AppConfig.syncBookProgress || !AppConfig.syncBookProgressPlus ||
+        chapter < 0 || position < 0 || (book.durChapterIndex == chapter && book.durChapterPos == position)
+    ) return false
+    EnhancedProgressSync.shared.moved(book, chapter, position)
+    return true
 }
 
 internal fun resolveBookInfoTocTitle(

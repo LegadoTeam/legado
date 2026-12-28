@@ -8,7 +8,8 @@ import java.util.regex.Pattern
 object HtmlFormatter {
     private val nbspRegex = "(&nbsp;)+".toRegex()
     private val espRegex = "(&ensp;|&emsp;)".toRegex()
-    private val noPrintRegex = "(&thinsp;|&zwnj;|&zwj;|\u2009|\u200C|\u200D)".toRegex()
+    internal const val NON_PRINTING_CHARS = "\u2009\u200C\u200D"
+    private val noPrintRegex = "(&thinsp;|&zwnj;|&zwj;|[$NON_PRINTING_CHARS])".toRegex()
     private val wrapHtmlRegex = "</?(?:div|p|br|hr|h\\d|article|dd|dl)[^>]*>".toRegex()
     private val commentRegex = "<!--[^>]*-->".toRegex() //注释
     private val notImgHtmlRegex = "</?(?!img)[a-zA-Z]+(?=[ >])[^<>]*>".toRegex()

@@ -19,6 +19,7 @@ import io.legado.app.data.entities.ReadRecord
 import io.legado.app.data.entities.updateSnapshot
 import io.legado.app.data.entities.saveWithCover
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.EnhancedProgressSync
 import io.legado.app.help.HighlightAnchor
 import io.legado.app.help.HighlightMatcher
 import io.legado.app.help.HighlightRuleMatcher
@@ -40,6 +41,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.globalExecutor
+import io.legado.app.help.source.SourceVerificationHelp
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
@@ -64,6 +66,7 @@ import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.coroutineScope
@@ -144,6 +147,8 @@ internal fun resolveReplacePreviewPosition(
 
 @Suppress("MemberVisibilityCanBePrivate")
 object ReadBook : CoroutineScope by MainScope() {
+    /** Nonzero while the paragraph reader is resumed; scopes delayed speech events to that view. */
+    @Volatile var paragraphReaderVisibleSession = 0L
 
     data class ReplacePreview(
         val sourceChapter: TextChapter,
@@ -162,8 +167,10 @@ object ReadBook : CoroutineScope by MainScope() {
         val enabled get() = title.isNotEmpty() || content.isNotEmpty()
     }
 
-    var book: Book? = null
-    var callBack: CallBack? = null
+    // Book info and source changes can also replace the reader outside resetData/upData.
+    @Volatile var book: Book? = null
+        set(value) = synchronized(positionLock) { field = value }
+    @Volatile var callBack: CallBack? = null
     var highlights: List<BookHighlight> = emptyList()
         private set
     @Volatile
@@ -182,10 +189,30 @@ object ReadBook : CoroutineScope by MainScope() {
     var prevTextChapter: TextChapter? = null
     var curTextChapter: TextChapter? = null
     var nextTextChapter: TextChapter? = null
-    var bookSource: BookSource? = null
+    @Volatile var bookSource: BookSource? = null
     var msg: String? = null
-    private val loadingChapters = arrayListOf<Int>()
+    @Volatile private var readerSession = Any()
+    @Volatile private var pendingSpeechChapter: Int? = null
+    private val loadingChapters = hashMapOf<Int, ChapterRequest>()
+
+    // The same book (even the same instance) may reopen before an old lookup finishes.
+    internal class ChapterRequest(val book: Book, val source: BookSource?, private val session: Any) {
+        val bookUrl = book.bookUrl
+        private val origin = book.origin
+        private val sourceUrl = source?.bookSourceUrl
+
+        // Reimporting the same source replaces its instance without reloading the chapter.
+        fun isCurrent() = ReadBook.readerSession === session && ReadBook.book === book &&
+            book.bookUrl == bookUrl && book.origin == origin &&
+            source?.bookSourceUrl == sourceUrl && ReadBook.bookSource?.bookSourceUrl == sourceUrl
+    }
+
+    @Synchronized
+    private fun chapterRequest() = book?.let { ChapterRequest(it, bookSource, readerSession) }
+
     private val readRecordLock = Any()
+    // Keep reader callbacks independent of database work under readRecordLock.
+    private val positionLock = Any()
     private var readRecord = ReadRecord()
     private val chapterLoadingJobs = ConcurrentHashMap<Int, Coroutine<*>>()
     private val prevChapterLoadingLock = Mutex()
@@ -193,7 +220,12 @@ object ReadBook : CoroutineScope by MainScope() {
     private val nextChapterLoadingLock = Mutex()
     private var pendingHighlightJump: PendingHighlightJump? = null
     private var pendingHighlightAnchor: PendingHighlightAnchor? = null
-    private data class PendingPdfJump(val bookUrl: String, val chapterIndex: Int, val pageIndex: Int)
+    private data class PendingPdfJump(
+        val bookUrl: String,
+        val chapterIndex: Int,
+        val pageIndex: Int,
+        val onResolved: ((Int, Int) -> Unit)?,
+    )
     private var pendingPdfJump: PendingPdfJump? = null
     var readStartTime: Long = System.currentTimeMillis()
 
@@ -203,7 +235,7 @@ object ReadBook : CoroutineScope by MainScope() {
     /* web端阅读进度记录 */
     var webBookProgress: BookProgress? = null
 
-    var preDownloadTask: Job? = null
+    @Volatile var preDownloadTask: Job? = null
     val downloadedChapters = hashSetOf<Int>()
     val downloadFailChapters = hashMapOf<Int, Int>()
     var contentProcessor: ContentProcessor? = null
@@ -214,8 +246,14 @@ object ReadBook : CoroutineScope by MainScope() {
     fun resetData(book: Book) {
         val positionAnchor = pendingHighlightAnchor
         releaseAndCancel()
+        clearTextChapter()
         synchronized(readRecordLock) {
-            ReadBook.book = book
+            synchronized(positionLock) {
+                durChapterIndex = book.durChapterIndex
+                durChapterPos = book.durChapterPos
+                bookSource = null
+                ReadBook.book = book
+            }
             resetReadRecord(book)
         }
         loadHighlights(book)
@@ -227,11 +265,8 @@ object ReadBook : CoroutineScope by MainScope() {
             chapterSize
         }
         contentProcessor = ContentProcessor.get(book)
-        durChapterIndex = book.durChapterIndex
-        durChapterPos = book.durChapterPos
         isLocalBook = book.isLocal
         upWebBook(book)
-        clearTextChapter()
         pendingHighlightAnchor = positionAnchor?.takeIf {
             it.waitForLayout &&
                 it.bookUrl == book.bookUrl &&
@@ -244,11 +279,6 @@ object ReadBook : CoroutineScope by MainScope() {
         lastBookProgress = null
         webBookProgress = null
         TextFile.clear()
-        synchronized(this) {
-            loadingChapters.clear()
-            downloadedChapters.clear()
-            downloadFailChapters.clear()
-        }
     }
 
     private fun manualReplaceRules(book: Book): ManualReplaceRules? {
@@ -514,6 +544,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (curTextChapter === chapter) curTextChapter = replacement
                 if (nextTextChapter === chapter) nextTextChapter = replacement
                 callBack?.upContent(chapterIndex - durChapterIndex, resetPageOffset = false)
+                publishTextChapterReady(currentBook, replacement, contentToken)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -672,7 +703,9 @@ object ReadBook : CoroutineScope by MainScope() {
         } else {
             chapterSize
         }
-        if (durChapterIndex != book.durChapterIndex) {
+        if (durChapterIndex != book.durChapterIndex ||
+            (chapterChanged && durChapterPos != book.durChapterPos)
+        ) {
             durChapterIndex = book.durChapterIndex
             durChapterPos = book.durChapterPos
             clearTextChapter()
@@ -688,11 +721,6 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         upWebBook(book)
         callBack?.upMenuView()
-        synchronized(this) {
-            loadingChapters.clear()
-            downloadedChapters.clear()
-            downloadFailChapters.clear()
-        }
     }
 
     fun upWebBook(book: Book) {
@@ -731,21 +759,64 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    private val enhancedSync = EnhancedProgressSync.shared
+
+    private fun awaitingPdfPosition() = pendingPdfJump?.let {
+        it.bookUrl == book?.bookUrl && it.chapterIndex == durChapterIndex
+    } == true
+
+    private fun awaitingAnchorPosition() = pendingHighlightAnchor?.let {
+        it.onResolved != null && it.bookUrl == book?.bookUrl && it.chapterIndex == durChapterIndex
+    } == true
+
+    private fun awaitingJumpPosition() =
+        awaitingPdfPosition() || hasPendingHighlightJump() || awaitingAnchorPosition()
+
+    internal fun setParagraphPosition(
+        chapter: TextChapter,
+        anchor: Book.ParagraphAnchor,
+        movedAt: Long? = null
+    ): Boolean = synchronized(positionLock) {
+        val current = book ?: return false
+        if (curTextChapter !== chapter || !chapter.isForBook(current) ||
+            chapter.chapter.index != durChapterIndex || chapter.chapter.url != anchor.chapterUrl
+        ) return false
+        enhancedSync.resolvePosition(current, durChapterIndex, durChapterPos, anchor.chapterPosition)
+        durChapterPos = anchor.chapterPosition
+        current.config.paragraphAnchor = anchor
+        if (movedAt != null) enhancedSync.moved(current, durChapterIndex, durChapterPos, movedAt)
+        true
+    }
+
+    fun markProgressChanged(time: Long = System.currentTimeMillis()) =
+        enhancedSync.moved(book, durChapterIndex, durChapterPos, time)
+
     fun setProgress(progress: BookProgress) {
+        applyProgress(progress, null)
+    }
+
+    private fun applyProgress(progress: BookProgress, target: ProgressTarget?): Boolean {
+        val changed = synchronized(positionLock) {
+            if (target != null && !target.isCurrent()) return false
+            if (progress.durChapterIndex >= chapterSize ||
+                (durChapterIndex == progress.durChapterIndex && durChapterPos == progress.durChapterPos)
+            ) return@synchronized false
+            durChapterIndex = progress.durChapterIndex
+            durChapterPos = progress.durChapterPos
+            enhancedSync.accepted(book)
+            saveRead()
+            true
+        }
+        if (target != null && !target.isCurrent()) return false
         if (BaseReadAloudService.isRun) {
             ReadAloud.detachReadAloudFollow()
         }
-        if (progress.durChapterIndex < chapterSize &&
-            (durChapterIndex != progress.durChapterIndex
-                    || durChapterPos != progress.durChapterPos)
-        ) {
-            durChapterIndex = progress.durChapterIndex
-            durChapterPos = progress.durChapterPos
-            saveRead()
+        if (changed) {
             clearTextChapter()
             callBack?.upContent()
             loadContent(resetPageOffset = true)
         }
+        return true
     }
 
     //暂时保存跳转前进度
@@ -757,20 +828,28 @@ object ReadBook : CoroutineScope by MainScope() {
     //恢复跳转前进度
     fun restoreLastBookProgress() {
         lastBookProgress?.let {
+            val moved = durChapterIndex != it.durChapterIndex || durChapterPos != it.durChapterPos
             setProgress(it)
+            if (moved && durChapterIndex == it.durChapterIndex && durChapterPos == it.durChapterPos) {
+                markProgressChanged()
+            }
             lastBookProgress = null
         }
     }
 
     fun clearTextChapter() {
         clearExpiredChapterLoadingJob(true)
-        pendingHighlightJump = null
-        pendingHighlightAnchor = null
-        pendingPdfJump = null
+        clearPendingJumps()
         invalidateHighlightRuleMatches()
         prevTextChapter = null
         curTextChapter = null
         nextTextChapter = null
+    }
+
+    private fun clearPendingJumps() {
+        pendingHighlightJump = null
+        pendingHighlightAnchor = null
+        pendingPdfJump = null
     }
 
     fun preserveCurrentPositionForRefresh() {
@@ -812,6 +891,26 @@ object ReadBook : CoroutineScope by MainScope() {
         nextTextChapter?.clearSearchResult()
     }
 
+    /** Background speech saves the spoken paragraph without moving the visible reader. */
+    fun syncAloudProgress() {
+        if (!AppConfig.syncBookProgressPlus) return uploadProgress()
+        if (awaitingJumpPosition()) return
+        val current = book ?: return
+        if (!AppConfig.paragraphReadMode || paragraphReaderVisibleSession != 0L) {
+            syncProgress()
+            return
+        }
+        executor.execute {
+            if (book !== current || paragraphReaderVisibleSession != 0L) return@execute
+            val chapter = current.durChapterIndex
+            val position = current.durChapterPos
+            enhancedSync.sync(current, chapter, position, null, null, null) {
+                book === current && paragraphReaderVisibleSession == 0L &&
+                    current.durChapterIndex == chapter && current.durChapterPos == position
+            }
+        }
+    }
+
     fun uploadProgress(toast: Boolean = false, successAction: (() -> Unit)? = null) {
         book?.let {
             launch(IO) {
@@ -824,28 +923,54 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    /** A WebDAV response and any later confirmation belong to the reader that requested it. */
+    class ProgressTarget internal constructor(private val book: Book) {
+        private val url = book.bookUrl
+        private val reader = ReadBook.callBack
+
+        internal fun isCurrent() = ReadBook.book === book && book.bookUrl == url && ReadBook.callBack === reader
+
+        internal fun applyIfCurrent(progress: BookProgress) = ReadBook.applyProgress(progress, this)
+    }
+
     /**
      * 同步阅读进度
-     * 如果当前进度快于服务器进度或者没有进度进行上传，如果慢与服务器进度则执行传入动作
+     * 增强模式只推送实际阅读移动，普通手动同步保留原来的进度比较。
      */
     fun syncProgress(
-        newProgressAction: ((progress: BookProgress) -> Unit)? = null,
+        newProgressAction: ((ProgressTarget, BookProgress) -> Unit)? = null,
         uploadSuccessAction: (() -> Unit)? = null,
         syncSuccessAction: (() -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        val target = ProgressTarget(book)
+        if (AppConfig.syncBookProgressPlus) {
+            if (awaitingJumpPosition()) return
+            val chapter = durChapterIndex
+            val position = durChapterPos
+            val notify = newProgressAction?.let { action ->
+                { progress: BookProgress -> action(target, progress) }
+            }
+            enhancedSync.sync(book, chapter, position, notify, uploadSuccessAction, syncSuccessAction) {
+                this.book === book && durChapterIndex == chapter && durChapterPos == position &&
+                    (newProgressAction == null || target.isCurrent())
+            }
+            return
+        }
         Coroutine.async {
             AppWebDav.getBookProgress(book)
         }.onError {
             AppLog.put("拉取阅读进度失败", it)
         }.onSuccess { progress ->
+            if (!target.isCurrent()) return@onSuccess
             if (progress == null || progress.durChapterIndex < book.durChapterIndex ||
                 (progress.durChapterIndex == book.durChapterIndex
                         && progress.durChapterPos < book.durChapterPos)
             ) {
                 // 服务器没有进度或者进度比服务器快，上传现有进度
                 Coroutine.async {
+                    if (!target.isCurrent()) return@async
                     AppWebDav.uploadBookProgress(BookProgress(book), uploadSuccessAction)
                     book.update()
                 }
@@ -853,7 +978,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 progress.durChapterPos > book.durChapterPos
             ) {
                 // 进度比服务器慢，执行传入动作
-                newProgressAction?.invoke(progress)
+                newProgressAction?.invoke(target, progress)
             } else {
                 syncSuccessAction?.invoke()
             }
@@ -922,6 +1047,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 hasNextPage = true
                 it.getPage(durPageIndex)?.removePageAloudSpan()
                 durChapterPos = nextPagePos
+                markProgressChanged()
                 callBack?.cancelSelect()
                 callBack?.upContent()
                 saveRead(true)
@@ -943,6 +1069,7 @@ object ReadBook : CoroutineScope by MainScope() {
             if (prevPagePos >= 0) {
                 hasPrevPage = true
                 durChapterPos = prevPagePos
+                markProgressChanged()
                 callBack?.upContent()
                 saveRead(true)
             }
@@ -962,6 +1089,8 @@ object ReadBook : CoroutineScope by MainScope() {
             val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
             durChapterPos = 0
             durChapterIndex++
+            clearPendingJumps()
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             prevTextChapter?.invalidateHighlightRuleMatches()
             prevTextChapter = curTextChapter
@@ -995,6 +1124,7 @@ object ReadBook : CoroutineScope by MainScope() {
         upContentInPlace: Boolean = true,
         syncReadAloudFollow: Boolean = false
     ): Boolean {
+        val session = readerSession
         if (BaseReadAloudService.isRun && !syncReadAloudFollow) {
             ReadAloud.detachReadAloudFollow()
         }
@@ -1004,6 +1134,8 @@ object ReadBook : CoroutineScope by MainScope() {
         if (durChapterIndex < simulatedChapterSize - 1) {
             durChapterPos = 0
             durChapterIndex++
+            clearPendingJumps()
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             prevTextChapter?.invalidateHighlightRuleMatches()
             prevTextChapter = curTextChapter
@@ -1012,11 +1144,13 @@ object ReadBook : CoroutineScope by MainScope() {
             if (curTextChapter == null) {
                 AppLog.putDebug("moveToNextChapter-章节未加载,开始加载")
                 if (upContentInPlace) callBack?.upContentAwait()
+                if (session !== readerSession) return false
                 loadContentAwait(durChapterIndex, upContent, resetPageOffset = false)
             } else if (upContent && upContentInPlace) {
                 AppLog.putDebug("moveToNextChapter-章节已加载,刷新视图")
                 callBack?.upContentAwait()
             }
+            if (session !== readerSession) return false
             loadContent(durChapterIndex.plus(1), upContent, false)
             saveRead()
             callBack?.upMenuView()
@@ -1042,6 +1176,8 @@ object ReadBook : CoroutineScope by MainScope() {
             val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
             durChapterPos = if (toLast) prevTextChapter?.lastReadLength ?: Int.MAX_VALUE else 0
             durChapterIndex--
+            clearPendingJumps()
+            markProgressChanged()
             clearExpiredChapterLoadingJob()
             nextTextChapter?.invalidateHighlightRuleMatches()
             nextTextChapter = curTextChapter
@@ -1070,7 +1206,9 @@ object ReadBook : CoroutineScope by MainScope() {
         if (BaseReadAloudService.isRun) {
             ReadAloud.detachReadAloudFollow()
         }
+        val previous = durChapterPos
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
+        if (previous != durChapterPos) markProgressChanged()
         callBack?.upContent {
             success?.invoke()
         }
@@ -1084,7 +1222,9 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         val restartReadAloud = prepareReadAloudPageNavigation(syncReadAloudFollow)
         recycleRecorders(durPageIndex, index)
+        val previous = durChapterPos
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
+        if (previous != durChapterPos) markProgressChanged()
         saveRead(true)
         curPageChanged(
             pageChanged = true,
@@ -1115,6 +1255,7 @@ object ReadBook : CoroutineScope by MainScope() {
         highlightLayoutTitleLength: Int? = null,
         highlightAnchorText: String? = null,
         pdfPageIndex: Int? = null,
+        navigation: Boolean = true,
         success: (() -> Unit)? = null
     ) {
         if (BaseReadAloudService.isRun) {
@@ -1123,31 +1264,50 @@ object ReadBook : CoroutineScope by MainScope() {
         if (index < chapterSize) {
             clearTextChapter()
             if (upContent) callBack?.upContent()
+            val oldChapter = durChapterIndex
+            val oldPosition = ReadBook.durChapterPos
+            val pdfPage = pdfPageIndex?.takeIf {
+                it >= 0 && it / PdfFile.PAGE_SIZE == index && book?.isPdf == true
+            }
+            val anchor = highlightAnchorText?.takeIf(String::isNotEmpty)
+            val delayed = pdfPage != null || highlightLayoutTitleLength != null || anchor != null
+            val onResolved = if (navigation && delayed) {
+                book?.let { enhancedSync.deferredMove(it) }?.let { moved ->
+                    { chapter: Int, position: Int ->
+                        if (chapter != oldChapter || position != oldPosition) moved(chapter, position)
+                    }
+                }
+            } else null
             durChapterIndex = index
             ReadBook.durChapterPos = durChapterPos
+            if (navigation && !delayed && (index != oldChapter || durChapterPos != oldPosition)) {
+                markProgressChanged()
+            }
             pendingHighlightJump = highlightLayoutTitleLength?.let { sourceTitleLength ->
                 book?.let {
                     PendingHighlightJump(
                         it.bookUrl,
                         index,
                         durChapterPos,
-                        sourceTitleLength
+                        sourceTitleLength,
+                        onResolved.takeIf { anchor == null }
                     )
                 }
             }
-            pendingHighlightAnchor = highlightAnchorText?.takeIf(String::isNotEmpty)?.let {
+            pendingHighlightAnchor = anchor?.let {
                 book?.let { currentBook ->
                     PendingHighlightAnchor(
                         currentBook.bookUrl,
                         index,
                         durChapterPos,
                         highlightLayoutTitleLength ?: -1,
-                        it
+                        it,
+                        onResolved = onResolved
                     )
                 }
             }
-            pendingPdfJump = pdfPageIndex?.takeIf { it >= 0 && it / PdfFile.PAGE_SIZE == index }?.let { page ->
-                book?.takeIf { it.isPdf }?.let { PendingPdfJump(it.bookUrl, index, page) }
+            pendingPdfJump = pdfPage?.let { page ->
+                book?.let { PendingPdfJump(it.bookUrl, index, page, onResolved) }
             }
             if (pendingHighlightJump == null) {
                 saveRead()
@@ -1167,9 +1327,14 @@ object ReadBook : CoroutineScope by MainScope() {
         restartReadAloudFromVisiblePage: Boolean = false,
         updateReadAloud: Boolean = true
     ) {
+        pendingSpeechChapter = durChapterIndex.takeIf {
+            syncReadAloudFollow && updateReadAloud && curTextChapter?.isCompleted != true &&
+                curTextChapter?.contentLoadFailed != true
+        }
         callBack?.pageChanged()
         curTextChapter?.let {
-            if (updateReadAloud && BaseReadAloudService.isRun && it.isCompleted) {
+            // A prefetched error page can become current while its layout is still running.
+            if (updateReadAloud && BaseReadAloudService.isRun && (it.isCompleted || it.contentLoadFailed)) {
                 if (!syncReadAloudFollow) {
                     if (!restartReadAloudFromVisiblePage) {
                         ReadAloud.detachReadAloudFollow()
@@ -1179,7 +1344,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (restartReadAloudFromVisiblePage) {
                     readAloud(!BaseReadAloudService.pause)
                 } else {
-                    val scrollPageAnim = pageAnim() == 3
+                    val scrollPageAnim = !AppConfig.paragraphReadMode && pageAnim() == 3
                     if (scrollPageAnim && pageChanged) {
                         ReadAloud.pause(appCtx)
                     } else {
@@ -1202,13 +1367,21 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         book ?: return
         val textChapter = curTextChapter ?: return
-        if (textChapter.isCompleted) {
-            ReadAloud.play(
-                appCtx,
-                play,
-                startPos = startPos,
-                rewindToSentenceStart = rewindToSentenceStart
-            )
+        if (textChapter.isCompleted || textChapter.contentLoadFailed) {
+            if (AppConfig.paragraphReadMode) {
+                if (BaseReadAloudService.isRun && !ReadAloud.followReadAloudPosition) return
+                ReadAloud.playParagraph(
+                    appCtx, durChapterPos, play = play,
+                    preservePlaybackState = BaseReadAloudService.isRun,
+                )
+            } else {
+                ReadAloud.play(
+                    appCtx,
+                    play,
+                    startPos = startPos,
+                    rewindToSentenceStart = rewindToSentenceStart
+                )
+            }
         }
     }
 
@@ -1378,33 +1551,38 @@ object ReadBook : CoroutineScope by MainScope() {
         readPositionVersion: Long? = null,
         success: (() -> Unit)? = null,
     ) {
-        val requestBook = book ?: return
-        Coroutine.async {
-            val book = requestBook
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return@async
+        val request = chapterRequest() ?: return
+        Coroutine.async(this) {
+            if (!request.isCurrent()) return@async
+            val book = request.book
+            val chapter = appDb.bookChapterDao.getChapter(request.bookUrl, index) ?: return@async
             val contentToken = BookHelp.contentSaveToken(book, chapter)
-            if (addLoading(index)) {
-                BookHelp.getContent(book, chapter)?.let {
+            if (!addLoading(index, request)) return@async
+            try {
+                val content = BookHelp.getContent(book, chapter)
+                ensureActive()
+                if (content != null) {
                     contentLoadFinish(
                         book,
                         chapter,
-                        it,
+                        ChapterLoadResult(content),
                         upContent,
                         resetPageOffset,
                         readPositionVersion = readPositionVersion,
                         contentToken = contentToken,
+                        request = request,
                         success = success
                     )
-                } ?: download(
-                    downloadScope,
-                    chapter,
-                    resetPageOffset,
-                    readPositionVersion = readPositionVersion,
-                    success = success,
-                )
+                } else {
+                    download(request, chapter, contentToken, resetPageOffset,
+                        readPositionVersion = readPositionVersion, success = success)
+                }
+            } catch (e: Throwable) {
+                removeLoading(index, request)
+                throw e
             }
         }.onError {
-            AppLog.put("加载正文出错\n${it.localizedMessage}")
+            if (it !is CancellationException) AppLog.put("加载正文出错\n${it.localizedMessage}")
         }
     }
 
@@ -1414,13 +1592,20 @@ object ReadBook : CoroutineScope by MainScope() {
         resetPageOffset: Boolean = false,
         readPositionVersion: Long? = null,
         success: (() -> Unit)? = null,
-    ) = withContext(IO) {
-        val book = book ?: return@withContext
-        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return@withContext
-        val contentToken = BookHelp.contentSaveToken(book, chapter)
-        if (addLoading(index)) {
+    ) {
+        val request = chapterRequest() ?: return
+        // Release cancels this child even if the caller belongs to a service or activity.
+        currentCoroutineContext().ensureActive()
+        val task = async(IO, start = CoroutineStart.LAZY) {
+            if (!request.isCurrent()) return@async
+            val book = request.book
+            val chapter = appDb.bookChapterDao.getChapter(request.bookUrl, index) ?: return@async
+            val contentToken = BookHelp.contentSaveToken(book, chapter)
+            if (!addLoading(index, request)) return@async
             try {
-                val content = BookHelp.getContent(book, chapter) ?: downloadAwait(chapter)
+                val content = BookHelp.getContent(book, chapter)?.let { ChapterLoadResult(it) }
+                    ?: downloadAwait(request, chapter)
+                ensureActive()
                 contentLoadFinishAwait(
                     book,
                     chapter,
@@ -1429,37 +1614,43 @@ object ReadBook : CoroutineScope by MainScope() {
                     resetPageOffset,
                     readPositionVersion,
                     contentToken,
+                    request,
                 )
-                if (BookHelp.isContentSaveCurrent(contentToken)) success?.invoke()
+                ensureActive()
+                if (request.isCurrent() && BookHelp.isContentSaveCurrent(contentToken)) success?.invoke()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.put("加载正文出错\n${e.localizedMessage}")
             } finally {
-                synchronized(this@ReadBook) {
-                    if (ReadBook.book?.bookUrl == book.bookUrl && BookHelp.isContentSaveCurrent(contentToken)) {
-                        removeLoading(index)
-                    }
-                }
+                removeLoading(index, request)
             }
+        }
+        try {
+            task.await()
+        } finally {
+            task.cancel()
         }
     }
 
     /**
      * 下载正文
      */
-    private suspend fun downloadIndex(index: Int) {
-        if (index < 0) return
+    private suspend fun downloadIndex(request: ChapterRequest, index: Int) {
+        currentCoroutineContext().ensureActive()
+        if (index < 0 || !request.isCurrent()) return
         if (index > chapterSize - 1) {
-            upToc()
+            upToc(request)
             return
         }
-        val book = book ?: return
-        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return
-        if (BookHelp.hasContent(book, chapter)) {
-            downloadedChapters.add(chapter.index)
+        val chapter = appDb.bookChapterDao.getChapter(request.bookUrl, index) ?: return
+        if (BookHelp.hasContent(request.book, chapter)) {
+            markDownloaded(request, index)
         } else {
             delay(1000)
-            if (addLoading(index)) {
-                download(downloadScope, chapter, false, preDownloadSemaphore)
+            val contentToken = BookHelp.contentSaveToken(request.book, chapter)
+            if (addLoading(index, request)) {
+                download(request, chapter, contentToken, false, preDownloadSemaphore)
             }
         }
     }
@@ -1468,78 +1659,86 @@ object ReadBook : CoroutineScope by MainScope() {
      * 下载正文
      */
     private fun download(
-        scope: CoroutineScope,
+        request: ChapterRequest,
         chapter: BookChapter,
+        contentToken: ContentSaveToken,
         resetPageOffset: Boolean,
         semaphore: Semaphore? = null,
         readPositionVersion: Long? = null,
         success: (() -> Unit)? = null,
     ) {
-        val book = book ?: return removeLoading(chapter.index)
-        val bookSource = bookSource
-        if (bookSource != null) {
-            CacheBook.getOrCreate(bookSource, book).download(
-                scope,
-                chapter,
-                semaphore,
-                resetPageOffset = resetPageOffset,
-                readPositionVersion = readPositionVersion,
-                success = success,
-            )
-        } else {
-            val msg = if (book.isLocal) "无内容" else "没有书源"
+        fun finish(content: ChapterLoadResult, callback: (() -> Unit)?) {
             contentLoadFinish(
-                book,
-                chapter,
-                "加载正文失败\n$msg",
-                resetPageOffset = resetPageOffset,
-                readPositionVersion = readPositionVersion,
-                success = success
+                request.book, chapter, content, resetPageOffset = resetPageOffset,
+                readPositionVersion = readPositionVersion, contentToken = contentToken,
+                request = request, success = callback
             )
         }
+        if (request.source == null) return finish(missingContent(request.book), success)
+        val task = Coroutine.async(
+            downloadScope, IO, start = CoroutineStart.LAZY, executeContext = IO, semaphore = semaphore
+        ) {
+            downloadAwait(request, chapter)
+        }.onSuccess { content ->
+            finish(content, success)
+        }.onError {
+            if (it !is CancellationException) finish(ChapterLoadResult.downloadFailure(it), null)
+        }
+        task.invokeOnCompletion { removeLoading(chapter.index, request) }
+        task.start()
     }
 
-    private suspend fun downloadAwait(chapter: BookChapter): String {
-        val book = book!!
-        val bookSource = bookSource
-        if (bookSource != null) {
-            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter)
-        } else {
-            val msg = if (book.isLocal) "无内容" else "没有书源"
-            return "加载正文失败\n$msg"
+    private fun missingContent(book: Book): ChapterLoadResult {
+        val msg = if (book.isLocal) "无内容" else "没有书源"
+        return ChapterLoadResult("加载正文失败\n$msg", failed = true)
+    }
+
+    private suspend fun downloadAwait(request: ChapterRequest, chapter: BookChapter): ChapterLoadResult {
+        currentCoroutineContext().ensureActive()
+        if (!request.isCurrent() || chapter.bookUrl != request.bookUrl) {
+            throw CancellationException("Reader changed")
         }
+        if (request.source == null) return missingContent(request.book)
+        return CacheBook.getOrCreate(request).downloadResultAwait(chapter, request)
     }
 
     @Synchronized
-    private fun addLoading(index: Int): Boolean {
-        if (loadingChapters.contains(index)) return false
-        loadingChapters.add(index)
+    private fun addLoading(index: Int, request: ChapterRequest): Boolean {
+        if (!request.isCurrent() || loadingChapters[index]?.isCurrent() == true) return false
+        loadingChapters[index] = request
         return true
     }
 
     @Synchronized
-    fun removeLoading(index: Int) {
-        loadingChapters.remove(index)
+    private fun removeLoading(index: Int, request: ChapterRequest) {
+        if (loadingChapters[index] === request) loadingChapters.remove(index)
     }
 
     /**
      * 内容加载完成
      */
     @Synchronized
-    fun contentLoadFinish(
+    internal fun contentLoadFinish(
         book: Book,
         chapter: BookChapter,
-        content: String,
+        content: ChapterLoadResult,
         upContent: Boolean = true,
         resetPageOffset: Boolean,
-        canceled: Boolean = false,
         readPositionVersion: Long? = null,
         contentToken: ContentSaveToken = BookHelp.contentSaveToken(book, chapter),
+        request: ChapterRequest? = null,
         success: (() -> Unit)? = null,
     ) {
+        if (request != null) {
+            if (loadingChapters[chapter.index] !== request) return
+            loadingChapters.remove(chapter.index)
+            if (!request.isCurrent()) return
+        } else if (callBack == null && loadingChapters[chapter.index]?.isCurrent() != true) {
+            // After exit speech owns its layout. Only an active reader request needs a refresh here.
+            return
+        }
         if (this.book?.bookUrl != book.bookUrl || !BookHelp.isContentSaveCurrent(contentToken)) return
-        removeLoading(chapter.index)
-        if (canceled || chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
+        if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
             return
         }
         // Restoring visual follow during layout must not create a new speech session.
@@ -1549,12 +1748,11 @@ object ReadBook : CoroutineScope by MainScope() {
         chapterLoadingJobs[chapter.index]?.cancel()
         val job = Coroutine.async(this, start = CoroutineStart.LAZY) {
             ensureContentCurrent(book, contentToken)
-            val (displayTitle, contents) = processChapterContent(book, chapter, content)
+            val (displayTitle, contents) = processChapterContent(book, chapter, content.text)
             ensureActive()
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this, book, chapter, displayTitle, contents, simulatedChapterSize,
-                hasBodyContent = contents.textList.isNotEmpty() &&
-                        !content.isContentLoadFailurePlaceholder(),
+                contentLoadFailed = content.failed,
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> curChapterLoadingLock.withLock {
@@ -1648,6 +1846,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 }
             }
 
+            publishTextChapterReady(book, textChapter, contentToken)
             return@async
         }.onError {
             if (it is CancellationException) {
@@ -1656,24 +1855,26 @@ object ReadBook : CoroutineScope by MainScope() {
             AppLog.put("ChapterProvider ERROR", it)
             appCtx.toastOnUi("ChapterProvider ERROR:\n${it.stackTraceStr}")
         }.onSuccess {
-            if (BookHelp.isContentSaveCurrent(contentToken)) success?.invoke()
+            if (request?.isCurrent() != false && BookHelp.isContentSaveCurrent(contentToken)) success?.invoke()
         }
         chapterLoadingJobs[chapter.index] = job
         job.start()
     }
 
-    suspend fun contentLoadFinishAwait(
+    private suspend fun contentLoadFinishAwait(
         book: Book,
         chapter: BookChapter,
-        content: String,
+        content: ChapterLoadResult,
         upContent: Boolean = true,
         resetPageOffset: Boolean,
         readPositionVersion: Long? = null,
-        contentToken: ContentSaveToken = BookHelp.contentSaveToken(book, chapter),
+        contentToken: ContentSaveToken,
+        request: ChapterRequest,
     ) {
         synchronized(this) {
-            if (this.book?.bookUrl != book.bookUrl || !BookHelp.isContentSaveCurrent(contentToken)) return
-            removeLoading(chapter.index)
+            if (!request.isCurrent() || loadingChapters[chapter.index] !== request ||
+                !BookHelp.isContentSaveCurrent(contentToken)) return
+            loadingChapters.remove(chapter.index)
             if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) return
         }
         // Restoring visual follow during layout must not create a new speech session.
@@ -1681,11 +1882,11 @@ object ReadBook : CoroutineScope by MainScope() {
         val shouldResetPageOffset = resetPageOffset &&
             shouldApplyReadPositionReset(readPositionVersion)
         kotlin.runCatching {
-            val (displayTitle, contents) = processChapterContent(book, chapter, content)
+            val (displayTitle, contents) = processChapterContent(book, chapter, content.text)
+            ensureContentCurrent(book, contentToken)
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this@ReadBook, book, chapter, displayTitle, contents, simulatedChapterSize,
-                hasBodyContent = contents.textList.isNotEmpty() &&
-                        !content.isContentLoadFailurePlaceholder(),
+                contentLoadFailed = content.failed,
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> {
@@ -1775,6 +1976,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     }
                 }
             }
+            publishTextChapterReady(book, textChapter, contentToken)
         }.onFailure {
             if (it is CancellationException) {
                 return@onFailure
@@ -1784,7 +1986,27 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private fun ensureContentCurrent(book: Book, token: ContentSaveToken) {
+    private suspend fun publishTextChapterReady(
+        book: Book,
+        textChapter: TextChapter,
+        token: ContentSaveToken
+    ) = withContext(Main.immediate) {
+        ensureContentCurrent(book, token)
+        ensureActive()
+        if (textChapter.isCompleted && isActiveTextChapter(textChapter)) {
+            if (curTextChapter === textChapter && durChapterIndex == textChapter.chapter.index &&
+                durChapterPos == Int.MAX_VALUE && !textChapter.isTransient && textChapter.pageSize > 0 &&
+                enhancedSync.resolveChapterEnd(book, durChapterIndex, textChapter.lastReadLength)
+            ) {
+                durChapterPos = textChapter.lastReadLength
+                saveRead()
+            }
+            postEvent(EventBus.TEXT_CHAPTER_READY, textChapter)
+        }
+    }
+
+    private suspend fun ensureContentCurrent(book: Book, token: ContentSaveToken) {
+        currentCoroutineContext().ensureActive()
         if (this.book?.bookUrl != book.bookUrl || !BookHelp.isContentSaveCurrent(token)) {
             throw CancellationException("Chapter resources were refreshed")
         }
@@ -1794,9 +2016,10 @@ object ReadBook : CoroutineScope by MainScope() {
      * 预下载时，章节已完，更新目录
      */
     @Synchronized
-    fun upToc() {
-        val bookSource = bookSource ?: return
-        val book = book ?: return
+    private fun upToc(request: ChapterRequest) {
+        if (!request.isCurrent()) return
+        val bookSource = request.source ?: return
+        val book = request.book
         if (!book.canUpdate) return
         if (chapterSize - durChapterIndex - 1 >= 3) return
         if (System.currentTimeMillis() - book.lastCheckTime < 600000) return
@@ -1813,6 +2036,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 }
                 appDb.bookChapterDao.delByBook(oldBook.bookUrl)
                 appDb.bookChapterDao.insert(*cList.toTypedArray())
+                ensureActive()
                 onChapterListUpdated(book, false)
                 nextTextChapter ?: loadContent(durChapterIndex + 1)
             }
@@ -1831,14 +2055,60 @@ object ReadBook : CoroutineScope by MainScope() {
         saveRead()
     }
 
+    /** Persist background speech without moving the visible reader or replacing its layout. */
+    fun saveParagraphSpeechProgress(
+        bookUrl: String,
+        chapterIndex: Int,
+        chapterPosition: Int,
+        anchor: Book.ParagraphAnchor
+    ) {
+        val book = book?.takeIf { it.bookUrl == bookUrl } ?: return
+        if (!AppConfig.paragraphReadMode || paragraphReaderVisibleSession != 0L) return
+        val source = bookSource
+        val time = System.currentTimeMillis()
+        executor.execute {
+            if (this.book?.bookUrl != bookUrl || paragraphReaderVisibleSession != 0L) return@execute
+            runCatching {
+                val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
+                    ?.takeIf { it.url == anchor.chapterUrl } ?: return@runCatching
+                if (book.durChapterIndex != chapterIndex || book.durChapterPos != chapterPosition) {
+                    enhancedSync.moved(book, chapterIndex, chapterPosition, time)
+                }
+                book.lastCheckCount = 0
+                book.durChapterTime = time
+                book.durChapterIndex = chapterIndex
+                book.durChapterPos = chapterPosition
+                book.config.paragraphAnchor = anchor
+                book.durChapterTitle = chapter.getDisplayTitle(
+                    ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
+                    book.getUseReplaceRule(),
+                    replaceBook = book.toReplaceBook()
+                )
+                SourceCallBack.callBackBook(
+                    SourceCallBack.SAVE_READ, source, book, chapter, time.toString()
+                )
+                book.update()
+            }.onFailure {
+                AppLog.put("保存段落朗读进度信息出错\n$it", it)
+            }
+        }
+    }
+
     fun saveRead(pageChanged: Boolean = false) {
-        if (pendingPdfJump?.let { it.bookUrl == book?.bookUrl && it.chapterIndex == durChapterIndex } == true) return
-        if (hasPendingHighlightJump()) return
-        val book = book ?: return
         // The shared writer may still be queued when the reader switches books or pages.
-        val durChapterIndex = durChapterIndex
-        val durChapterPos = durChapterPos
-        val bookSource = bookSource
+        val book: Book
+        val durChapterIndex: Int
+        val durChapterPos: Int
+        val bookSource: BookSource?
+        synchronized(positionLock) {
+            if (awaitingPdfPosition()) return
+            if (hasPendingHighlightJump()) return
+            if (awaitingAnchorPosition()) return
+            book = this.book ?: return
+            durChapterIndex = this.durChapterIndex
+            durChapterPos = this.durChapterPos
+            bookSource = this.bookSource
+        }
         val durTime = System.currentTimeMillis()
         executor.execute {
             kotlin.runCatching {
@@ -1868,46 +2138,62 @@ object ReadBook : CoroutineScope by MainScope() {
      * 预下载
      */
     private fun preDownload() {
-        if (book?.isLocal == true) return
+        val request = chapterRequest() ?: return
+        if (request.book.isLocal) return
         executor.execute {
+            if (!request.isCurrent()) return@execute
             if (AppConfig.preDownloadNum < 2) {
-                upToc()
+                upToc(request)
                 return@execute
             }
-            preDownloadTask?.cancel()
-            preDownloadTask = launch(IO) {
+            val task = launch(IO, start = CoroutineStart.LAZY) {
+                if (!request.isCurrent()) return@launch
                 //书源支持批量正文时先整批预取,没取到的章节走下面的单章流程兜底
-                bookSource?.takeIf { it.supportContentBatch() }?.let { source ->
-                    preDownloadBatch(source)
+                request.source?.takeIf { it.supportContentBatch() }?.let { source ->
+                    preDownloadBatch(request, source)
                 }
                 //预下载
                 launch {
                     val maxChapterIndex =
                         min(durChapterIndex + AppConfig.preDownloadNum, chapterSize)
                     for (i in durChapterIndex.plus(2)..maxChapterIndex) {
-                        if (downloadedChapters.contains(i)) continue
-                        if ((downloadFailChapters[i] ?: 0) >= 3) continue
-                        downloadIndex(i)
+                        if (needsDownload(request, i)) downloadIndex(request, i)
                     }
                 }
                 launch {
                     val minChapterIndex = durChapterIndex - min(5, AppConfig.preDownloadNum)
                     for (i in durChapterIndex.minus(2) downTo minChapterIndex) {
-                        if (downloadedChapters.contains(i)) continue
-                        if ((downloadFailChapters[i] ?: 0) >= 3) continue
-                        downloadIndex(i)
+                        if (needsDownload(request, i)) downloadIndex(request, i)
                     }
                 }
             }
+            val previous = synchronized(this) {
+                if (!request.isCurrent()) {
+                    task.cancel()
+                    return@execute
+                }
+                preDownloadTask.also { preDownloadTask = task }
+            }
+            previous?.cancel()
+            task.start()
         }
+    }
+
+    @Synchronized
+    private fun needsDownload(request: ChapterRequest, index: Int) =
+        request.isCurrent() && index !in downloadedChapters && (downloadFailChapters[index] ?: 0) < 3
+
+    @Synchronized
+    private fun markDownloaded(request: ChapterRequest, index: Int) {
+        if (request.isCurrent()) downloadedChapters.add(index)
     }
 
     /**
      * 批量预下载。
      * 按书源声明的最大批量数量分批,书源没回存的章节留给单章流程兜底。
      */
-    private suspend fun preDownloadBatch(bookSource: BookSource) {
-        val book = book ?: return
+    private suspend fun preDownloadBatch(request: ChapterRequest, bookSource: BookSource) {
+        val book = request.book
         val batchSize = bookSource.contentBatchSize()
         if (batchSize <= 1) return
         val maxChapterIndex = min(durChapterIndex + AppConfig.preDownloadNum, chapterSize)
@@ -1915,30 +2201,34 @@ object ReadBook : CoroutineScope by MainScope() {
         val indexes = (durChapterIndex.plus(2)..maxChapterIndex) +
             (durChapterIndex.minus(2) downTo minChapterIndex)
         val pending = indexes.mapNotNull { index ->
+            currentCoroutineContext().ensureActive()
             if (index < 0 || index > chapterSize - 1) return@mapNotNull null
-            if (downloadedChapters.contains(index)) return@mapNotNull null
-            if ((downloadFailChapters[index] ?: 0) >= 3) return@mapNotNull null
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)
+            if (!needsDownload(request, index)) return@mapNotNull null
+            val chapter = appDb.bookChapterDao.getChapter(request.bookUrl, index)
                 ?: return@mapNotNull null
             if (chapter.isVolume || BookHelp.hasContent(book, chapter)) {
-                downloadedChapters.add(index)
+                markDownloaded(request, index)
                 return@mapNotNull null
             }
             chapter
         }
-        if (pending.size < 2) return
-        val cacheBook = CacheBook.getOrCreate(bookSource, book)
+        if (pending.size < 2 || !request.isCurrent()) return
+        currentCoroutineContext().ensureActive()
+        val cacheBook = CacheBook.getOrCreate(request)
         pending.chunked(batchSize).forEach { batch ->
             if (batch.size < 2) return@forEach
             currentCoroutineContext().ensureActive()
-            cacheBook.downloadBatchAwait(batch)
+            if (!request.isCurrent()) return
+            cacheBook.downloadBatchAwait(batch, request)
         }
     }
 
     fun cancelPreDownloadTask() {
-        if (contentLoadFinish) {
-            preDownloadTask?.cancel()
-            downloadScope.coroutineContext.cancelChildren()
+        if (!contentLoadFinish) return
+        // 验证页本身会让阅读页失焦。只保留发起验证的任务，退出阅读仍由 releaseAndCancel 全部取消。
+        preDownloadTask?.takeUnless(SourceVerificationHelp::isAwaitingVerification)?.cancel()
+        downloadScope.coroutineContext[Job]?.children?.forEach { request ->
+            if (!SourceVerificationHelp.isAwaitingVerification(request)) request.cancel()
         }
     }
 
@@ -1992,6 +2282,7 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         val position = findPdfPagePosition(page, pending.pageIndex) ?: return false
         durChapterPos = position
+        pending.onResolved?.invoke(pending.chapterIndex, position)
         pendingPdfJump = null
         saveRead()
         return true
@@ -2028,6 +2319,9 @@ object ReadBook : CoroutineScope by MainScope() {
             pending.sourceTitleLength,
             currentTitleLength
         )
+        if (!textChapter.contentLoadFailed && !textChapter.isTransient) {
+            pending.onResolved?.invoke(pending.chapterIndex, durChapterPos)
+        }
         pendingHighlightJump = null
         saveRead()
         return pendingHighlightAnchor?.waitForLayout != true
@@ -2064,7 +2358,6 @@ object ReadBook : CoroutineScope by MainScope() {
             pending.sourceTitleLength,
             currentTitleLength
         )
-        pendingHighlightAnchor = null
         val bodyText = chapterText(textChapter).drop(currentTitleLength)
         if (durChapterPos == pending.rawPosition) {
             val layoutPosition = pending.layoutBodyText?.let {
@@ -2073,6 +2366,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 )
             }
             if (layoutPosition != null) {
+                pendingHighlightAnchor = null
                 durChapterPos = if (pending.rawPosition < pending.sourceTitleLength) {
                     pending.rawPosition.coerceIn(0, currentTitleLength)
                 } else {
@@ -2085,10 +2379,17 @@ object ReadBook : CoroutineScope by MainScope() {
                 return true
             }
         }
-        if (durChapterPos != expectedPosition) return false
+        if (durChapterPos != expectedPosition) {
+            pendingHighlightAnchor = null
+            return false
+        }
         val bodyPosition = (expectedPosition - currentTitleLength).coerceAtLeast(0)
         durChapterPos = currentTitleLength +
             HighlightAnchor.jumpPos(bodyText, bodyPosition, pending.bookText)
+        if (!textChapter.contentLoadFailed && !textChapter.isTransient) {
+            pending.onResolved?.invoke(pending.chapterIndex, durChapterPos)
+        }
+        pendingHighlightAnchor = null
         saveRead()
         return true
     }
@@ -2120,7 +2421,8 @@ object ReadBook : CoroutineScope by MainScope() {
         val bookUrl: String,
         val chapterIndex: Int,
         val rawPosition: Int,
-        val sourceTitleLength: Int
+        val sourceTitleLength: Int,
+        val onResolved: ((Int, Int) -> Unit)?,
     )
 
     private data class PendingHighlightAnchor(
@@ -2131,6 +2433,7 @@ object ReadBook : CoroutineScope by MainScope() {
         val bookText: String,
         val waitForLayout: Boolean = false,
         val layoutBodyText: String? = null,
+        val onResolved: ((Int, Int) -> Unit)? = null,
     )
 
     /**
@@ -2146,14 +2449,26 @@ object ReadBook : CoroutineScope by MainScope() {
      */
     fun unregister(cb: CallBack): Boolean {
         if (callBack !== cb) return false
+        val speechTarget = pendingSpeechChapter?.takeIf { it == durChapterIndex }
         callBack = null
         releaseAndCancel()
+        // A speech transition may still be waiting for the newly selected chapter.
+        // Only the service can continue that one request, without restarting reader prefetch.
+        speechTarget?.let { BaseReadAloudService.continuePendingChapter(it) }
         return true
     }
 
     private fun releaseAndCancel() {
+        val prefetch = synchronized(this) {
+            readerSession = Any()
+            pendingSpeechChapter = null
+            loadingChapters.clear()
+            downloadedChapters.clear()
+            downloadFailChapters.clear()
+            preDownloadTask.also { preDownloadTask = null }
+        }
         msg = null
-        preDownloadTask?.cancel()
+        prefetch?.cancel()
         invalidateHighlightRuleMatches()
         downloadScope.coroutineContext.cancelChildren()
         coroutineContext.cancelChildren()
@@ -2195,15 +2510,12 @@ object ReadBook : CoroutineScope by MainScope() {
 
         fun notifyBookChanged()
 
-        fun sureNewProgress(progress: BookProgress)
+        fun sureNewProgress(target: ProgressTarget, progress: BookProgress)
 
         fun cancelSelect()
     }
 
 }
-
-internal fun String.isContentLoadFailurePlaceholder(): Boolean =
-    startsWith("获取正文失败\n") || startsWith("加载正文失败\n")
 
 internal fun BookHighlight.isForBook(book: Book?): Boolean {
     return book != null && bookUrl == book.bookUrl

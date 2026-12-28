@@ -213,8 +213,13 @@ object LocalBook {
         return list
     }
 
+    internal fun decodeEpubContent(content: String): String {
+        if ('&' !in content) return content
+        return StringEscapeUtils.unescapeHtml4(content.replace("&lt;img", "&lt; img", true))
+    }
+
     fun getContent(book: Book, chapter: BookChapter): String? {
-        var content = try {
+        val content = try {
             when {
                 book.isEpub -> {
                     EpubFile.getContent(book, chapter)
@@ -241,19 +246,11 @@ object LocalBook {
             AppLog.put("获取本地书籍内容失败\n${e.localizedMessage}", e)
             "获取本地书籍内容失败\n${e.localizedMessage}"
         }
-        if (book.isEpub) {
-            content ?: return null
-            if (content.indexOf('&') > -1) {
-                content = content.replace("&lt;img", "&lt; img", true)
-                return StringEscapeUtils.unescapeHtml4(content)
-            }
-        }
-
         if (content.isNullOrEmpty() && !chapter.isVolume) {
             return null
         }
 
-        return content
+        return if (book.isEpub && content != null) decodeEpubContent(content) else content
     }
 
     fun getCoverPath(book: Book): String {
@@ -292,6 +289,7 @@ object LocalBook {
         }
         var book = appDb.bookDao.getBook(bookUrl)
         if (book == null) {
+            LocalBookStorage.movedBookAt(bookUrl)?.let { return it }
             book = preview?.copy(bookUrl = bookUrl, originName = fileName,
                 latestChapterTime = updateTime, order = appDb.bookDao.minOrder - 1)
                 ?: previewImportFile(uri)
@@ -306,13 +304,14 @@ object LocalBook {
         } else {
             withParserCacheInvalidated(book) {
                 deleteBook(book, false)
-                upBookInfo(book)
+                RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) }
                 // 触发 isLocalModified
                 book.latestChapterTime = 0
                 //已有书籍说明是更新,删除原有目录
                 appDb.bookChapterDao.delByBook(bookUrl)
             }
         }
+        RestoredLocalBooks.imported(book, uri)
         return book
     }
 
@@ -324,7 +323,7 @@ object LocalBook {
         return Book(type = BookType.text or BookType.local, bookUrl = file.toString(),
             name = name, author = author, originName = file.name,
             latestChapterTime = file.lastModified, order = appDb.bookDao.minOrder - 1)
-            .also(::upBookInfo)
+            .also { book -> RestoredLocalBooks.readImport(book, uri) { upBookInfo(book) } }
     }
 
     fun upBookInfo(book: Book) {
@@ -534,6 +533,8 @@ object LocalBook {
                 FileUtils.delete(book.coverUrl!!)
             }
             if (deleteOriginal) {
+                if (RestoredLocalBooks.delete(book)) return
+                if (LocalBookStorage.handleLegacyDeletion(book)) return
                 FileDoc.fromUri(book.getLocalUri(), false).delete()
             }
         }

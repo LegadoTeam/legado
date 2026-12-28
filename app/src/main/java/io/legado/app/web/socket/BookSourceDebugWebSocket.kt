@@ -6,6 +6,7 @@ import fi.iki.elonen.NanoWSD
 import io.legado.app.R
 import io.legado.app.data.appDb
 import io.legado.app.model.Debug
+import io.legado.app.web.WebAccess
 import io.legado.app.utils.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.Dispatchers.IO
@@ -16,9 +17,8 @@ import java.io.IOException
 /**
  * web端书源调试
  */
-class BookSourceDebugWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
-    NanoWSD.WebSocket(handshakeRequest),
-    CoroutineScope by MainScope(),
+internal class BookSourceDebugWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession, access: WebAccess) :
+    AuthenticatedWebSocket(handshakeRequest, access),
     Debug.Callback {
 
     private val notPrintState = arrayOf(10, 20, 30, 40)
@@ -26,7 +26,7 @@ class BookSourceDebugWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
     @Volatile
     private var requestReceived = false
 
-    override fun onOpen() {
+    override fun onConnected() {
         launch(IO) {
             delay(AUTH_TIMEOUT_MILLIS)
             if (!requestReceived && isOpen) {
@@ -72,7 +72,7 @@ class BookSourceDebugWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
         cancelOwnedDebug()
     }
 
-    override fun onMessage(message: NanoWSD.WebSocketFrame) {
+    override fun onRequest(message: NanoWSD.WebSocketFrame) {
         launch(IO) {
             kotlin.runCatching {
                 if (requestReceived) return@launch

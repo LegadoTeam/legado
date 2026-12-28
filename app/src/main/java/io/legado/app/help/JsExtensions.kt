@@ -17,10 +17,13 @@ import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.BackstageWebView
+import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieManager.cookieJarHeader
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.taskCookies
 import io.legado.app.help.http.SSLHelper
 import io.legado.app.help.http.StrResponse
+import io.legado.app.help.http.resolveSubRequestConcurrency
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceVerificationHelp
 import io.legado.app.help.source.shouldSuppressSourceNavigation
@@ -62,6 +65,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toStringArray
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
@@ -89,6 +93,7 @@ import java.util.SimpleTimeZone
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import androidx.core.net.toUri
@@ -171,6 +176,13 @@ interface JsExtensions : JsEncodeUtils {
             getSourceNavigationContext()
 
     /**
+     * 用于在 JS 同步桥接里调用 `runBlocking`：移除原调度器以避免单线程工作池自我阻塞死锁，
+     * 同时保留 Job（取消/超时）、受限状态检查、分页并发上限与导航抑制标记。
+     */
+    private val blockingContext: CoroutineContext
+        get() = context.minusKey(ContinuationInterceptor)
+
+    /**
      * 访问网络,返回String
      */
     fun ajax(url: Any): String? {
@@ -201,12 +213,13 @@ interface JsExtensions : JsEncodeUtils {
         return ajaxAll(urlList, false)
     }
     fun ajaxAll(urlList: Array<String>, skipRateLimit: Boolean): Array<StrResponse> {
-        return runBlocking(context) {
-            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+        return runBlocking(blockingContext) {
+            val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
+            urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),
-                    coroutineContext = coroutineContext
+                    coroutineContext = currentCoroutineContext()
                 )
                 analyzeUrl.getStrResponseAwait(skipRateLimit = skipRateLimit)
             }.flowOn(IO).toList().toTypedArray()
@@ -220,12 +233,13 @@ interface JsExtensions : JsEncodeUtils {
         return ajaxTestAll(urlList, timeout, false)
     }
     fun ajaxTestAll(urlList: Array<String>, timeout: Int, skipRateLimit: Boolean): Array<StrResponse> {
-        return runBlocking(context) {
-            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+        return runBlocking(blockingContext) {
+            val concurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
+            urlList.asFlow().mapAsync(concurrency) { url ->
                 val analyzeUrl = AnalyzeUrl(
                     url,
                     source = getSource(),
-                    coroutineContext = coroutineContext,
+                    coroutineContext = currentCoroutineContext(),
                     callTimeout = timeout.toLong()
                 )
                 analyzeUrl.getStrResponseAwait(isTest = true, skipRateLimit = skipRateLimit)
@@ -292,13 +306,14 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webView must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,
                 javaScript = js,
                 headerMap = getSource()?.getHeaderMap(true),
                 tag = getSource()?.getKey(),
+                source = getSource(),
                 cacheFirst = cacheFirst
             ).getStrResponse().body
         }
@@ -325,13 +340,14 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webViewGetSource must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,
                 javaScript = js,
                 headerMap = getSource()?.getHeaderMap(true),
                 tag = getSource()?.getKey(),
+                source = getSource(),
                 sourceRegex = sourceRegex,
                 cacheFirst = cacheFirst,
                 delayTime = delayTime
@@ -360,13 +376,14 @@ interface JsExtensions : JsEncodeUtils {
         if (isMainThread) {
             error("webViewGetOverrideUrl must be called on a background thread")
         }
-        return runBlocking(context) {
+        return runBlocking(blockingContext) {
             BackstageWebView(
                 url = url,
                 html = html,
                 javaScript = js,
                 headerMap = getSource()?.getHeaderMap(true),
                 tag = getSource()?.getKey(),
+                source = getSource(),
                 overrideUrlRegex = overrideUrlRegex,
                 cacheFirst = cacheFirst,
                 delayTime = delayTime
@@ -436,11 +453,18 @@ interface JsExtensions : JsEncodeUtils {
         }
     }
 
+    private fun requireSharedBrowserAllowed() {
+        if (getSource().taskCookies != null) {
+            throw NoStackTraceException("隔离 Cookie 的任务不能打开共享浏览器或播放器")
+        }
+    }
+
     /**
      * 打开图片验证码对话框，等待返回验证结果
      */
     fun getVerificationCode(imageUrl: String): String {
         rhinoContext.ensureActive()
+        requireSharedBrowserAllowed()
         val result = SourceVerificationHelp.getVerificationResult(
             getSource(), imageUrl, "", false, coroutineContext = context
         )
@@ -502,6 +526,9 @@ interface JsExtensions : JsEncodeUtils {
 
     @JavascriptInterface
     fun getCookie(tag: String, key: String?): String {
+        getSource().taskCookies?.let { store ->
+            return if (key == null) store.getCookie(tag) else store.getKey(tag, key)
+        }
         return if (key != null) {
             CookieStore.getKey(tag, key)
         } else {
@@ -577,78 +604,58 @@ interface JsExtensions : JsEncodeUtils {
     }
 
     fun get(urlStr: String, headers: Any?, timeout: Int?): Connection.Response {
-        val headerMap = parseJsRequestHeaders(headers)
-        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
-            headerMap.toMutableMap().apply { put(cookieJarHeader, "1") }
-        } else headerMap
-        val rateLimiter = ConcurrentRateLimiter(getSource())
-        val response = rateLimiter.withLimitBlocking {
-            rhinoContextOrNull?.ensureActive()
-            Jsoup.connect(urlStr)
-                .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
-                .timeout(timeout ?: 30000)
-                .ignoreContentType(true)
-                .followRedirects(false)
-                .headers(requestHeaders)
-                .method(Connection.Method.GET)
-                .execute()
-        }
-        return response
+        return jsRequest(urlStr, headers, timeout, Connection.Method.GET)
     }
 
-    /**
-     * js实现重定向拦截,网络访问head,不返回Response Body更省流量
-     */
     fun head(urlStr: String, headers: Any?): Connection.Response {
         return head(urlStr, headers, null)
     }
 
     fun head(urlStr: String, headers: Any?, timeout: Int?): Connection.Response {
-        val headerMap = parseJsRequestHeaders(headers)
-        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
-            headerMap.toMutableMap().apply { put(cookieJarHeader, "1") }
-        } else headerMap
-        val rateLimiter = ConcurrentRateLimiter(getSource())
-        val response = rateLimiter.withLimitBlocking {
-            rhinoContextOrNull?.ensureActive()
-            Jsoup.connect(urlStr)
-                .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
-                .timeout(timeout ?: 30000)
-                .ignoreContentType(true)
-                .followRedirects(false)
-                .headers(requestHeaders)
-                .method(Connection.Method.HEAD)
-                .execute()
-        }
-        return response
+        return jsRequest(urlStr, headers, timeout, Connection.Method.HEAD)
     }
 
-    /**
-     * 网络访问post
-     */
     fun post(urlStr: String, body: String, headers: Any?): Connection.Response {
         return post(urlStr, body, headers, null)
     }
 
     fun post(urlStr: String, body: String, headers: Any?, timeout: Int?): Connection.Response {
-        val headerMap = parseJsRequestHeaders(headers)
-        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
-            headerMap.toMutableMap().apply { put(cookieJarHeader, "1") }
-        } else headerMap
-        val rateLimiter = ConcurrentRateLimiter(getSource())
-        val response = rateLimiter.withLimitBlocking {
+        return jsRequest(urlStr, headers, timeout, Connection.Method.POST, body)
+    }
+
+    private fun jsRequest(
+        url: String,
+        headers: Any?,
+        timeout: Int?,
+        method: Connection.Method,
+        body: String? = null
+    ): Connection.Response {
+        val source = getSource()
+        val task = source.taskCookies
+        val requestHeaders = parseJsRequestHeaders(headers).toMutableMap()
+        return ConcurrentRateLimiter(source).withLimitBlocking {
             rhinoContextOrNull?.ensureActive()
-            Jsoup.connect(urlStr)
+            if (task != null) {
+                // Jsoup handles a single hop here. Never enable the shared URLConnection jar.
+                val explicit = requestHeaders.entries.lastOrNull { it.key.equals("Cookie", true) }?.value
+                requestHeaders.keys.removeAll {
+                    it.equals(cookieJarHeader, true) || it.equals("Cookie", true)
+                }
+                task.requestCookie(url, explicit)?.let { requestHeaders["Cookie"] = it }
+            } else if (source?.enabledCookieJar == true) {
+                requestHeaders[cookieJarHeader] = "1"
+            }
+            Jsoup.connect(url)
                 .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
                 .timeout(timeout ?: 30000)
                 .ignoreContentType(true)
                 .followRedirects(false)
-                .requestBody(body)
+                .apply { if (body != null) requestBody(body) }
                 .headers(requestHeaders)
-                .method(Connection.Method.POST)
+                .method(method)
                 .execute()
+                .also { if (task?.automatic == true) CookieManager.saveResponse(it, task) }
         }
-        return response
     }
 
     /* Str转ByteArray */
@@ -1297,6 +1304,7 @@ interface JsExtensions : JsEncodeUtils {
     }
 
     private fun canOpenSourceUi(): Boolean {
+        requireSharedBrowserAllowed()
         if (!shouldSuppressSourceNavigation(AppConfig.blockSourceNavigation, context)) return true
         Debug.log(getTag(), "已阻止当前操作中的书源网页或视频跳转")
         return false

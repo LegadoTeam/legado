@@ -8,6 +8,8 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.exception.ContentEmptyException
+import io.legado.app.help.http.checkTransientHttpError
+import io.legado.app.help.http.resolveSubRequestConcurrency
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.ConcurrentRateLimiter
@@ -90,6 +92,7 @@ object BookContent {
                     coroutineContext = currentCoroutineContext()
                 )
                 val res = analyzeUrl.getStrResponseAwait(jsStr = webJs) //控制并发访问
+                checkTransientHttpError(res)
                 res.body?.let { nextBody ->
                     contentData = analyzeContent(
                         book, nextUrl, res.url, nextBody, contentRule,
@@ -104,12 +107,13 @@ object BookContent {
             }
             Debug.log(bookSource.bookSourceUrl, "◇本章总页数:${nextUrlList.size}")
         } else if (contentData.second.size > 1) {
+            val paginationConcurrency = resolveSubRequestConcurrency(AppConfig.threadCount)
             Debug.log(bookSource.bookSourceUrl, "◇并发解析正文,总页数:${contentData.second.size}")
             flow {
                 for (urlStr in contentData.second) {
                     emit(urlStr)
                 }
-            }.mapAsync(AppConfig.threadCount) { urlStr ->
+            }.mapAsync(paginationConcurrency) { urlStr ->
                 val analyzeUrl = AnalyzeUrl(
                     mUrl = urlStr,
                     source = bookSource,
@@ -117,6 +121,7 @@ object BookContent {
                     coroutineContext = currentCoroutineContext()
                 )
                 val res = analyzeUrl.getStrResponseAwait() //控制并发访问
+                checkTransientHttpError(res)
                 analyzeContent(
                     book, urlStr, res.url, res.body!!, contentRule,
                     bookChapter, bookSource, mNextChapterUrl,

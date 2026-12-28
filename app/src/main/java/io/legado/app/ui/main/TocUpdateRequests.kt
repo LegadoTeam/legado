@@ -2,6 +2,8 @@ package io.legado.app.ui.main
 
 import io.legado.app.data.entities.Book
 import io.legado.app.help.book.isLocal
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.flow
 import java.util.LinkedList
 
 enum class TocUpdatePolicy {
@@ -45,6 +47,7 @@ internal class TocUpdateRequests {
 
     private val queue = LinkedList<TocUpdateRequestToken>()
     private val requests = hashMapOf<String, Request>()
+    private val changed = Channel<Unit>(Channel.CONFLATED)
     private var nextGeneration = 0L
 
     @Synchronized
@@ -70,6 +73,16 @@ internal class TocUpdateRequests {
         val token = TocUpdateRequestToken(bookUrl, ++nextGeneration)
         requests[bookUrl] = Request(token, policy, refreshBookInfo, State.QUEUED)
         queue.add(token)
+        changed.trySend(Unit)
+    }
+
+    // A temporarily empty queue can still have active updates. Keep the single
+    // producer alive for another pull until the last update finishes.
+    fun updates() = flow {
+        while (!isIdle()) {
+            val request = poll()
+            if (request == null) changed.receive() else emit(request)
+        }
     }
 
     @Synchronized
@@ -115,12 +128,14 @@ internal class TocUpdateRequests {
             }
         }
         queue.remove(token)
+        if (requests.isEmpty()) changed.trySend(Unit)
     }
 
     @Synchronized
     fun cancelAll() {
         requests.clear()
         queue.clear()
+        changed.trySend(Unit)
     }
 
     @Synchronized

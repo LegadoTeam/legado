@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reader_settings_display">屏幕與系統欄</string>
+    <string name="reader_settings_layout">頁面佈局與文字排版</string>
+    <string name="reader_settings_page_turn">翻頁與按鍵</string>
+    <string name="reader_settings_gestures">手勢與文字選取</string>
+    <string name="simulation_cancel_on_reverse">仿真翻頁時回滑取消</string>
+    <string name="simulation_cancel_on_reverse_summary">書頁捲起後，往回滑動再放手即可停留在目前頁面</string>
+    <string name="reader_settings_menus">菜單與工具欄</string>
+</resources>

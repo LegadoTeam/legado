@@ -177,6 +177,10 @@
         <activity
             android:name="io.legado.app.ui.book.audio.AudioPlayActivity"
             android:launchMode="singleTask" />
+        <!-- 正文朗读沉浸听书界面 -->
+        <activity
+            android:name="io.legado.app.ui.book.audio.ImmersiveListenActivity"
+            android:launchMode="singleTask" />
         <!-- 视频播放器界面 -->
         <activity
             android:name="io.legado.app.ui.video.VideoPlayerActivity"
@@ -249,6 +253,11 @@
             android:name=".ui.book.source.manage.BookSourceActivity"
             android:launchMode="singleTop"
             android:screenOrientation="behind" />
+        <activity
+            android:name=".ui.book.source.filter.SourceSimilarityFilterActivity"
+            android:launchMode="singleTop"
+            android:screenOrientation="behind"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
         <activity
             android:name=".ui.autoTask.AutoTaskActivity"
             android:launchMode="singleTop"
@@ -351,6 +360,15 @@
             android:configChanges="orientation|screenSize"
             android:hardwareAccelerated="true"
             android:theme="@style/AppTheme.Transparent" />
+        <!-- ProxyController is process-wide, so source-proxy login owns a separate WebView process. -->
+        <activity
+            android:name="io.legado.app.ui.login.SourceLoginProxyActivity"
+            android:configChanges="orientation|screenSize"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:process=":web_login"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- 阅读记录 -->
         <activity
             android:name=".ui.about.ReadRecordActivity"
@@ -548,6 +566,9 @@
             android:name=".service.CheckSourceService"
             android:foregroundServiceType="dataSync" />
         <service
+            android:name=".service.SourceSimilarityFilterService"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".service.CacheBookService"
             android:foregroundServiceType="dataSync" />
         <service
@@ -611,16 +632,25 @@
             android:authorities="${applicationId}.readerProvider"
             android:enabled="true"
             android:exported="true"
+            android:process="${applicationId}"
             tools:ignore="ExportedContentProvider" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileProvider"
             android:exported="false"
+            android:process="${applicationId}"
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            android:process="${applicationId}"
+            tools:node="merge" />
 
         <meta-data
             android:name="channel"
@@ -644,6 +674,12 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="colordict.intent.action.SEARCH" />
+        </intent>
+        <intent>
+            <action android:name="goldendict.intent.action.SEARCH" />
         </intent>
     </queries>
 

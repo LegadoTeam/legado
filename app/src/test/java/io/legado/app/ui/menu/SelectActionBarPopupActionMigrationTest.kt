@@ -120,7 +120,9 @@ class SelectActionBarPopupActionMigrationTest {
                 "@+id/menu_restore_source_covers",
                 "@+id/menu_check_selected_interval",
                 "@+id/menu_update_toc",
-                "@+id/menu_create_book_update_tasks"
+                "@+id/menu_create_book_update_tasks",
+                "@+id/menu_export_selected_book_list",
+                "@+id/menu_share_book_list"
             ),
             "book_source_sel.xml" to listOf(
                 "@+id/menu_enable_selection",
@@ -134,6 +136,7 @@ class SelectActionBarPopupActionMigrationTest {
                 "@+id/menu_export_selection",
                 "@+id/menu_share_source",
                 "@+id/menu_check_source",
+                "@+id/menu_similarity_filter_selection",
                 "@+id/menu_check_selected_interval"
             ),
             "txt_toc_rule_sel.xml" to listOf(

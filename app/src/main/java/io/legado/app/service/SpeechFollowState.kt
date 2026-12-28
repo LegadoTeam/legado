@@ -14,11 +14,14 @@ class SpeechFollowState {
     private var revision = 0L
     var pendingPosition: Long? = null
         private set
+    var detachedDuringPending: Boolean = false
+        private set
 
     fun beginPositionChange(): Long {
         val token = ++revision
         pendingPosition = token
         followReadAloudPosition = false
+        detachedDuringPending = false
         return token
     }
 
@@ -30,11 +33,13 @@ class SpeechFollowState {
 
     fun cancelPositionChanges() {
         pendingPosition = null
+        detachedDuringPending = false
         revision++
     }
 
     fun detachForManualNavigation() {
         followReadAloudPosition = false
+        if (pendingPosition != null) detachedDuringPending = true
     }
 
     fun restoreForNewSpeechSession() {

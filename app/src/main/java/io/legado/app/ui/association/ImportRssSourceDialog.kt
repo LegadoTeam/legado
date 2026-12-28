@@ -18,6 +18,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.PreferKey
+import io.legado.app.constant.SourceType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
 import io.legado.app.databinding.DialogCustomGroupBinding
@@ -60,6 +61,9 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
     private val adapter by lazy { SourcesAdapter(requireContext()) }
     private var sourceListReady = false
     private var pendingReplacementRefresh: Pair<String, String?>? = null
+    private val sourceEditor = ImportSourceEditor(
+        this, SourceType.rss, { viewModel.originalSourceJson(it) }, ::onCodeSave
+    )
     private val replaceRuleActivity =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == Activity.RESULT_OK) {
@@ -134,6 +138,7 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
             binding.rotateLoading.gone()
             if (it > 0) {
                 sourceListReady = true
+                sourceEditor.onSourcesReady()
                 refreshSources()
                 if (viewModel.sourceUpdatePending.value != true &&
                     !startPendingReplacementRefresh() &&
@@ -282,8 +287,12 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
                 item.isChecked = !item.isChecked
                 AppConfig.importRememberGroup = item.isChecked
                 if (item.isChecked) {
-                    AppConfig.importLastGroup = viewModel.groupName
-                    AppConfig.importLastGroupAdd = viewModel.isAddGroup
+                    AppConfig.setImportLastGroup(
+                        AppConfig.ImportGroupType.RSS_SOURCE, viewModel.groupName
+                    )
+                    AppConfig.setImportLastGroupAdd(
+                        AppConfig.ImportGroupType.RSS_SOURCE, viewModel.isAddGroup
+                    )
                 } else {
                     viewModel.groupName = null
                     viewModel.isAddGroup = false
@@ -316,8 +325,12 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
                 viewModel.isAddGroup = alertBinding.swAddGroup.isChecked
                 viewModel.groupName = alertBinding.editView.text?.toString()
                 if (AppConfig.importRememberGroup) {
-                    AppConfig.importLastGroup = viewModel.groupName
-                    AppConfig.importLastGroupAdd = viewModel.isAddGroup
+                    AppConfig.setImportLastGroup(
+                        AppConfig.ImportGroupType.RSS_SOURCE, viewModel.groupName
+                    )
+                    AppConfig.setImportLastGroupAdd(
+                        AppConfig.ImportGroupType.RSS_SOURCE, viewModel.isAddGroup
+                    )
                 }
                 updateGroupMenu()
             }
@@ -526,6 +539,15 @@ class ImportRssSourceDialog() : BaseDialogFragment(R.layout.dialog_recycler_view
                     cbSourceName.isChecked = !cbSourceName.isChecked
                     viewModel.setSelection(position, cbSourceName.isChecked)
                     upSelectText()
+                }
+                cbSourceName.setOnLongClickListener {
+                    if (viewModel.sourceUpdatePending.value == true) {
+                        return@setOnLongClickListener true
+                    }
+                    val position = getItem(holder.bindingAdapterPosition)
+                        ?: return@setOnLongClickListener true
+                    if (viewModel.canImportSource(position)) sourceEditor.open(position)
+                    true
                 }
                 tvOpen.setOnClickListener {
                     if (viewModel.sourceUpdatePending.value == true) {

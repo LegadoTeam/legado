@@ -29,18 +29,45 @@ interface BookGroupDao {
         SELECT book_groups.* FROM book_groups join const 
         where show > 0 
         and (
-            (groupId >= 0  and exists (select 1 from books where `group` & book_groups.groupId > 0))
+            (groupId >= 0 and exists (
+                select 1 from books
+                where `group` & book_groups.groupId > 0
+                and type & ${BookType.importing} = 0
+                and type & ${BookType.importFailed} = 0
+            ))
             or groupId = -1
-            or (groupId = -2 and exists (select 1 from books where type & ${BookType.local} > 0))
-            or (groupId = -3 and exists (select 1 from books where type & ${BookType.audio} > 0))
-            or (groupId = -6 and exists (select 1 from books where type & ${BookType.video} > 0))
-            or (groupId = -11 and exists (select 1 from books where type & ${BookType.updateError} > 0))
+            or (groupId = -2 and exists (
+                select 1 from books
+                where type & ${BookType.local} > 0
+                and type & ${BookType.importing} = 0
+                and type & ${BookType.importFailed} = 0
+            ))
+            or (groupId = -3 and exists (
+                select 1 from books
+                where type & ${BookType.audio} > 0
+                and type & ${BookType.importing} = 0
+                and type & ${BookType.importFailed} = 0
+            ))
+            or (groupId = -6 and exists (
+                select 1 from books
+                where type & ${BookType.video} > 0
+                and type & ${BookType.importing} = 0
+                and type & ${BookType.importFailed} = 0
+            ))
+            or (groupId = -11 and exists (
+                select 1 from books
+                where type & ${BookType.updateError} > 0
+                and type & ${BookType.importing} = 0
+                and type & ${BookType.importFailed} = 0
+            ))
             or (groupId = -4 
                 and exists (
                     select 1 from books 
                     where type & ${BookType.audio} = 0
                     and type & ${BookType.video} = 0
                     and type & ${BookType.local} = 0
+                    and type & ${BookType.importing} = 0
+                    and type & ${BookType.importFailed} = 0
                     and const.sumGroupId & `group` = 0
                 )
             )
@@ -50,9 +77,17 @@ interface BookGroupDao {
                     where type & ${BookType.audio} = 0
                     and type & ${BookType.video} = 0
                     and type & ${BookType.local} > 0
+                    and type & ${BookType.importing} = 0
+                    and type & ${BookType.importFailed} = 0
                     and const.sumGroupId & `group` = 0
                 )
             )
+            or (groupId = ${BookGroup.IdImporting} and exists (
+                select 1 from books where type & ${BookType.importing} > 0
+            ))
+            or (groupId = ${BookGroup.IdImportFailed} and exists (
+                select 1 from books where type & ${BookType.importFailed} > 0
+            ))
         )
         ORDER BY `order`"""
     )

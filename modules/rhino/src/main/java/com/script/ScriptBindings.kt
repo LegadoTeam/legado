@@ -25,6 +25,15 @@ class ScriptBindings : TopLevel(newIsolateGlobal()) {
         copyAssociatedValue(root)
     }
 
+    // A private library owns the writable overlay for its child evaluations.
+    // Dropping the library also drops the overlay without a process-wide registry key.
+    private var libraryGlobal: Scriptable? = null
+
+    fun attachPrivateGlobal() {
+        check(libraryGlobal == null)
+        libraryGlobal = SharedGlobalObject(globalThis)
+    }
+
     /**
      * 把本作用域挂到 [parent] 之下:父层定义(jsLib/CryptoJS 共享库或
      * 全新标准对象)对本作用域可读,写入仍落本作用域。
@@ -32,12 +41,15 @@ class ScriptBindings : TopLevel(newIsolateGlobal()) {
     fun chainTo(parent: TopLevel, sharedGlobalState: SharedGlobalStateHandle? = null) {
         copyBuiltins(parent, false)
         copyAssociatedValue(parent)
-        if (sharedGlobalState == null) {
+        val sharedGlobal = if (sharedGlobalState != null) {
+            getSharedGlobal(sharedGlobalState, parent.globalThis)
+        } else {
+            (parent as? ScriptBindings)?.libraryGlobal
+        }
+        if (sharedGlobal == null) {
             globalThis.prototype = parent.globalThis
             return
         }
-
-        val sharedGlobal = getSharedGlobal(sharedGlobalState, parent.globalThis)
         globalThis.prototype = sharedGlobal
         globalThis.put("globalThis", globalThis, sharedGlobal)
         globalThis.setAttributes("globalThis", ScriptableObject.DONTENUM)

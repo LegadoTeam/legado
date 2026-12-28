@@ -50,6 +50,7 @@ data class ReaderMenuConfig(
             "delHTag",
             "imageStyle",
             "reimportSource",
+            "similarityFilter",
             "updateToc",
             "effectiveReplaces",
             "log",

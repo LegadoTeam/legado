@@ -21,6 +21,7 @@ import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.fromJsonObject
@@ -474,7 +475,13 @@ data class Book(
         if (appDb.bookDao.has(bookUrl)) {
             appDb.bookDao.update(this)
         } else {
+            // 加入书架时若顶掉了同名同作者的导入占位书，停掉占位书自己的后台搜索
+            val replacedImporting =
+                appDb.bookDao.getReplacedImportingBookUrl(name, author, bookUrl)
             appDb.bookDao.insert(this)
+            if (replacedImporting != null) {
+                BookListImportCoordinator.cancelImport(listOf(replacedImporting))
+            }
         }
     }
 
@@ -495,6 +502,13 @@ data class Book(
         const val imgStyleText = "TEXT"
         const val imgStyleSingle = "SINGLE"
     }
+
+    @Parcelize
+    data class ParagraphAnchor(
+        val chapterUrl: String,
+        val itemId: String,
+        val chapterPosition: Int
+    ) : Parcelable
 
     @Parcelize
     data class ReadConfig(
@@ -518,7 +532,8 @@ data class Book(
         var playSpeed: Float = 1.0f,     //音频播放速度
         var useGlobalAudioSkip: Boolean = false,
         // 阅读页手动选择的替换规则；旧书籍配置缺失时保持空集合。
-        var manualReplaceRuleIds: List<Long> = emptyList()
+        var manualReplaceRuleIds: List<Long> = emptyList(),
+        var paragraphAnchor: ParagraphAnchor? = null
     ) : Parcelable
 
     class Converters {

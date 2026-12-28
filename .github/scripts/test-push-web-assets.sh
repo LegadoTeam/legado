@@ -65,7 +65,10 @@ test -f "$verify/upstream.txt"
 test ! -e "$verify/byproduct.txt"
 test "$(cat "$verify/base.txt")" = "base"
 test -f "$reject_marker"
-git -C "$verify" log --format=%s | grep -Fxq "Generate web assets"
-git -C "$verify" log --format=%s | grep -Fxq "Advance master"
+# Read the complete log before matching. Under pipefail an early grep -q exit
+# can otherwise terminate git log with SIGPIPE even though the subject exists.
+git -C "$verify" log --format=%s > "$tmp_root/subjects"
+grep -Fxq "Generate web assets" "$tmp_root/subjects"
+grep -Fxq "Advance master" "$tmp_root/subjects"
 
 echo "Web asset push retry verified"

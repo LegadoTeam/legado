@@ -58,18 +58,15 @@ class ExploreCategoriesTest {
     }
 
     @Test
-    fun `category rows stay compact and top scroll restores first page indicator`() {
+    fun `category rows use rounded pills without residual clicked state`() {
         val activity = source("ui/book/explore/ExploreShowActivity.kt")
-        assertTrue(activity.contains("minimumHeight = 40.dpToPx()"))
-        assertTrue(activity.contains("setPadding(12.dpToPx(), 0, 12.dpToPx(), 0)"))
+        assertTrue(activity.contains("val radius = 16f.dpToPx()"))
+        assertTrue(activity.contains("setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())"))
+        assertTrue(activity.contains("createCategoryTabTextColors()"))
+        assertTrue(activity.contains("arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())"))
         assertTrue(activity.contains("clearCategorySelection()"))
-        assertTrue(activity.contains("if (viewModel.categoryData.value == selected)"))
         assertTrue(activity.contains("isSelected = false"))
         assertTrue(activity.contains("isActivated = false"))
-        assertTrue(activity.contains("tab.parent?.post"))
-        val deferred = activity.indexOf("tab.parent?.post")
-        assertTrue(activity.indexOf("clearCategorySelection()", deferred) <
-            activity.indexOf("tab.select()", deferred))
         assertTrue(activity.contains("viewModel.showPage(1)"))
         assertTrue(source("ui/book/explore/ExploreShowViewModel.kt").contains("fun showPage(page: Int)"))
     }

@@ -37,6 +37,7 @@ import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyStatusBarPadding
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
+import io.legado.app.utils.visible
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.setTextIfNotEqual
 import splitties.views.backgroundColor
@@ -437,6 +438,23 @@ class PageView(context: Context) : FrameLayout(context) {
         binding.contentTextView.setAutoPager(autoPager)
     }
 
+    /**
+     * 自动翻页倒计时进度条(墨水屏模式)
+     */
+    fun upAutoPageCountdown(elapsed: Int?, total: Int) {
+        if (elapsed == null) {
+            binding.pbAutoPageCountdown.gone()
+            return
+        }
+        binding.pbAutoPageCountdown.run {
+            if (max != total) {
+                max = total
+            }
+            setProgressCompat(elapsed.coerceIn(0, total), false)
+            visible()
+        }
+    }
+
     fun submitRenderTask() {
         binding.contentTextView.submitRenderTask()
     }
@@ -450,7 +468,7 @@ class PageView(context: Context) : FrameLayout(context) {
      * 滚动事件
      */
     fun scroll(offset: Int) {
-        binding.contentTextView.scroll(offset)
+        binding.contentTextView.scroll(offset, fromReader = true)
     }
 
     fun isAtChapterTop(): Boolean {

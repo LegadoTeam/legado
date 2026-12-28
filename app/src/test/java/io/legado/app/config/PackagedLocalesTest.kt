@@ -10,11 +10,11 @@ class PackagedLocalesTest {
     fun `packaged locales cover app and required dependency translations`() {
         val root = repositoryRoot()
         val buildFile = File(root, "app/build.gradle").readText()
-        val marker = "resourceConfigurations += ["
+        val marker = "localeFilters.addAll(["
         val blockStart = buildFile.indexOf(marker)
-        require(blockStart >= 0) { "Missing resourceConfigurations block" }
+        require(blockStart >= 0) { "Missing localeFilters block" }
         val blockEnd = buildFile.indexOf(']', blockStart)
-        require(blockEnd > blockStart) { "Unclosed resourceConfigurations block" }
+        require(blockEnd > blockStart) { "Unclosed localeFilters block" }
         val configuredLocales = Regex("'([^']+)'")
             .findAll(buildFile.substring(blockStart, blockEnd))
             .map { it.groupValues[1] }
@@ -31,7 +31,7 @@ class PackagedLocalesTest {
         val expectedLocales = translatedLocales + setOf("en", "zh-rCN")
 
         assertEquals(
-            "Update resourceConfigurations when translations or dependency locales change",
+            "Update localeFilters when translations or dependency locales change",
             expectedLocales.sorted(),
             configuredLocales.sorted(),
         )

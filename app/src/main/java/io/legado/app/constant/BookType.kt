@@ -53,9 +53,23 @@ object BookType {
      */
     const val notShelf = 0b100_0000_0000
 
+    /**
+     * 2048 书单导入中，等待书源搜索加载
+     */
+    const val importing = 0b1000_0000_0000
+
+    /**
+     * 4096 书单导入失败，等待手动换源或重试
+     */
+    const val importFailed = 0b1_0000_0000_0000
+
     @Target(AnnotationTarget.VALUE_PARAMETER)
     @Retention(AnnotationRetention.SOURCE)
-    @IntDef(flag = true,value = [video, text, updateError, audio, image, webFile, local, archive, notShelf])
+    @IntDef(
+        flag = true,
+        value = [video, text, updateError, audio, image, webFile, local, archive, notShelf, importing,
+            importFailed]
+    )
     annotation class Type
 
     /**

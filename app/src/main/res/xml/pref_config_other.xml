@@ -95,10 +95,20 @@
             android:summary="@string/web_service_wake_lock_summary"
             android:title="@string/web_service_wake_lock" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webDangerousOps"
+            android:summary="@string/web_dangerous_ops_summary"
+            android:title="@string/web_dangerous_ops" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="defaultBookTreeUri"
             android:summary="@string/book_tree_uri_s"
             android:title="@string/book_tree_uri_t" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="moveLegacyBooks"
+            android:title="@string/move_legacy_books" />
 
         <io.legado.app.lib.prefs.Preference
             android:key="sourceEditMaxLine"
@@ -212,6 +222,44 @@
             android:summary="@string/video_setting_summary"
             android:title="@string/video_setting" />
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/web_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="mcpServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/mcp_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webLanAccess"
+            android:persistent="false"
+            android:summary="@string/web_lan_summary"
+            android:title="@string/web_lan_access"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webAuthEnabled"
+            android:persistent="false"
+            android:summary="@string/web_auth_summary"
+            android:title="@string/web_auth_enabled"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="webSessionMinutes"
+            app:isPreferenceVisible="false"
+            android:title="@string/web_session_minutes"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="webPort"
             android:title="@string/web_port_title"
@@ -230,9 +278,22 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.EditTextPreference
-            android:key="jsSourceApiToken"
+            android:key="jsSourceApiTokenManual"
             android:summary="@string/js_source_api_token_summary"
             android:title="@string/js_source_api_token_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webTokenMirror"
+            android:summary="@string/web_token_mirror_summary"
+            android:title="@string/web_token_mirror_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="jsSourceApiTokenCopy"
+            android:summary="@string/js_source_api_token_copy_summary"
+            android:title="@string/js_source_api_token_copy_title"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference
@@ -263,6 +324,18 @@
             android:key="process_text"
             android:summary="@string/add_to_text_context_menu_s"
             android:title="@string/add_to_text_context_menu_t"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="externalDictDirectLaunch"
+            android:summary="@string/external_dict_direct_launch_desc"
+            android:title="@string/external_dict_direct_launch"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="externalDictApp"
+            android:title="@string/external_dict_default_app"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -216,8 +217,15 @@ class HighlightTriggerUiTest {
             assertNotNull("The existing rule manager must actually open", manager)
             screenshot("highlight-trigger-rule-manager")
             instrumentation.runOnMainSync { manager.finish() }
+            // finish() is asynchronous. ActivityScenario cannot recreate during RESTARTED/STARTED.
+            awaitReaderActivity {
+                manager.isDestroyed && it.lifecycle.currentState == Lifecycle.State.RESUMED && it.hasWindowFocus()
+            }
         } finally { instrumentation.removeMonitor(monitor) }
+        lateinit var previous: ReadBookActivity
+        scenario!!.onActivity { previous = it }
         scenario!!.recreate()
+        scenario!!.onActivity { assertNotSame("The reader must be recreated", previous, it) }
         awaitReader { !it.curPage.textPage.isMsgPage }
         assertEquals("doubleTap", AppConfig.highlightActionTrigger)
     }
@@ -556,18 +564,22 @@ class HighlightTriggerUiTest {
     private fun clearSelection() { scenario!!.onActivity { it.findViewById<ReadView>(R.id.read_view).cancelSelect() } }
     private fun noRulePopup() { onView(withText(R.string.highlight_rule_disable)).check(doesNotExist()) }
     private fun screenY(view: View): Int = IntArray(2).also(view::getLocationOnScreen)[1]
-    private fun awaitReader(condition: (ReadView) -> Boolean) {
+    private fun awaitReader(condition: (ReadView) -> Boolean) =
+        awaitReaderActivity { condition(it.findViewById(R.id.read_view)) }
+
+    private fun awaitReaderActivity(condition: (ReadBookActivity) -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15000
         do {
             var ready = false
-            scenario!!.onActivity { ready = condition(it.findViewById(R.id.read_view)) }
+            scenario!!.onActivity { ready = condition(it) }
             if (ready) return
             SystemClock.sleep(50)
         } while (SystemClock.uptimeMillis() < deadline)
         var state = ""
         scenario!!.onActivity {
             val page = it.findViewById<ReadView>(R.id.read_view).curPage.textPage
-            state = "book=${ReadBook.book?.bookUrl}; completed=${ReadBook.curTextChapter?.isCompleted}; " +
+            state = "lifecycle=${it.lifecycle.currentState}; focused=${it.hasWindowFocus()}; " +
+                "book=${ReadBook.book?.bookUrl}; completed=${ReadBook.curTextChapter?.isCompleted}; " +
                 "rules=${ReadBook.highlightRules.map { rule -> rule.pattern }}; page=${page.text.take(240)}"
         }
         screenshot("highlight-trigger-timeout")

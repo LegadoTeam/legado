@@ -35,10 +35,11 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     private val binding by viewBinding(DialogReadAloudBinding::bind)
 
     private val tapToResume get() = arguments?.getBoolean("tapToResume", false) == true
+    private val fromTapMenu get() = arguments?.containsKey("tapToResume") == true
     private var backCallback: android.window.OnBackInvokedCallback? = null
 
     private fun handleListeningBack() {
-        if (tapToResume && BaseReadAloudService.isRun) {
+        if (fromTapMenu && BaseReadAloudService.isRun) {
             ReadAloud.stop(requireContext())
         } else if (BaseReadAloudService.isPlay()) {
             ReadAloud.pause(requireContext())
@@ -66,7 +67,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     override fun onStart() {
         super.onStart()
-        if (tapToResume) {
+        if (fromTapMenu) {
             dialog?.setCanceledOnTouchOutside(true)
             dialog?.setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_BACK) {
@@ -132,7 +133,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             cbTtsFollowSys.setTextColor(textColor)
             ivEngine.setColorFilter(textColor)
             tvEngineName.setTextColor(textColor)
-            ivEngineArrow.setColorFilter(textColor)
+            ivImmersiveListen.setColorFilter(textColor)
+            tvImmersiveListen.setTextColor(textColor)
         }
         initData()
         initEvent()
@@ -157,6 +159,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         }
         llEngine.setOnClickListener {
             SpeakEngineDialog().show(childFragmentManager, "speakEngineDialog")
+        }
+        llImmersiveListen.setOnClickListener {
+            callBack?.openImmersiveListen()
+            dismissAllowingStateLoss()
         }
         tvPre.setOnClickListener {
             if (ReadAloud.followReadAloudPosition) {
@@ -310,7 +316,6 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     private fun upEngineName() {
         val engineName = ReadAloud.getEngineName(requireContext())
-        binding.tvEngineName.text = engineName
         binding.llEngine.contentDescription = "${getString(R.string.speak_engine)}: $engineName"
     }
 
@@ -343,6 +348,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         fun openChapterList()
         fun onClickReadAloud()
         fun backToSpeakingPosition()
+        fun openImmersiveListen()
         fun finish()
     }
 }

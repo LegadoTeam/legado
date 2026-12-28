@@ -9,9 +9,11 @@ import io.legado.app.databinding.ItemBookshelfGrid2Binding
 import io.legado.app.databinding.ItemBookshelfGridBinding
 import io.legado.app.databinding.ItemBookshelfGridGroup2Binding
 import io.legado.app.databinding.ItemBookshelfGridGroupBinding
+import io.legado.app.help.book.isImporting
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.updateBookshelfReadProgress
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
 import io.legado.app.utils.gone
 import io.legado.app.utils.invisible
 import io.legado.app.utils.visible
@@ -116,14 +118,13 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
 
         private fun upRefresh(binding: ItemBookshelfGridBinding, item: Book) {
             binding.pbReadProgress.updateBookshelfReadProgress(item)
-            if (!item.isLocal && callBack.isUpdate(item.bookUrl)) {
+            if (item.isImporting || (!item.isLocal && callBack.isUpdate(item.bookUrl))) {
                 binding.bvUnread.invisible()
                 binding.rlLoading.visible()
             } else {
                 binding.rlLoading.inVisible()
                 if (AppConfig.showUnread) {
-                    binding.bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                    binding.bvUnread.setHighlight(item.lastCheckCount > 0)
+                    binding.bvUnread.updateBookshelfUnread(item)
                 } else {
                     binding.bvUnread.invisible()
                 }
@@ -173,14 +174,13 @@ class BooksAdapterGrid(context: Context, callBack: CallBack) :
 
         private fun upRefresh(binding: ItemBookshelfGrid2Binding, item: Book) {
             binding.pbReadProgress.updateBookshelfReadProgress(item)
-            if (!item.isLocal && callBack.isUpdate(item.bookUrl)) {
+            if (item.isImporting || (!item.isLocal && callBack.isUpdate(item.bookUrl))) {
                 binding.bvUnread.invisible()
                 binding.rlLoading.visible()
             } else {
                 binding.rlLoading.inVisible()
                 if (AppConfig.showUnread) {
-                    binding.bvUnread.setBadgeCount(item.getUnreadChapterNum())
-                    binding.bvUnread.setHighlight(item.lastCheckCount > 0)
+                    binding.bvUnread.updateBookshelfUnread(item)
                 } else {
                     binding.bvUnread.invisible()
                 }

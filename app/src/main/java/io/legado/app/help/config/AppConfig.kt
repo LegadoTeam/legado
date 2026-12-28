@@ -5,12 +5,15 @@ import android.content.SharedPreferences
 import android.os.Build
 import io.legado.app.BuildConfig
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.help.book.ResourceThemeGeneration
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.utils.GSON
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
@@ -26,12 +29,30 @@ import io.legado.app.utils.removePref
 import io.legado.app.utils.sysConfiguration
 import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
+import java.io.File
 import java.net.InetAddress
 
 @Suppress("MemberVisibilityCanBePrivate", "ConstPropertyName")
 object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
+    val paragraphReadMode get() = appCtx.getPrefBoolean(PreferKey.paragraphReadMode, false)
+    val paragraphReadControls get() = appCtx.getPrefBoolean(PreferKey.paragraphReadControls, true)
+    val paragraphReadProgress get() = appCtx.getPrefBoolean(PreferKey.paragraphReadProgress, true)
+    val paragraphReadChapterSwipe get() = appCtx.getPrefBoolean(PreferKey.paragraphReadChapterSwipe, false)
     private const val JS_SOURCE_API_PREFS = "js_source_api_credentials"
     private const val JS_SOURCE_API_TOKEN = "token"
+    private const val JS_SOURCE_API_MANUAL_TOKEN = "manual_token"
+    private const val TOKEN_MIRROR_FILE = "api_token.txt"
+
+    private const val MANUAL_TOKEN_RETRY_DELAY_MS = 60_000L
+
+    @Volatile
+    private var cachedManualToken: String? = null
+
+    @Volatile
+    private var manualTokenLoaded = false
+
+    @Volatile
+    private var manualTokenRetryAt = 0L
 
     val isCronet: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.cronet)
@@ -190,13 +211,16 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
                 ?.getOrNull()
         }
 
-    var isNightTheme: Boolean
+    // 跟随系统时不固定日夜状态。
+    val nightModeOverride: Boolean?
         get() = when (themeMode) {
-            "1" -> false
+            "1", "3" -> false
             "2" -> true
-            "3" -> false
-            else -> sysConfiguration.isNightMode
+            else -> null
         }
+
+    var isNightTheme: Boolean
+        get() = nightModeOverride ?: sysConfiguration.isNightMode
         set(value) {
             if (isNightTheme != value) {
                 if (value) {
@@ -379,7 +403,7 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     // 书籍保存位置
     var defaultBookTreeUri: String?
-        get() = appCtx.getPrefString(PreferKey.defaultBookTreeUri)
+        get() = LocalBookStorage.resolveFolder(appCtx.getPrefString(PreferKey.defaultBookTreeUri))
         set(value) {
             if (value.isNullOrEmpty()) {
                 appCtx.removePref(PreferKey.defaultBookTreeUri)
@@ -444,6 +468,35 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val noAnimScrollPage: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.noAnimScrollPage, false)
+
+    // ListPreference persists strings. Read both strings and numbers so imported
+    // preferences cannot crash rendering or accidentally enable an unknown mode.
+    var iReaderPageTurnEffect: Int
+        get() = readIReaderPageTurnChoice(
+            appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnEffect, 1, 1..2,
+        )
+        set(value) = appCtx.putPrefString(
+            PreferKey.iReaderPageTurnEffect, (value.takeIf { it in 1..2 } ?: 1).toString(),
+        )
+
+    var iReaderPageTurnSpeed: Int
+        get() = readIReaderPageTurnChoice(appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnSpeed, 1)
+        set(value) = appCtx.putPrefString(PreferKey.iReaderPageTurnSpeed, value.coerceIn(0, 2).toString())
+
+    /** -2 delegates cleaning to the system; positive values explicitly add local page cleaning. */
+    var iReaderPageTurnRefreshInterval: Int
+        get() = readIReaderPageTurnRefreshInterval(appCtx.defaultSharedPreferences)
+        set(value) = appCtx.putPrefString(
+            PreferKey.iReaderPageTurnRefreshInterval, normalizeIReaderRefreshInterval(value).toString(),
+        )
+
+    var iReaderPageTurnReverse: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.iReaderPageTurnReverse, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.iReaderPageTurnReverse, value)
+
+    var iReaderPageTurnReverseLandscape: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.iReaderPageTurnReverseLandscape, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.iReaderPageTurnReverseLandscape, value)
 
     const val defaultSpeechRate = 5
 
@@ -559,11 +612,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefString(PreferKey.ttsEngine, value)
         }
 
+    var webSessionMinutes: Int
+        get() = appCtx.getPrefInt(PreferKey.webSessionMinutes, 1440).coerceIn(1, 10080)
+        set(value) = appCtx.putPrefInt(PreferKey.webSessionMinutes, value)
+
     var webPort: Int
         get() = appCtx.getPrefInt(PreferKey.webPort, 1122)
         set(value) {
             appCtx.putPrefInt(PreferKey.webPort, value)
         }
+
+    /** Web 接口的危险操作总开关：默认关闭，只读接口不受影响 */
+    val webDangerousOps: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.webDangerousOps, false)
 
     var mcpPort: Int
         get() = appCtx.getPrefInt(PreferKey.mcpPort, 1236)
@@ -574,22 +635,159 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val jsSourceApiTokenRequired: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.jsSourceApiTokenRequired, true)
 
-    var jsSourceApiToken: String?
-        get() = appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
-            .getString(JS_SOURCE_API_TOKEN, null)
-        set(value) {
-            val normalizedValue = normalizeJsSourceApiToken(value)
-            appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
-                .edit()
-                .apply {
-                    if (normalizedValue == null) {
-                        remove(JS_SOURCE_API_TOKEN)
-                    } else {
-                        putString(JS_SOURCE_API_TOKEN, normalizedValue)
-                    }
-                }
-                .commit()
+    /** 当前生效的令牌：手动令牌优先，其次自动令牌 */
+    val jsSourceApiToken: String?
+        get() = ApiToken.effectiveToken(manualJsSourceApiToken, autoJsSourceApiToken)
+
+    /** 手动设置的令牌（Keystore 加密保存）；为空表示使用自动令牌 */
+    val manualJsSourceApiToken: String?
+        get() {
+            if (manualTokenLoaded) return cachedManualToken
+            val now = System.currentTimeMillis()
+            if (now < manualTokenRetryAt) return cachedManualToken
+            val stored = apiTokenPrefs().getString(JS_SOURCE_API_MANUAL_TOKEN, null)
+            if (stored == null) {
+                cachedManualToken = null
+                manualTokenLoaded = true
+                return null
+            }
+            val token = runCatching { ApiTokenCipher.decrypt(stored, ApiTokenKeyStore.key()) }
+                .onFailure { AppLog.put("读取手动访问令牌失败", it) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (token != null) {
+                cachedManualToken = token
+                manualTokenLoaded = true
+                manualTokenRetryAt = 0L
+            } else {
+                // 解密失败不永久缓存：Keystore 可能只是暂时不可用，稍后重试
+                cachedManualToken = null
+                manualTokenRetryAt = now + MANUAL_TOKEN_RETRY_DELAY_MS
+            }
+            return token
         }
+
+    val hasManualJsSourceApiToken: Boolean
+        get() = !manualJsSourceApiToken.isNullOrBlank()
+
+    /** 自动生成的令牌（明文偏好，未手动设置时每次服务启动轮换） */
+    val autoJsSourceApiToken: String?
+        get() = apiTokenPrefs().getString(JS_SOURCE_API_TOKEN, null)
+
+    val webTokenMirrorEnabled: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.webTokenMirror, true)
+
+    /** 服务启动时调用：手动令牌保持不变，自动令牌轮换 */
+    fun onServiceStartToken(): String? {
+        // 服务启动时给手动令牌一次重新读取的机会，避免临时性解密失败导致误回退
+        manualTokenLoaded = false
+        manualTokenRetryAt = 0L
+        val manual = manualJsSourceApiToken
+        if (!ApiToken.shouldRotate(manual)) {
+            mirrorJsSourceApiToken(null)
+            return manual
+        }
+        return regenerateJsSourceApiToken()
+    }
+
+    /** 确保存在访问令牌；手动令牌优先，自动令牌为空时生成 */
+    fun ensureJsSourceApiToken(): String? {
+        manualJsSourceApiToken?.takeIf { it.isNotBlank() }?.let { return it }
+        val current = autoJsSourceApiToken
+        if (!current.isNullOrBlank()) {
+            mirrorJsSourceApiToken(current)
+            return current
+        }
+        return regenerateJsSourceApiToken()
+    }
+
+    /**
+     * 保存或清除手动令牌。
+     * 传空值表示回到自动模式，并立即生成新的自动令牌，避免出现空令牌窗口。
+     * @return 加密保存是否成功
+     */
+    fun setManualJsSourceApiToken(value: String?): Boolean {
+        val normalized = normalizeJsSourceApiToken(value)
+        return runCatching {
+            if (normalized == null) {
+                if (!clearManualToken()) {
+                    error("清除手动访问令牌失败")
+                }
+                regenerateJsSourceApiToken()
+            } else {
+                val saved = apiTokenPrefs().edit()
+                    .putString(
+                        JS_SOURCE_API_MANUAL_TOKEN,
+                        ApiTokenCipher.encrypt(normalized, ApiTokenKeyStore.key()),
+                    )
+                    .commit()
+                if (!saved) {
+                    error("写入手动访问令牌失败")
+                }
+                cachedManualToken = normalized
+                manualTokenLoaded = true
+                manualTokenRetryAt = 0L
+                mirrorJsSourceApiToken(null)
+            }
+            true
+        }.onFailure {
+            AppLog.put("保存手动访问令牌失败", it)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 生成新的 32 位自动令牌（旧令牌立即失效），并同步镜像。
+     * 写盘失败时返回仍然生效的旧令牌（没有则返回 null），不把未持久化的新值写进镜像。
+     */
+    fun regenerateJsSourceApiToken(): String? {
+        val generated = ApiToken.generate()
+        val saved = apiTokenPrefs().edit().putString(JS_SOURCE_API_TOKEN, generated).commit()
+        if (!saved) {
+            AppLog.put("保存自动访问令牌失败")
+            val persisted = autoJsSourceApiToken
+            if (!persisted.isNullOrBlank()) {
+                mirrorJsSourceApiToken(persisted)
+                return persisted
+            }
+            mirrorJsSourceApiToken(null)
+            return null
+        }
+        mirrorJsSourceApiToken(generated)
+        return generated
+    }
+
+    /** 外部目录镜像只用于自动令牌；手动令牌一律不落盘到外部目录 */
+    fun syncTokenMirror(enabled: Boolean) {
+        val token = when {
+            !enabled -> null
+            hasManualJsSourceApiToken -> null
+            else -> ensureJsSourceApiToken()
+        }
+        mirrorJsSourceApiToken(token, force = true)
+    }
+
+    /** 把自动令牌镜像到 /sdcard/Android/data/<包名>/files/api_token.txt，便于 adb 读取 */
+    fun mirrorJsSourceApiToken(token: String?, force: Boolean = false) {
+        runCatching {
+            val file = File(appCtx.externalFiles, TOKEN_MIRROR_FILE)
+            ApiToken.mirror(file, token, enabled = force || webTokenMirrorEnabled)
+        }.onFailure {
+            AppLog.put("写入访问令牌镜像失败", it)
+        }
+    }
+
+    private fun clearManualToken(): Boolean {
+        val cleared = apiTokenPrefs().edit().remove(JS_SOURCE_API_MANUAL_TOKEN).commit()
+        if (cleared) {
+            cachedManualToken = null
+            manualTokenLoaded = true
+            manualTokenRetryAt = 0L
+        }
+        return cleared
+    }
+
+    private fun apiTokenPrefs(): SharedPreferences =
+        appCtx.getSharedPreferences(JS_SOURCE_API_PREFS, MODE_PRIVATE)
 
     var tocUiUseReplace: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.tocUiUseReplace)
@@ -728,21 +926,64 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.importReplaceSource, value)
         }
 
+    enum class ImportGroupType(val groupKey: String, val addKey: String) {
+        BOOK_SOURCE(PreferKey.importLastGroupBookSource, PreferKey.importLastGroupBookSourceAdd),
+        RSS_SOURCE(PreferKey.importLastGroupRssSource, PreferKey.importLastGroupRssSourceAdd),
+    }
+
     var importRememberGroup: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.importRememberGroup, false)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.importRememberGroup, value)
-            if (!value) {
-                importLastGroup = null
-                importLastGroupAdd = false
+            if (!value) clearImportLastGroups()
+        }
+
+    /**
+     * 旧版全局分组记忆一次性迁移到按源类型分别保存的新键。
+     * 已有的新值保留不覆盖；迁移完成后移除旧全局键，避免清空新分组后又从旧键恢复。
+     * 需在读取 [importLastGroup] / [importLastGroupAdd] 之前调用。
+     */
+    fun migrateImportLastGroups() {
+        val prefs = appCtx.defaultSharedPreferences
+        val legacyGroup = prefs.getString(PreferKey.importLastGroup, null)
+            ?.takeIf { it.isNotEmpty() }
+        val legacyAdd = prefs.getBoolean(PreferKey.importLastGroupAdd, false)
+        ImportGroupType.entries.forEach { type ->
+            // 组名键与添加方式键都未保存时才迁移，避免清空过组名、仅保留添加方式键的类型被旧分组覆盖
+            if (!prefs.contains(type.groupKey) && !prefs.contains(type.addKey) && legacyGroup != null) {
+                setImportLastGroup(type, legacyGroup)
+                setImportLastGroupAdd(type, legacyAdd)
             }
         }
-    var importLastGroup: String?
-        get() = appCtx.getPrefString(PreferKey.importLastGroup)
-        set(value) { appCtx.putPrefString(PreferKey.importLastGroup, value) }
-    var importLastGroupAdd: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.importLastGroupAdd, false)
-        set(value) { appCtx.putPrefBoolean(PreferKey.importLastGroupAdd, value) }
+        appCtx.removePref(PreferKey.importLastGroup)
+        appCtx.removePref(PreferKey.importLastGroupAdd)
+    }
+
+    /** 按源类型读取记住的分组；调用前需先执行 [migrateImportLastGroups]。 */
+    fun importLastGroup(type: ImportGroupType): String? =
+        appCtx.getPrefString(type.groupKey)
+
+    fun setImportLastGroup(type: ImportGroupType, value: String?) {
+        if (value.isNullOrBlank()) appCtx.removePref(type.groupKey)
+        else appCtx.putPrefString(type.groupKey, value)
+    }
+
+    /** 按源类型读取追加分组标志；调用前需先执行 [migrateImportLastGroups]。 */
+    fun importLastGroupAdd(type: ImportGroupType): Boolean =
+        appCtx.getPrefBoolean(type.addKey, false)
+
+    fun setImportLastGroupAdd(type: ImportGroupType, value: Boolean) {
+        appCtx.putPrefBoolean(type.addKey, value)
+    }
+
+    private fun clearImportLastGroups() {
+        ImportGroupType.entries.forEach {
+            appCtx.removePref(it.groupKey)
+            appCtx.removePref(it.addKey)
+        }
+        appCtx.removePref(PreferKey.importLastGroup)
+        appCtx.removePref(PreferKey.importLastGroupAdd)
+    }
 
     val clickImgWay: String?
         get() = appCtx.getPrefString(PreferKey.clickImgWay)
@@ -896,6 +1137,9 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.pageTouchSlop, value)
         }
 
+    val simulationCancelOnReverse: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.simulationCancelOnReverse, false)
+
     var pageTouchClick: Int
         get() = appCtx.getPrefInt(PreferKey.pageTouchClick, 0)
         set(value) {
@@ -976,6 +1220,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.audioPlayWakeLock)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.audioPlayWakeLock, value)
+        }
+
+    /** 所有书籍、音频听书和沉浸听书共用的封面旋转总开关。 */
+    var coverRotation: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.coverRotation, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.coverRotation, value)
+        }
+
+    var readAloudControlsImmersive: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudControlsImmersive, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.readAloudControlsImmersive, value)
         }
 
     var brightnessVwPos: Boolean
@@ -1133,6 +1390,25 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     val autoUpdateVariant get() = appCtx.getPrefBoolean("autoUpdateVariant", true)
+
+    var importingGroupName
+        get() = appCtx.getPrefString(PreferKey.importingGroupName) ?: "导入中"
+        set(value) {
+            appCtx.putPrefString(PreferKey.importingGroupName, value)
+        }
+
+    var importFailedGroupName
+        get() = appCtx.getPrefString(PreferKey.importFailedGroupName) ?: "导入失败"
+        set(value) {
+            appCtx.putPrefString(PreferKey.importFailedGroupName, value)
+        }
+
+    /** 老版本升级时把「导入中」「导入失败」排到「全部」之后，只做一次，之后随用户拖动 */
+    var importGroupOrderPlaced
+        get() = appCtx.getPrefBoolean(PreferKey.importGroupOrderPlaced, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.importGroupOrderPlaced, value)
+        }
 }
 
 internal fun normalizeJsSourceApiToken(value: String?): String? {

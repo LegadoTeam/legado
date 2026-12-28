@@ -25,4 +25,7 @@ internal object AdaptivePanePolicy {
     const val MAIN_ACTIVITY = "io.legado.app.ui.main.MainActivity"
     fun keepNavigationInTask(enabled: Boolean, caller: String, target: String) =
         enabled && (caller == MAIN_ACTIVITY || isDetail(caller)) && isDetail(target)
+
+    fun shouldCloseDetailOnRootReturn(sameTask: Boolean, isDetail: Boolean, isEmbedded: Boolean) =
+        sameTask && isDetail && isEmbedded
 }

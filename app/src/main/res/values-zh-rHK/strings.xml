@@ -406,6 +406,7 @@
     <string name="page_anim_simulation">仿真</string>
     <string name="page_anim_scroll">滾動</string>
     <string name="page_anim_none">無動畫</string>
+    <string name="page_anim_e_ink">墨水屏</string>
     <string name="disable_manga_page_anim">禁用翻頁動畫</string>
     <string name="up_change_source_last_chapter_t">後台更新換源最新章節</string>
     <string name="up_change_source_last_chapter_s">開啟則會在軟件打開 1 分鐘後開始更新</string>
@@ -574,9 +575,17 @@
     <string name="mcp_port_title">MCP 端口</string>
     <string name="mcp_port_summary">當前端口 %s</string>
     <string name="js_source_api_token_required_title">存取權杖保護</string>
-    <string name="js_source_api_token_required_summary">開啟時 Web 書源與 MCP 介面必須提供權杖；僅在可信網絡中關閉</string>
+    <string name="js_source_api_token_required_summary">保護 MCP。未開啟 Web 統一登入時，亦保護書源編輯等部分 Web 介面。</string>
+    <string name="web_lan_access">允許區域網絡存取 Web 服務</string>
+    <string name="web_lan_summary">啟動 Web 服務後預設允許區域網絡存取。未開啟統一登入時，同一網絡的其他人可查看書架。HTTP 明文傳輸，請僅在可信網絡使用。</string>
+    <string name="web_auth_enabled">Web 統一登入</string>
+    <string name="web_auth_summary">預設關閉。開啟後存取網頁和介面需要登入或提供權杖。可複製下方「目前的存取權杖」登入。</string>
+    <string name="web_session_minutes">Web 登入時長（分鐘）</string>
+    <string name="web_session_summary">%s 分鐘，變更後將重新啟動 Web 服務並登出所有瀏覽器</string>
     <string name="js_source_api_token_title">Web 與 MCP 存取權杖</string>
-    <string name="js_source_api_token_summary">開啟存取權杖保護時使用</string>
+    <string name="js_source_api_token_summary">留空則每次啟動服務時自動產生新權杖，手動設定後固定使用該權杖</string>
+    <string name="js_source_api_token_copy_title">目前的存取權杖</string>
+    <string name="js_source_api_token_copy_summary">點按複製目前的權杖</string>
     <string name="js_source_api_token_configured">已設定</string>
     <string name="qr_share">二維碼分享</string>
     <string name="str_share">字符串分享</string>
@@ -769,7 +778,7 @@
     <string name="other">其它</string>
     <string name="official_account">legado-top</string>
     <string name="backup_summary">本地和WebDav壹起備份</string>
-    <string name="restore_summary">優先從WebDav恢復,長按從本地恢復</string>
+    <string name="restore_summary">選擇從 WebDAV 恢復或從本機恢復</string>
     <string name="import_old_summary">選擇舊版備份文件夾</string>
     <string name="enabled">已啓用</string>
     <string name="disabled">已禁用</string>
@@ -812,6 +821,7 @@
     <string name="backup_content_persisted_covers">書籍固化封面</string>
     <string name="backup_content_other_covers">其他封面文件</string>
     <string name="backup_content_backgrounds">閱讀背景</string>
+    <string name="backup_content_reading_fonts">本機閱讀字體</string>
     <string name="backup_content_source_variables">來源變數</string>
     <string name="read_config">閱讀界面設置</string>
     <string name="rule_image_style">圖片樣式 (imageStyle)</string>
@@ -952,6 +962,12 @@
     <string name="reset">重置</string>
     <string name="null_url">url為空</string>
     <string name="dict">字典</string>
+    <string name="external_dict">應用辭典</string>
+    <string name="external_dict_empty">找不到可用的外部辭典應用</string>
+    <string name="external_dict_direct_launch">直接開啟預設辭典</string>
+    <string name="external_dict_direct_launch_desc">關閉時點擊「應用辭典」彈出應用列表；開啟時直接開啟預設應用辭典</string>
+    <string name="external_dict_default_app">預設應用辭典</string>
+    <string name="external_dict_auto_default">自動（第一個可用）</string>
     <string name="unknown_error">未知錯誤</string>
     <string name="export_no_chapter_name">TXT不導出章節名</string>
     <string name="end">end</string>
@@ -1186,7 +1202,7 @@
     <string name="keep_group">保留分组</string>
     <string name="server_config">服务器配置</string>
     <string name="sure_upload">远程webDav链接已存在，是否继续</string>
-    <string name="unsupport_archivefile_entry">压缩文件内没有支持的文件</string>
+    <string name="unsupport_archivefile_entry">沒有支援的檔案</string>
     <string name="no_books_dir">没有设置书籍保存位置!</string>
     <string name="delete_alert">删除提醒</string>
     <string name="no_book_found_bookshelf">未在书架上找到所选书籍, 是否重新导入？</string>
@@ -1239,6 +1255,7 @@
     <string name="show_bookshelf_fast_scroller">显示快速滚动条</string>
     <string name="export_all_use_book_source">导出所有书的书源</string>
     <string name="cloud_progress_exceeds_current">雲端進度超過目前進度，是否同步？</string>
+    <string name="cloud_progress_differs">雲端閱讀位置與本機不同，是否使用雲端進度？</string>
     <string name="keep_enable">保留启用状态</string>
     <string name="preview_image_by_click">点击预览图片</string>
     <string name="screen_portrait_reversed">反向竖屏</string>

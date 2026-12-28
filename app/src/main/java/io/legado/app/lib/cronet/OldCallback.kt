@@ -19,8 +19,7 @@ class OldCallback(originalRequest: Request, mCall: Call, readTimeoutMillis: Int)
     override fun waitForDone(urlRequest: UrlRequest): Response {
         //获取okhttp call的完整请求的超时时间
         val timeOutMs: Long = mCall.timeout().timeoutNanos() / 1000000
-        urlRequest.start()
-        startCheckCancelJob(urlRequest)
+        startTrackedRequest(urlRequest)
         val responseReady = if (timeOutMs > 0) {
             mResponseCondition.block(timeOutMs)
         } else {
@@ -30,8 +29,8 @@ class OldCallback(originalRequest: Request, mCall: Call, readTimeoutMillis: Int)
         // onResponseStarted opens the condition before the streaming body is consumed.
         // Only an actual timed-out wait is a timeout; isDone is expected to be false here.
         if (!responseReady) {
-            urlRequest.cancel()
-            mException = IOException("Cronet timeout after wait " + timeOutMs + "ms")
+            cancelActiveRequest()
+            throw IOException("Cronet timeout after wait " + timeOutMs + "ms")
         }
 
         if (mException != null) {

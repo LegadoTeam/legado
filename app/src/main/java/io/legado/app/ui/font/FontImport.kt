@@ -1,10 +1,20 @@
 package io.legado.app.ui.font
 
+import android.graphics.Typeface
+import android.os.Build
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
-private val fontFileNameRegex = Regex("(?i)^.+\\.(?:ttf|otf)$")
+internal val fontFileNameRegex = Regex("(?i)^.+\\.(?:ttf|otf)$")
+
+internal fun isValidFont(file: File): Boolean = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Typeface.Builder(file).build() != null
+    } else {
+        Typeface.createFromFile(file) != Typeface.DEFAULT
+    }
+}.getOrDefault(false)
 
 @Synchronized
 internal fun installFontFile(
@@ -56,6 +66,7 @@ private fun uniqueFontFile(directory: File, fileName: String, pending: File): Fi
 }
 
 private fun File.contentEquals(other: File): Boolean {
+    if (canonicalFile != File(parentFile!!.canonicalFile, name)) return false
     if (length() != other.length()) return false
     inputStream().buffered().use { first ->
         other.inputStream().buffered().use { second ->

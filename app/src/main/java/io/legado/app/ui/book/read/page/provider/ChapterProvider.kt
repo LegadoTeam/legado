@@ -254,7 +254,7 @@ object ChapterProvider {
         bookContent: BookContent,
         chapterSize: Int,
         saveChapterData: Boolean = true,
-        hasBodyContent: Boolean = bookContent.textList.isNotEmpty(),
+        contentLoadFailed: Boolean = false,
     ): TextChapter {
 
         val textChapter = TextChapter(
@@ -265,7 +265,8 @@ object ChapterProvider {
             bookChapter.isVip,
             bookChapter.isPay,
             bookContent.effectiveReplaceRules,
-            hasBodyContent = hasBodyContent,
+            hasBodyContent = !contentLoadFailed && bookContent.textList.isNotEmpty(),
+            contentLoadFailed = contentLoadFailed,
             isTransient = !saveChapterData,
         ).apply {
             createLayout(scope, book, bookContent, saveChapterData)
@@ -330,12 +331,13 @@ object ChapterProvider {
         upLayout()
     }
 
+    /** 始终替换段评数据，返回已排版的段评列是否发生变化。 */
     fun setReviewProviders(
         countProvider: ((Int, Int) -> Int)?,
         keyProvider: ((Int, Int) -> String?)?,
         chapterIndex: Int? = ReadBook.durChapterIndex,
-    ) {
-        synchronized(reviewColumnLock) {
+    ): Boolean {
+        return synchronized(reviewColumnLock) {
             reviewCountProvider = countProvider
             reviewKeyProvider = keyProvider
             reviewProviderChapterIndex = chapterIndex.takeIf { countProvider != null }
@@ -347,9 +349,7 @@ object ChapterProvider {
         return reviewCountProvider != null && reviewProviderChapterIndex == chapterIndex
     }
 
-    fun clearReviewProviders() {
-        setReviewProviders(null, null, null)
-    }
+    fun clearReviewProviders(): Boolean = setReviewProviders(null, null, null)
 
     fun setReviewCountProvider(provider: ((Int) -> Int)?) {
         val wrappedProvider = provider?.let { count ->
@@ -382,18 +382,21 @@ object ChapterProvider {
         refreshReviewColumns()
     }
 
-    private fun refreshReviewColumnsLocked() {
-        refreshReviewColumnsLocked(ReadBook.prevTextChapter)
-        refreshReviewColumnsLocked(ReadBook.curTextChapter)
-        refreshReviewColumnsLocked(ReadBook.nextTextChapter)
+    private fun refreshReviewColumnsLocked(): Boolean {
+        val prevChanged = refreshReviewColumnsLocked(ReadBook.prevTextChapter)
+        val curChanged = refreshReviewColumnsLocked(ReadBook.curTextChapter)
+        val nextChanged = refreshReviewColumnsLocked(ReadBook.nextTextChapter)
+        return prevChanged || curChanged || nextChanged
     }
 
-    private fun refreshReviewColumnsLocked(textChapter: TextChapter?) {
-        textChapter ?: return
+    private fun refreshReviewColumnsLocked(textChapter: TextChapter?): Boolean {
+        textChapter ?: return false
         val chapterIndex = textChapter.chapter.index
+        var changed = false
         textChapter.pages.forEach { page ->
-            refreshReviewColumnsLocked(page, chapterIndex)
+            if (refreshReviewColumnsLocked(page, chapterIndex)) changed = true
         }
+        return changed
     }
 
     internal fun refreshReviewColumns(textPage: TextPage, chapterIndex: Int) {
@@ -402,7 +405,8 @@ object ChapterProvider {
         }
     }
 
-    private fun refreshReviewColumnsLocked(textPage: TextPage, chapterIndex: Int) {
+    private fun refreshReviewColumnsLocked(textPage: TextPage, chapterIndex: Int): Boolean {
+        var pageChanged = false
         val titleHasReview = getReviewCount(
             paragraphNum = 0,
             isTitle = true,
@@ -435,8 +439,12 @@ object ChapterProvider {
                     }
                 }
             }
-            if (changed) line.invalidate()
+            if (changed) {
+                line.invalidate()
+                pageChanged = true
+            }
         }
+        return pageChanged
     }
 
     private fun updateReviewTrailingInset(textLine: TextLine, applied: Boolean): Boolean {
@@ -721,19 +729,28 @@ object ChapterProvider {
         if (width <= 0 || height <= 0) {
             return
         }
-        if (width != viewWidth || height != viewHeight) {
-            if (width == viewWidth) {
-                upViewSizeRunnable = handler.postDelayed(300) {
-                    upViewSizeRunnable = null
-                    notifyViewSizeChange(width, height)
-                }
-            } else {
+        // A newer measurement supersedes any pending height, even when the width changes.
+        cancelPendingViewSize()
+        if (width != viewWidth) {
+            notifyViewSizeChange(width, height)
+        } else if (height != viewHeight) {
+            upViewSizeRunnable = handler.postDelayed(300) {
+                upViewSizeRunnable = null
                 notifyViewSizeChange(width, height)
             }
-        } else if (upViewSizeRunnable != null) {
-            handler.removeCallbacks(upViewSizeRunnable!!)
-            upViewSizeRunnable = null
         }
+    }
+
+    internal fun applyPendingViewSize() {
+        val update = upViewSizeRunnable ?: return
+        cancelPendingViewSize()
+        update.run()
+    }
+
+    internal fun cancelPendingViewSize() {
+        val update = upViewSizeRunnable ?: return
+        handler.removeCallbacks(update)
+        upViewSizeRunnable = null
     }
 
     private fun notifyViewSizeChange(width: Int, height: Int) {

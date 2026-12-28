@@ -7,11 +7,15 @@ import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
+import android.graphics.Rect
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.PopupWindow
 import androidx.annotation.RequiresApi
 import androidx.appcompat.view.SupportMenuInflater
@@ -25,6 +29,8 @@ import io.legado.app.constant.AppLog
 import io.legado.app.databinding.ItemTextBinding
 import io.legado.app.databinding.PopupActionMenuBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.dict.ColorDictGeometry
+import io.legado.app.ui.dict.ColorDictProtocol
 import io.legado.app.utils.gone
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.printOnDebug
@@ -44,6 +50,20 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
     private val menuItems: List<MenuItemImpl>
     private val visibleMenuItems = arrayListOf<MenuItemImpl>()
     private val moreMenuItems = arrayListOf<MenuItemImpl>()
+
+    /** 选区相对窗口的坐标，供计算 ColorDict 弹窗几何；show() 时刷新。 */
+    private var selStartTopY = 0
+    private var selEndBottomY = 0
+    private var selContentBottomY: Int? = null
+    private var selAnchorScreenY = 0
+
+    /** 当前选区对应的外部辞典弹窗几何，供外部辞典点击时使用。 */
+    val externalDictGeometry: ColorDictGeometry?
+        get() = computeColorDictGeometry()
+
+    /** 设备是否安装了支持 ColorDict/GoldenDict 协议的辞典应用。 */
+    val hasColorDictApps: Boolean
+        get() = ColorDictProtocol.queryApps(context, loadIcons = false).isNotEmpty()
 
     init {
         @SuppressLint("InflateParams")
@@ -101,19 +121,25 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
     }
 
     private fun buildPartition() {
-        val itemsById = menuItems
+        // 过滤与兜底共用同一份可用列表，避免无外部辞典时「应用辞典」被兜底补回
+        val availableItems = if (hasColorDictApps) {
+            menuItems
+        } else {
+            menuItems.filterNot { it.itemId == R.id.menu_external_dict }
+        }
+        val itemsById = availableItems
             .filter { it.itemId != Menu.NONE }
             .associateBy { it.itemId }
         val builtInItems = TextSelectMenuItem.entries.mapNotNull { item ->
             item.menuId?.let { id -> itemsById[id]?.let { item.key to it } }
         }.toMap()
-        val processTextItems = menuItems.filter {
+        val processTextItems = availableItems.filter {
             it.itemId == Menu.NONE && it.intent?.action == Intent.ACTION_PROCESS_TEXT
         }
         val partition = loadTextSelectMenuConfig(context).partitionItems(
             builtInItems = builtInItems,
             processTextItems = processTextItems,
-            allItems = menuItems
+            allItems = availableItems
         )
         visibleMenuItems.clear()
         visibleMenuItems.addAll(partition.bar)
@@ -128,8 +154,15 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
         startTopY: Int,
         startBottomY: Int,
         endX: Int,
-        endBottomY: Int
+        endBottomY: Int,
+        contentBottomY: Int? = null,
     ) {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        selAnchorScreenY = location[1]
+        selStartTopY = startTopY
+        selEndBottomY = endBottomY
+        selContentBottomY = contentBottomY
         upMenu()
         when {
             startTopY > 500 -> {
@@ -228,6 +261,51 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
                 }
             }
         }
+    }
+
+    /** 按选区位置换算 ColorDict 弹窗几何：选区在下半屏则窗口贴顶部，反之贴底部。 */
+    private fun computeColorDictGeometry(): ColorDictGeometry? {
+        val area = displayUsableBounds()
+        val screenHeight = area.height()
+        val screenWidth = area.width()
+        if (screenHeight <= 0 || screenWidth <= 0) return null
+        val wordTop = (selAnchorScreenY - area.top).coerceIn(0, screenHeight)
+        val bodyBottomY = selContentBottomY ?: selEndBottomY
+        val wordBottom = (selAnchorScreenY + (bodyBottomY - selStartTopY) - area.top)
+            .coerceIn(wordTop, screenHeight)
+        val centerY = (wordTop + wordBottom) / 2
+        return if (centerY >= screenHeight / 2) {
+            ColorDictGeometry(
+                gravity = Gravity.TOP,
+                height = wordTop.coerceAtLeast(1),
+                width = screenWidth,
+            )
+        } else {
+            ColorDictGeometry(
+                gravity = Gravity.BOTTOM,
+                height = (screenHeight - wordBottom).coerceAtLeast(1),
+                width = screenWidth,
+            )
+        }
+    }
+
+    private fun displayUsableBounds(): Rect {
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.maximumWindowMetrics
+            val bounds = metrics.bounds
+            val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
+            return Rect(
+                bounds.left + insets.left,
+                bounds.top + insets.top,
+                bounds.right - insets.right,
+                bounds.bottom - insets.bottom,
+            )
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
     }
 
     @RequiresApi(Build.VERSION_CODES.M)

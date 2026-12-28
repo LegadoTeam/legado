@@ -19,9 +19,11 @@ import io.legado.app.data.entities.SearchBook
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.primaryStr
 import io.legado.app.help.book.releaseHtmlData
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.coroutine.Coroutine
@@ -684,6 +686,9 @@ open class ChangeBookSourceViewModel(application: Application) : BaseViewModel(a
         changeSourceCancelable.value = true
         changeSourceLoading.value = true
         changeSourceTask = execute(context = IO + SuppressSourceNavigation) {
+            oldBook?.takeIf { it.isImportPending }?.let {
+                BookListImportCoordinator.prepareManualSourceChange(it.bookUrl)
+            }
             if (book.isWebFile) {
                 val source = appDb.bookSourceDao.getBookSource(book.origin)
                     ?: throw NoStackTraceException("书源不存在")

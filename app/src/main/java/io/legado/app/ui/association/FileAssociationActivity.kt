@@ -15,6 +15,8 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.ui.autoTask.ImportAutoTaskDialog
+import io.legado.app.ui.book.import.showBookSaveFolderDialog
+import io.legado.app.ui.main.bookshelf.ImportBookListDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.buildMainHandler
 import io.legado.app.utils.isContentScheme
@@ -24,7 +26,6 @@ import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import splitties.init.appCtx
-import java.io.File
 
 class FileAssociationActivity :
     VMBaseActivity<ActivityTranslucenceBinding, FileAssociationViewModel>() {
@@ -90,8 +91,17 @@ class FileAssociationActivity :
                 "txtRule" -> showDialogFragment(ImportTxtTocRuleDialog(it.second, true))
                 "dictRule" -> showDialogFragment(ImportDictRuleDialog(it.second, true))
                 "autoTask" -> showDialogFragment(ImportAutoTaskDialog(it.second, true))
-                "bookshelf", "backup" -> showDialogFragment(ImportDataDialog(it.first, it.second))
+                "bookshelf" -> viewModel.importData("bookshelf", it.second)
+                "backup" -> showDialogFragment(ImportDataDialog("backup", it.second))
             }
+        }
+        viewModel.bookListPreviewLive.observe(this) { items ->
+            if (items.isEmpty()) return@observe
+            viewModel.bookListPreviewLive.value = emptyList()
+            binding.rotateLoading.gone()
+            if (supportFragmentManager.findFragmentByTag("importBookList") != null) return@observe
+            ImportBookListDialog(items, 0, finishOnDismiss = true)
+                .show(supportFragmentManager, "importBookList")
         }
         viewModel.errorLive.observe(this) {
             binding.rotateLoading.gone()
@@ -105,14 +115,16 @@ class FileAssociationActivity :
             startActivityForBook(it)
             finish()
         }
-        viewModel.notSupportedLiveData.observe(this) { data ->
+        viewModel.notSupportedLiveData.observe(this) { file ->
+            if (file == null) return@observe
             binding.rotateLoading.gone()
             alert(
                 title = appCtx.getString(R.string.draw),
-                message = appCtx.getString(R.string.file_not_supported, data.second)
+                message = appCtx.getString(R.string.file_not_supported, file.name)
             ) {
                 yesButton {
-                    viewModel.importBook(data.first)
+                    binding.rotateLoading.visible()
+                    viewModel.openUnsupportedBook()
                 }
                 noButton {
                     finish()
@@ -138,11 +150,7 @@ class FileAssociationActivity :
             Intent.ACTION_SEND_MULTIPLE -> viewModel.dispatchSharedUris(
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             )
-            Intent.ACTION_SEND -> if (isSupportedSharedImportMimeType(intent.type)) {
-                dispatchSharedIntent(intent)
-            } else {
-                viewModel.reportInvalidSharedContent()
-            }
+            Intent.ACTION_SEND -> dispatchSharedIntent(intent)
 
             Intent.ACTION_VIEW -> intent.data?.let { data ->
                 dispatchUri(data) { viewModel.dispatchIntent(data) }
@@ -160,9 +168,21 @@ class FileAssociationActivity :
         )
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         when {
-            uri != null -> viewModel.dispatchSharedUri(uri)
+            uri != null -> {
+                if (isRejectedSharedMimeType(intent.type)) {
+                    viewModel.reportInvalidSharedContent()
+                } else {
+                    viewModel.dispatchSharedUri(uri)
+                }
+            }
 
-            !text.isNullOrBlank() -> viewModel.dispatchSharedText(text)
+            !text.isNullOrBlank() -> {
+                if (isSupportedSharedImportMimeType(intent.type)) {
+                    viewModel.dispatchSharedText(text)
+                } else {
+                    viewModel.reportInvalidSharedContent()
+                }
+            }
 
             else -> viewModel.reportInvalidSharedContent()
         }
@@ -186,8 +206,6 @@ class FileAssociationActivity :
         }
     }
 
-    private fun privateBookDirectory(): Uri = Uri.fromFile(File(filesDir, "books"))
-
     private fun chooseBookDirectory() {
         val configured = AppConfig.defaultBookTreeUri
         if (!configured.isNullOrBlank() && viewModel.importAfterDirectorySelection) {
@@ -195,24 +213,16 @@ class FileAssociationActivity :
             return
         }
         binding.rotateLoading.gone()
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(R.string.select_book_folder)
-            .setMessage(getString(R.string.shared_local_books_storage) +
-                if (viewModel.importAfterDirectorySelection) "" else "\n\n${configured ?: privateBookDirectory().path}")
-            .setPositiveButton(R.string.select_folder) { _, _ ->
-                viewModel.choosingLocalBookDirectory = true
-                localBookTreeSelect.launch {
-                    title = getString(R.string.select_book_folder)
-                    mode = HandleFileContract.DIR_SYS
-                }
-            }
-            .setNegativeButton(R.string.shared_local_books_private) { _, _ ->
-                AppConfig.defaultBookTreeUri = privateBookDirectory().toString()
-                viewModel.selectLocalBookDirectory(privateBookDirectory())
-            }
-            .setOnCancelListener { viewModel.selectLocalBookDirectory(null) }
-            .show()
+        showBookSaveFolderDialog(R.string.select_book_folder, viewModel::selectLocalBookDirectory) {
+            viewModel.choosingLocalBookDirectory = true
+            localBookTreeSelect.launch(it)
+        }
     }
+}
+
+internal fun isRejectedSharedMimeType(mimeType: String?): Boolean {
+    val type = mimeType?.lowercase() ?: return false
+    return type.startsWith("image/") || type.startsWith("video/") || type.startsWith("audio/")
 }
 
 internal fun isSupportedSharedImportMimeType(mimeType: String?): Boolean =

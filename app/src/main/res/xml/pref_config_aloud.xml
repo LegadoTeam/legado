@@ -39,6 +39,17 @@
             android:title="@string/read_aloud_by_page"
             android:summary="@string/read_aloud_by_page_summary"
             android:key="readAloudByPage"
+            app:disableDependentsState="true"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.NameListPreference
+            android:key="systemSpeechPunctuation"
+            android:dependency="readAloudByPage"
+            android:title="@string/system_speech_punctuation"
+            android:summary="@string/system_speech_punctuation_summary"
+            android:defaultValue="auto"
+            android:entries="@array/system_speech_punctuation_entries"
+            android:entryValues="@array/system_speech_punctuation_values"
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference

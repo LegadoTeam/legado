@@ -3,7 +3,6 @@ package io.legado.app.web.mcp
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.ConcurrentRateLimiter.Companion.concurrentRecordMap
-import io.legado.app.help.config.SourceConfig
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.jsSource.JsSourceUpsert
@@ -27,9 +26,8 @@ internal object McpSourceStore {
                 if (it.jsLib != source.jsLib) {
                     SharedJsScope.remove(it.jsLib)
                 }
-                appDb.bookSourceDao.delete(it)
-                SourceConfig.removeSource(it.bookSourceUrl)
             }
+            // 同址由 Room 在事务中替换记录，保留用户的换源评分。
             appDb.bookSourceDao.insert(source)
             concurrentRecordMap.remove(source.bookSourceUrl)
             source

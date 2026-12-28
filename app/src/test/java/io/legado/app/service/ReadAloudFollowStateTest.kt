@@ -65,4 +65,17 @@ class ReadAloudFollowStateTest {
         state.restoreForNewSpeechSession()
         assertTrue(state.followReadAloudPosition)
     }
+
+    @Test
+    fun manualDetachDuringPendingSeekBlocksAutoRestoreAndLateProgress() {
+        val state = SpeechFollowState()
+        val token = state.beginPositionChange()
+        state.detachForManualNavigation()
+        assertTrue(state.detachedDuringPending)
+        assertFalse(state.shouldApplySpeechProgressToVisibleReader(true))
+        assertFalse(state.shouldApplySpeechProgressToVisibleReader(false))
+        assertTrue(state.finishPositionChange(token))
+        assertFalse(state.followReadAloudPosition)
+        assertFalse(state.shouldApplySpeechProgressToVisibleReader(true))
+    }
 }

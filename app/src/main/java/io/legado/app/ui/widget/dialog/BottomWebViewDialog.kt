@@ -10,8 +10,8 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
-import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -28,13 +28,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.Keep
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -265,6 +270,33 @@ internal data class BrowserDialogRequest(
 
 class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view), WebJsExtensions.Callback {
 
+    internal class HeifLoadTiming : RequestListener<Bitmap> {
+        val interceptedAtNanos = SystemClock.elapsedRealtimeNanos()
+        var bitmapRequestedAtNanos: Long? = null
+        var bitmapReadyAtNanos: Long? = null
+        var pngStartedAtNanos: Long? = null
+        var pngEncodedAtNanos: Long? = null
+        var responseReadyAtNanos = 0L
+        var pngBytes: Int? = null
+        @Volatile var glideDataSource: DataSource? = null
+            private set
+
+        override fun onLoadFailed(
+            e: GlideException?, model: Any?, target: Target<Bitmap?>, isFirstResource: Boolean,
+        ) = false
+
+        override fun onResourceReady(
+            resource: Bitmap, model: Any, target: Target<Bitmap?>?,
+            dataSource: DataSource, isFirstResource: Boolean,
+        ): Boolean {
+            glideDataSource = dataSource
+            return false
+        }
+    }
+
+    // Capture this observer when the client is created. Ordinary dialogs install no observer.
+    internal var heifLoadObserver: ((HeifLoadTiming) -> Unit)? = null
+
     private data class SheetSizeSnapshot(
         val layoutHeight: Int,
         val state: Int?,
@@ -352,9 +384,50 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
 
             override fun onAttachedToWindow() {
                 super.onAttachedToWindow()
-                // Material registers its sheet callback during attachment. Register after it
-                // so both system gestures and keys use the browser's fullscreen/history logic.
-                backCallback = onBackPressedDispatcher.addCallback { navigateBack() }
+                // Material registers its predictive-back orchestrator during attachment. Register
+                // after it so system gestures and keys use the browser's fullscreen/history logic,
+                // while forwarding the sheet preview animation to BottomSheetBehavior when this
+                // sheet is the back target.
+                val callback = object : OnBackPressedCallback(true) {
+                    private var previewingSheetDismiss = false
+
+                    override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                        previewingSheetDismiss = shouldDismissSheetOnBack()
+                        if (previewingSheetDismiss) {
+                            behavior?.startBackProgress(backEvent)
+                        }
+                    }
+
+                    override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                        if (previewingSheetDismiss) {
+                            behavior?.updateBackProgress(backEvent)
+                        }
+                    }
+
+                    override fun handleOnBackCancelled() {
+                        if (previewingSheetDismiss) {
+                            behavior?.cancelBackProgress()
+                        }
+                        previewingSheetDismiss = false
+                    }
+
+                    override fun handleOnBackPressed() {
+                        if (previewingSheetDismiss) {
+                            previewingSheetDismiss = false
+                            val sheetBehavior = behavior
+                            // A page can enter fullscreen, navigate or change the sheet config
+                            // while the gesture is in progress. Commit only the current target.
+                            if (sheetBehavior != null && shouldDismissSheetOnBack()) {
+                                sheetBehavior.handleBackInvoked()
+                                return
+                            }
+                            sheetBehavior?.cancelBackProgress()
+                        }
+                        if (pooledWebView != null) navigateBack()
+                    }
+                }
+                onBackPressedDispatcher.addCallback(callback)
+                backCallback = callback
             }
 
             override fun onDetachedFromWindow() {
@@ -898,42 +971,43 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
     }
 
+    /**
+     * Number of WebView history steps to consume on back, or null when the sheet itself
+     * should close (no fullscreen view and no usable web history).
+     */
+    private fun backNavigationSteps(): Int? {
+        if (!currentWebView.canGoBack()) return null
+        val list = currentWebView.copyBackForwardList()
+        val size = list.size
+        if (size == 1) return null
+        val currentIndex = list.currentIndex
+        val currentItem = list.currentItem
+        val currentUrl = currentItem?.originalUrl ?: BLANK_HTML
+        val currentTitle = currentItem?.title
+        var steps = 1
+        for (i in currentIndex - 1 downTo 0) {
+            val item = list.getItemAtIndex(i)
+            val itemUrl = item.originalUrl
+            if (itemUrl == BLANK_HTML) return null
+            if (itemUrl != currentUrl || currentTitle != item.title) break
+            if (currentUrl == DATA_HTML) break
+            steps++
+        }
+        return steps.takeIf { it < size }
+    }
+
+    // Material only collapses a non-hideable sheet. Back must still close its browser.
+    private fun shouldDismissSheetOnBack(): Boolean =
+        pooledWebView != null && behavior?.isHideable == true &&
+            binding.customWebView.size == 0 && backNavigationSteps() == null
+
     private fun navigateBack() {
         if (binding.customWebView.size > 0) { //网页全屏
             customWebViewCallback?.onCustomViewHidden()
             return
         }
-        if (currentWebView.canGoBack()) {
-            val list = currentWebView.copyBackForwardList()
-            val size = list.size
-            if (size == 1) {
-                dismiss()
-                return
-            }
-            val currentIndex = list.currentIndex
-            val currentItem = list.currentItem
-            val currentUrl = currentItem?.originalUrl ?: BLANK_HTML
-            val currentTitle = currentItem?.title
-            var steps = 1
-            for (i in currentIndex - 1 downTo 0) {
-                val item = list.getItemAtIndex(i)
-                val itemUrl = item.originalUrl
-                if (itemUrl == BLANK_HTML) {
-                    dismiss()
-                    return
-                }
-                if (itemUrl != currentUrl || currentTitle != item.title) {
-                    break
-                }
-                if (currentUrl == DATA_HTML) {
-                    break
-                }
-                steps++
-            }
-            if (steps == size) {
-                dismiss()
-                return
-            }
+        val steps = backNavigationSteps()
+        if (steps != null) {
             currentWebView.goBackOrForward(-steps)
             return
         }
@@ -1180,9 +1254,8 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
     }
 
     inner class CustomWebViewClient : WebViewClient() {
-        private val heifResponseCache = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
-            override fun sizeOf(key: String, value: ByteArray): Int = value.size
-        }
+        private val heifResponseCache = HeifResponseCache()
+        private val observeHeifLoad = heifLoadObserver
 
         override fun shouldOverrideUrlLoading(
             view: WebView?, request: WebResourceRequest?
@@ -1248,44 +1321,20 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
                 } == true
             ) {
                 val sourceOrigin = source?.getKey()
-                val cacheKey = "${sourceOrigin.orEmpty()}\u0000$url"
-                val cached = heifResponseCache.get(cacheKey)
-                val converted = if (cached != null) {
-                    WebResourceResponse(
-                        "image/png",
-                        null,
-                        ByteArrayInputStream(cached)
-                    )
-                } else {
-                    runBlocking(IO) {
-                        val target = runCatching {
-                            ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
-                                .disallowHardwareConfig()
-                                .submit(2048, 2048)
-                        }.getOrNull() ?: return@runBlocking null
-                        try {
-                            val bitmap = target.get(10, TimeUnit.SECONDS)
-                            ByteArrayOutputStream().use { output ->
-                                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                                    null
-                                } else {
-                                    val bytes = output.toByteArray()
-                                    heifResponseCache.put(cacheKey, bytes)
-                                    WebResourceResponse(
-                                        "image/png",
-                                        null,
-                                        ByteArrayInputStream(bytes)
-                                    )
-                                }
-                            }
-                        } catch (_: Exception) {
-                            null
-                        } finally {
-                            Glide.with(appCtx).clear(target)
-                        }
+                val timing = observeHeifLoad?.let { HeifLoadTiming() }
+                val bytes = runBlocking {
+                    heifResponseCache.getOrConvert(sourceOrigin, url) {
+                        withContext(IO) { convertHeif(url, sourceOrigin, timing) }
                     }
                 }
-                if (converted != null) return converted
+                if (timing != null) {
+                    timing.responseReadyAtNanos = SystemClock.elapsedRealtimeNanos()
+                    timing.pngBytes = bytes?.size
+                    observeHeifLoad?.invoke(timing)
+                }
+                if (bytes != null) {
+                    return WebResourceResponse("image/png", null, ByteArrayInputStream(bytes))
+                }
             }
             if (request.isForMainFrame) {
                 if (!preloadJs.isNullOrEmpty()) {
@@ -1308,6 +1357,28 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             }
             return super.shouldInterceptRequest(view, request)
         }
+
+        private fun convertHeif(url: String, sourceOrigin: String?, timing: HeifLoadTiming?): ByteArray? {
+            timing?.bitmapRequestedAtNanos = SystemClock.elapsedRealtimeNanos()
+            val request = ImageLoader.loadBitmap(appCtx, url, sourceOrigin)
+                .disallowHardwareConfig()
+                // Bound both axes without enlarging small illustrations before PNG encoding.
+                .downsample(DownsampleStrategy.CENTER_INSIDE)
+            val observedRequest = if (timing != null) request.addListener(timing) else request
+            val target = observedRequest.submit(2048, 2048)
+            try {
+                val bitmap = target.get(10, TimeUnit.SECONDS)
+                timing?.bitmapReadyAtNanos = SystemClock.elapsedRealtimeNanos()
+                val output = ByteArrayOutputStream()
+                timing?.pngStartedAtNanos = SystemClock.elapsedRealtimeNanos()
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) return null
+                timing?.pngEncodedAtNanos = SystemClock.elapsedRealtimeNanos()
+                return output.toByteArray()
+            } finally {
+                Glide.with(appCtx).clear(target)
+            }
+        }
+
         private val webCookieManager by lazy { android.webkit.CookieManager.getInstance() }
         private suspend fun getModifiedContentWithJs(url: String, request: WebResourceRequest): WebResourceResponse? {
             try {

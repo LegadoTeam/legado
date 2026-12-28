@@ -1,22 +1,29 @@
 package io.legado.app.ui.config
 
-import io.legado.app.utils.observeSharedPreferences
-import io.legado.app.lib.theme.primaryTextColor
 import android.os.Bundle
 import android.view.Menu
+import android.widget.ArrayAdapter
 import androidx.activity.viewModels
+import androidx.annotation.StringRes
 import androidx.appcompat.widget.SearchView
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
-import io.legado.app.ui.main.my.MyFragment.MyPreferenceFragment
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityConfigBinding
+import io.legado.app.help.adaptive.AdaptiveUiController
 import io.legado.app.lib.dialogs.selector
+import io.legado.app.ui.main.my.MyFragment.MyPreferenceFragment
+import io.legado.app.utils.applyNavigationBarPadding
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.observeEvent
+import io.legado.app.utils.observeSharedPreferences
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
@@ -25,84 +32,88 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
     override val binding by viewBinding(ActivityConfigBinding::inflate)
     override val viewModel by viewModels<ConfigViewModel>()
 
+    private class Page(val tag: String, @StringRes val title: Int, val create: () -> Fragment)
+
+    private val pages = listOf(
+        Page(ConfigTag.THEME_CONFIG, R.string.theme_setting, ::ThemeConfigFragment),
+        Page(ConfigTag.BACKUP_CONFIG, R.string.backup_restore, ::BackupConfigFragment),
+        Page(ConfigTag.COVER_CONFIG, R.string.cover_config, ::CoverConfigFragment),
+        Page(ConfigTag.COVER_FONT_CONFIG, R.string.cover_font_config, ::CoverFontConfigFragment),
+        Page(ConfigTag.WELCOME_CONFIG, R.string.welcome_style, ::WelcomeConfigFragment),
+        Page(ConfigTag.OTHER_CONFIG, R.string.other_setting, ::OtherConfigFragment),
+    )
+    private var selectedTag: String? = null
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        setupAdaptiveSettings()
-        when (val configTag = intent.getStringExtra("configTag")) {
-            ConfigTag.MY_MORE -> replaceFragment<MyPreferenceFragment>(configTag)
-            ConfigTag.OTHER_CONFIG -> replaceFragment<OtherConfigFragment>(configTag)
-            ConfigTag.THEME_CONFIG -> replaceFragment<ThemeConfigFragment>(configTag)
-            ConfigTag.BACKUP_CONFIG -> replaceFragment<BackupConfigFragment>(configTag)
-            ConfigTag.COVER_CONFIG -> replaceFragment<CoverConfigFragment>(configTag)
-            ConfigTag.COVER_FONT_CONFIG -> replaceFragment<CoverFontConfigFragment>(configTag)
-            ConfigTag.WELCOME_CONFIG -> replaceFragment<WelcomeConfigFragment>(configTag)
-            else -> finish()
+        // FragmentManager restores the active section and its scroll position after a resize.
+        selectedTag = supportFragmentManager.findFragmentById(R.id.configFrameLayout)?.tag
+        val tag = selectedTag ?: intent.getStringExtra("configTag")
+        if (tag == ConfigTag.MY_MORE) {
+            if (selectedTag == null) {
+                supportFragmentManager.beginTransaction()
+                    .replace(R.id.configFrameLayout, MyPreferenceFragment(), tag)
+                    .commit()
+            }
+            return
         }
-    }
-
-    private lateinit var adaptiveRow: io.legado.app.help.adaptive.AdaptiveSettingsRow
-    private lateinit var adaptiveNavigation: android.widget.ScrollView
-    private lateinit var adaptiveDivider: android.view.View
-
-    private fun setupAdaptiveSettings() {
-        val frame = binding.configFrameLayout
-        val root = frame.parent as android.widget.LinearLayout
-        root.removeView(frame)
-        val density = resources.displayMetrics.density
-        val rows = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
-        adaptiveNavigation = android.widget.ScrollView(this).apply {
-            isFillViewport = true
-            visibility = android.view.View.GONE
-            addView(rows)
+        val index = pages.indexOfFirst { it.tag == tag }
+        if (index < 0) return finish()
+        binding.configNavigation.apply {
+            applyNavigationBarPadding()
+            adapter = ArrayAdapter(
+                this@ConfigActivity, R.layout.item_settings_section,
+                pages.map { getString(it.title) }
+            )
+            setOnItemClickListener { _, _, position, _ -> selectPage(position) }
         }
-        adaptiveDivider = android.view.View(this).apply {
-            setBackgroundColor(0x33888888)
-            visibility = android.view.View.GONE
-        }
-        adaptiveRow = io.legado.app.help.adaptive.AdaptiveSettingsRow(this).apply {
-            addView(adaptiveNavigation, android.widget.LinearLayout.LayoutParams(0, -1, 1f))
-            addView(adaptiveDivider, android.widget.LinearLayout.LayoutParams((density).toInt().coerceAtLeast(1), -1))
-            addView(frame, android.widget.LinearLayout.LayoutParams(0, -1, 1f))
-        }
-        root.addView(adaptiveRow, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
-        val pages: List<Pair<String, () -> Unit>> = listOf(
-            "主题设置" to { replaceFragment<ThemeConfigFragment>(ConfigTag.THEME_CONFIG) },
-            "备份与恢复" to { replaceFragment<BackupConfigFragment>(ConfigTag.BACKUP_CONFIG) },
-            "封面设置" to { replaceFragment<CoverConfigFragment>(ConfigTag.COVER_CONFIG) },
-            "封面字体" to { replaceFragment<CoverFontConfigFragment>(ConfigTag.COVER_FONT_CONFIG) },
-            "欢迎页设置" to { replaceFragment<WelcomeConfigFragment>(ConfigTag.WELCOME_CONFIG) },
-            "其他设置" to { replaceFragment<OtherConfigFragment>(ConfigTag.OTHER_CONFIG) })
-        pages.forEach { (label, action) ->
-            rows.addView(android.widget.TextView(this).apply {
-                text = label
-                textSize = 16f
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                minHeight = (64 * density).toInt()
-                setPadding((20 * density).toInt(), (12 * density).toInt(), (16 * density).toInt(), (12 * density).toInt())
-                setTextColor(this@ConfigActivity.primaryTextColor)
-                val background = android.util.TypedValue()
-                theme.resolveAttribute(android.R.attr.selectableItemBackground, background, true)
-                setBackgroundResource(background.resourceId)
-                setOnClickListener { action() }
-            }, android.widget.LinearLayout.LayoutParams(-1, -2))
-        }
-        adaptiveRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateAdaptiveSettings() }
-        adaptiveRow.post { updateAdaptiveSettings() }
+        selectPage(index)
+        binding.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateNavigation() }
         observeSharedPreferences { _, key ->
-            if (key == io.legado.app.constant.PreferKey.tabletFoldOptimization)
-                adaptiveRow.post { updateAdaptiveSettings() }
+            if (key == PreferKey.settingsTwoPane || key == PreferKey.tabletFoldOptimization) {
+                updateNavigation()
+            }
         }
     }
 
-    private fun updateAdaptiveSettings() {
-        val usePanes = io.legado.app.help.adaptive.AdaptivePanePolicy.useTwoPanes(
-            io.legado.app.help.adaptive.AdaptiveUiController.enabled(this),
-            (adaptiveRow.width / resources.displayMetrics.density).toInt(), resources.configuration.screenHeightDp
-        ) && !io.legado.app.help.adaptive.AdaptiveUiController.embedded(this)
-        val visibility = if (usePanes) android.view.View.VISIBLE else android.view.View.GONE
-        if (adaptiveNavigation.visibility != visibility) {
-            adaptiveNavigation.visibility = visibility
-            adaptiveDivider.visibility = visibility
+    override fun onResume() {
+        super.onResume()
+        updateNavigation()
+    }
+
+    private fun updateNavigation() {
+        if (binding.configNavigation.adapter == null) return
+        val density = resources.displayMetrics.density
+        val visible = useSettingsPanes(
+            getPrefBoolean(PreferKey.settingsTwoPane, false) || AdaptiveUiController.enabled(this),
+            (binding.root.width / density).toInt(),
+            (binding.root.height / density).toInt(),
+        ) && !AdaptiveUiController.embedded(this)
+        if (binding.configNavigation.isVisible != visible) {
+            binding.configNavigation.isVisible = visible
+            binding.configDivider.isVisible = visible
+            if (visible) binding.configNavigation.requestApplyInsets()
         }
+    }
+
+    internal fun openInPane(tag: String): Boolean {
+        if (!binding.configNavigation.isVisible) return false
+        val index = pages.indexOfFirst { it.tag == tag }
+        if (index < 0) return false
+        selectPage(index)
+        return true
+    }
+
+    private fun selectPage(index: Int) {
+        if (supportFragmentManager.isStateSaved) return
+        val page = pages[index]
+        binding.configNavigation.setItemChecked(index, true)
+        intent.putExtra("configTag", page.tag)
+        if (selectedTag == page.tag) return
+        selectedTag = page.tag
+        supportFragmentManager.beginTransaction()
+            .setReorderingAllowed(true)
+            .replace(R.id.configFrameLayout, page.create(), page.tag)
+            .commit()
     }
 
     override fun setTitle(resId: Int) {
@@ -124,16 +135,6 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
             })
         }
         return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    inline fun <reified T : Fragment> replaceFragment(configTag: String) {
-        intent.putExtra("configTag", configTag)
-        @Suppress("DEPRECATION")
-        val configFragment = supportFragmentManager.findFragmentByTag(configTag)
-            ?: T::class.java.newInstance()
-        supportFragmentManager.beginTransaction()
-            .replace(R.id.configFrameLayout, configFragment, configTag)
-            .commit()
     }
 
     override fun observeLiveBus() {
@@ -205,6 +206,14 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
         override fun toString(): String = label
     }
 
+}
+
+internal fun useSettingsPanes(enabled: Boolean, widthDp: Int, heightDp: Int): Boolean =
+    enabled && widthDp >= 600 && heightDp >= 480
+
+internal fun Fragment.openSettingsPage(tag: String) {
+    if ((activity as? ConfigActivity)?.openInPane(tag) == true) return
+    startActivity<ConfigActivity> { putExtra("configTag", tag) }
 }
 
 internal fun configPreferenceMatches(

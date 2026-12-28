@@ -9,6 +9,7 @@ import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.help.HighlightAnchor
 import io.legado.app.help.HighlightRuleMatcher
 import io.legado.app.help.book.BookContent
+import io.legado.app.ui.book.read.paragraph.ParagraphItem
 import io.legado.app.ui.book.read.page.provider.LayoutProgressListener
 import io.legado.app.ui.book.read.page.provider.TextChapterLayout
 import io.legado.app.ui.book.read.page.provider.HighlightSpacing
@@ -36,11 +37,16 @@ data class TextChapter(
     val effectiveReplaceRules: List<ReplaceRule>?,
     val hasBodyContent: Boolean = true,
     val isTransient: Boolean = false,
+    val contentLoadFailed: Boolean = false,
 ) : LayoutProgressListener {
 
     // Layout appends from IO while reading, navigation and progress query from the main thread.
     private val textPages = CopyOnWriteArrayList<TextPage>()
     val pages: List<TextPage> get() = textPages
+
+    @Volatile
+    var paragraphItems: List<ParagraphItem> = emptyList()
+        internal set
 
     private var layout: TextChapterLayout? = null
 
@@ -63,6 +69,34 @@ data class TextChapter(
 
     fun getPageByReadPos(readPos: Int): TextPage? {
         return getPage(getPageIndexByCharIndex(readPos))
+    }
+
+    /** 仅跨页时高亮完整自然段，单页仍从朗读位置开始。 */
+    fun upParagraphAloudSpan(chapterStart: Int, onChanged: (TextPage) -> Unit = {}) {
+        // HTML 行可自带换行，下一段起点不能同时算作上一段的末尾。
+        val paragraph = if (chapterStart < 0) null else {
+            val paragraphs = getParagraphs(false)
+            val result = paragraphs.fastBinarySearchBy(chapterStart) { it.chapterPosition }
+            paragraphs.getOrNull(if (result >= 0) result else -result - 2)
+        }
+        val paragraphEnd = paragraph?.lastLine?.let { it.chapterPosition + it.charSize } ?: -1
+        val paragraphStart = if (paragraph != null &&
+            paragraph.firstLine.textPage !== paragraph.lastLine.textPage
+        ) paragraph.chapterPosition else chapterStart
+        pages.forEach { page ->
+            if (paragraph == null || chapterStart >= paragraphEnd || page.lines.isEmpty() ||
+                paragraphEnd <= page.chapterPosition ||
+                paragraphStart >= page.chapterPosition + page.text.length
+            ) {
+                if (!page.hasReadAloudSpan) return@forEach
+                page.removePageAloudSpan()
+            } else {
+                val start = paragraphStart - page.chapterPosition
+                val end = paragraphEnd - page.chapterPosition
+                if (!page.upPageAloudSpan(start, end)) return@forEach
+            }
+            onChanged(page)
+        }
     }
 
     val lastPage: TextPage? get() = pages.lastOrNull()
@@ -236,10 +270,23 @@ data class TextChapter(
         startPos: Int,
         pageEndIndex: Int = pages.lastIndex
     ): String {
+        // HTTP speech prefetch also reads this method before the current chapter finishes.
+        if (contentLoadFailed) return ""
         val stringBuilder = StringBuilder()
         if (pages.isNotEmpty()) {
             for (index in pageIndex..min(pageEndIndex, pages.lastIndex)) {
-                stringBuilder.append(pages[index].text.replace(Regex("[袮꧁]"), " "))
+                val page = pages[index]
+                val offset = stringBuilder.length
+                stringBuilder.append(page.text.replace(Regex("[袮꧁]"), " "))
+                // Silence the grid delimiters without moving speech/highlight positions.
+                if (page.hasTableRows) for (line in page.lines) {
+                    if (!line.isTableRow) continue
+                    for (i in line.text.indices) {
+                        if (line.text[i] == '│' || line.text[i] == '┃') {
+                            stringBuilder[offset + line.pagePosition + i] = ' '
+                        }
+                    }
+                }
                 if (pageSplit && !stringBuilder.endsWith("\n")) {
                     stringBuilder.append("\n")
                 }

@@ -92,11 +92,16 @@ object AdaptiveUiController {
         }.getOrDefault(options)
     }
 
-    /** A top-level tab selection returns to the full-width root, keeping its state. */
+    /** A top-level tab selection returns to the full-width root only for embedded split details. */
     fun returnToRoot(activity: Activity) {
         if (!enabled(activity) || activity.javaClass.name != AdaptivePanePolicy.MAIN_ACTIVITY) return
         activities.toList().filter {
-            it !== activity && it.taskId == activity.taskId && AdaptivePanePolicy.isDetail(it.javaClass.name)
+            it !== activity && !it.isFinishing && !it.isDestroyed &&
+                AdaptivePanePolicy.shouldCloseDetailOnRootReturn(
+                    sameTask = it.taskId == activity.taskId,
+                    isDetail = AdaptivePanePolicy.isDetail(it.javaClass.name),
+                    isEmbedded = embedded(it),
+                )
         }.forEach { it.finish() }
     }
 }

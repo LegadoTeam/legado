@@ -11,13 +11,15 @@ import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.AppPattern.bookFileRegex
 import io.legado.app.constant.AppPattern.jsFileRegex
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.HighlightRuleFile
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.LocalBookStorage
 import io.legado.app.model.jsSource.JsSourceConfig
 import io.legado.app.help.storage.Restore
-import io.legado.app.help.storage.selectedBackupFileNames
-import io.legado.app.ui.main.bookshelf.importBookshelfJson
+import io.legado.app.help.storage.isBackupRootEntry
+import io.legado.app.ui.main.bookshelf.loadBookList
 import io.legado.app.ui.book.import.local.ImportBook
 import io.legado.app.utils.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -45,9 +47,10 @@ class FileAssociationViewModel(application: Application, private val savedState:
     private var stagingDirectory: File? = null
     val onLineImportLive = MutableLiveData<Uri>()
     val openBookLiveData = MutableLiveData<Book>()
-    val notSupportedLiveData = MutableLiveData<Pair<Uri, String>>()
+    val notSupportedLiveData = MutableLiveData<FileDoc?>()
     val importingData = MutableLiveData(false)
     val importedData = MutableLiveData(false)
+    val bookListPreviewLive = MutableLiveData<List<io.legado.app.ui.main.bookshelf.BookListItem>>(emptyList())
     private var sharedImportFile: File? = null
     private var initialIntentDispatched = false
 
@@ -139,12 +142,14 @@ class FileAssociationViewModel(application: Application, private val savedState:
 
     private suspend fun dispatchFile(fileDoc: FileDoc, shared: Boolean = false) {
         if (fileDoc.name.matches(AppPattern.archiveFileRegex)) {
-            val backupNames = selectedBackupFileNames { true }.toSet()
-            val entries = if (fileDoc.name.endsWith(".zip", true)) {
-                ArchiveUtils.getArchiveFilesName(fileDoc) { it in backupNames || it.matches(bookFileRegex) }
-            } else emptyList()
-            // Backup archives contain records and media, never the local book files themselves.
-            if (entries.any { it in backupNames } && entries.none { it.matches(bookFileRegex) }) {
+            val entries = if (fileDoc.name.endsWith(".zip", ignoreCase = true)) {
+                ArchiveUtils.getArchiveFilesName(fileDoc) {
+                    isBackupRootEntry(it) || it.matches(bookFileRegex)
+                }
+            } else {
+                emptyList()
+            }
+            if (entries.any(::isBackupRootEntry) && entries.none { it.matches(bookFileRegex) }) {
                 successLive.postValue("backup" to fileDoc.uri.toString())
             } else {
                 prepareLocalBooks(listOf(fileDoc.uri), false)
@@ -154,16 +159,26 @@ class FileAssociationViewModel(application: Application, private val savedState:
         }
     }
 
-    fun importData(type: String, source: String) {
+    fun importData(type: String, source: String, backupPassword: String? = null) {
         if (importingData.value == true || importedData.value == true) return
         importingData.value = true
         execute {
             when (type) {
-                "bookshelf" -> importBookshelfJson(Uri.parse(source).readText(context), 0)
-                "backup" -> Restore.restoreOrThrow(context, Uri.parse(source))
+                "bookshelf" -> loadBookList(Uri.parse(source).readText(context))
+                "backup" -> {
+                    Restore.restoreOrThrow(context, Uri.parse(source), backupPassword = backupPassword)
+                    null
+                }
                 else -> error("Unsupported import")
             }
-        }.onSuccess {
+        }.onSuccess { preview ->
+            if (preview != null) {
+                if (preview.isEmpty()) {
+                    errorLive.value = context.getString(R.string.import_book_list_empty)
+                } else {
+                    bookListPreviewLive.postValue(preview)
+                }
+            }
             importedData.value = true
         }.onError {
             errorLive.value = it.localizedMessage ?: context.getString(R.string.wrong_format)
@@ -191,20 +206,36 @@ class FileAssociationViewModel(application: Application, private val savedState:
             prepareLocalBooks(listOf(fileDoc.uri), !shared)
             return
         }
-        notSupportedLiveData.postValue(Pair(fileDoc.uri, fileDoc.name))
+        notSupportedLiveData.postValue(fileDoc)
     }
 
+    fun openUnsupportedBook() {
+        val file = notSupportedLiveData.value ?: return
+        notSupportedLiveData.value = null
+        execute {
+            if (!file.isContentScheme || file.uri.hasPersistedReadPermission()) {
+                openBookLiveData.postValue(LocalBook.importFile(file.uri))
+            } else {
+                // Only the confirmed file may bypass the normal book extension filter.
+                val staging = newStagingDirectory()
+                val copy = stageLocalBook(file, File(staging, "0").apply { check(mkdirs()) })
+                prepareLocalBookPreview(staging, listOf(copy), file.uri)
+            }
+        }.onError { reportSharedImportError(it) }
+    }
+
+    private fun newStagingDirectory() =
+        File(context.cacheDir, "shared-books/${UUID.randomUUID()}").also { stagingDirectory = it }
+
     private suspend fun prepareLocalBooks(uris: List<Uri>, openSingle: Boolean) {
-        val staging = File(context.cacheDir, "shared-books/${UUID.randomUUID()}")
-        stagingDirectory = staging
+        val staging = newStagingDirectory()
         val files = collectSharedImportFiles(uris, staging)
         val dataFiles = files.mapNotNull { file ->
             val type = if (file.name.matches(jsFileRegex)) "bookSource"
             else kotlin.runCatching {
                 if (!file.inputStream().looksLikeJson()) return@runCatching null
-                val map = file.inputStream().use { jsonPath.parse(it).read<Map<String, *>>("$[0]") }
-                    ?: file.inputStream().use { jsonPath.parse(it).read("$") }
-                jsonImportType(map)
+                val map = readFirstJsonObject(file)
+                map?.let(::jsonImportType)
             }.getOrNull()
             type?.let { it to file }
         }
@@ -235,11 +266,17 @@ class FileAssociationViewModel(application: Application, private val savedState:
             successLive.postValue(type to Uri.fromFile(file).toString())
             return
         }
+        prepareLocalBookPreview(staging, bookFiles, if (openSingle) uris.single() else null)
+    }
+
+    private suspend fun prepareLocalBookPreview(staging: File, bookFiles: List<File>, source: Uri?) {
+        val openSingle = source != null
         val items = previewSharedLocalBooks(bookFiles)
         File(staging, "preview.json").writeText(GSON.toJson(items.map { it.preview }))
         withContext(Main) {
             savedState["localBookStaging"] = staging.path
             savedState["openSingleLocalBook"] = openSingle
+            if (openSingle) savedState["openedLocalBookUri"] = source
             openSingleLocalBook = openSingle
             updateLocalSelection(items.map { it.file.uri })
             pendingLocalBooks = items
@@ -283,21 +320,24 @@ class FileAssociationViewModel(application: Application, private val savedState:
         if (importAfterDirectorySelection) importLocalBooks(directory)
     }
 
-    fun importBook(uri: Uri) {
-        execute { LocalBook.importFile(uri) }.onSuccess { openBookLiveData.value = it }
-            .onError { errorLive.value = it.localizedMessage }
-    }
-
     fun importLocalBooks(directory: Uri) {
         if (importingLocalBooks.value == true || importedLocalBooks.value == true) return
         localBookDestination.value = false
         savedState["localBookDestination"] = false
         importingLocalBooks.value = true
+        val source = if (openSingleLocalBook) savedState.get<Uri>("openedLocalBookUri") else null
         execute {
+            val original = source?.let { findOpenedLocalBook(it, pendingLocalBooks.single().file, directory) }
+            if (original != null) {
+                // Opening a shelf entry must not invalidate its chapters and cover as a reimport would.
+                val path = FileDoc.fromUri(original, false).toString()
+                val book = appDb.bookDao.getBook(path) ?: LocalBookStorage.movedBookAt(path)
+                if (book != null) return@execute listOf(book) to true
+            }
             val copies = linkedMapOf<Uri, Book>()
             pendingLocalBooks.forEach { item ->
                 kotlin.runCatching {
-                    val uri = copySharedLocalBook(item.file, directory)
+                    val uri = original ?: copySharedLocalBook(item.file, directory)
                     val preview = checkNotNull(item.preview)
                         .copy(bookUrl = FileDoc.fromUri(uri, false).toString())
                     item.preview.coverUrl?.let { coverPath ->
@@ -312,10 +352,12 @@ class FileAssociationViewModel(application: Application, private val savedState:
                 }.onFailure { AppLog.put("复制分享书籍失败\n${it.localizedMessage}", it) }
             }
             val (_, books) = LocalBook.importFiles(copies.keys.toList(), copies)
-            books
-        }.onSuccess { books ->
-            context.toastOnUi(context.getString(R.string.shared_local_books_copied,
-                books.size, pendingLocalBooks.size - books.size))
+            books to (original != null)
+        }.onSuccess { (books, reused) ->
+            if (!reused) {
+                context.toastOnUi(context.getString(R.string.shared_local_books_copied,
+                    books.size, pendingLocalBooks.size - books.size))
+            }
             if (openSingleLocalBook) openBookLiveData.value = books.single()
             else importedLocalBooks.value = true
         }.onError {

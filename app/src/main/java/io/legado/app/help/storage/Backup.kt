@@ -1,7 +1,6 @@
 package io.legado.app.help.storage
 
 import android.content.Context
-import android.net.Uri
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.R
@@ -11,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
@@ -24,11 +24,11 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.externalCache
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.normalizeFileName
-import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.outputStream
 import io.legado.app.utils.writeToOutputStream
 import kotlinx.coroutines.Dispatchers.IO
@@ -38,8 +38,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +81,9 @@ internal fun selectedBackupFileNames(isEnabled: (String) -> Boolean): List<Strin
         if (isEnabled(BackupConfig.historyContentKey)) {
             addAll(listOf("readRecord.json", "searchHistory.json"))
         }
+        if (isEnabled(BackupConfig.readingFontContentKey)) {
+            add(readingFontManifest)
+        }
         if (isEnabled(BackupConfig.settingContentKey)) {
             addAll(
                 listOf(
@@ -115,6 +116,9 @@ object Backup {
     val zipFilePath = "${appCtx.externalFiles.absolutePath}${File.separator}tmp_backup.zip"
 
     private const val TAG = "Backup"
+
+    private val tempLogZipRegex = Regex("""^logs-\d{8}-\d{6}(-\d+)?\.zip$""")
+    private const val EXPIRE_LOG_ZIP_MS = 2L * 60 * 60 * 1000
 
     private fun getNowZipFileName(): String {
         val backupDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
@@ -217,10 +221,18 @@ object Backup {
         workingZipFile: File = File(zipFilePath),
     ): Boolean {
         LogUtils.d(TAG, "开始备份 path:$path")
-        val enabledContentKeys = contentKeys?.toMutableSet()
-            ?: BackupConfig.contentKeys.filterTo(hashSetOf()) {
-                BackupConfig.contentIsEnabled(it)
-            }
+        // A pre-restore backup can include more data than the user normally selects.
+        val selectedContentKeys = BackupConfig.contentKeys.filterTo(hashSetOf()) {
+            BackupConfig.contentIsEnabled(it)
+        }
+        val enabledContentKeys = (contentKeys ?: selectedContentKeys).toMutableSet()
+        if (BackupConfig.readingFontContentKey !in selectedContentKeys) {
+            enabledContentKeys.remove(BackupConfig.readingFontContentKey)
+        }
+        val includeLocalBooks = BackupConfig.localBookContentKey in selectedContentKeys &&
+            BackupConfig.localBookContentKey in enabledContentKeys &&
+            BackupConfig.bookshelfContentKey in selectedContentKeys &&
+            BackupConfig.bookshelfContentKey in enabledContentKeys
         if (lanTransfer) {
             enabledContentKeys.remove(BackupConfig.cookieContentKey)
             enabledContentKeys.remove(BackupConfig.runtimeSourceCacheContentKey)
@@ -260,7 +272,10 @@ object Backup {
             emptyList()
         }
         val (books, memos) = appDb.runInTransaction(Callable {
-            appDb.bookDao.all to appDb.bookMemoDao.all()
+            // 「导入中」「导入失败」只是书单导入的临时占位书，不纳入备份
+            val shelfBooks = appDb.bookDao.all.filterNot { it.isImportPending }
+            val shelfBookUrls = shelfBooks.mapTo(hashSetOf()) { it.bookUrl }
+            shelfBooks to appDb.bookMemoDao.all().filter { it.bookUrl in shelfBookUrls }
         })
         writeListToJson(
             books.map { book ->
@@ -282,6 +297,8 @@ object Backup {
             backupPath,
             writeEmpty = true
         )
+        // 「导入中」「导入失败」和「全部」一样是系统内置分组，整行连同 order 一起写入，
+        // 恢复时原样还原用户拖动后的顺序
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
         writeListToJson(appDb.rssSourceDao.all, "rssSources.json", backupPath)
@@ -352,7 +369,13 @@ object Backup {
             if (!File(it).exists()) preferenceSnapshot[PreferKey.coverFont] = ""
         }
         writePreferenceSnapshot(appCtx, backupPath, "config") {
+            if (!lanTransfer) {
+                putString(BackupConfig.ignoreConfigBackupKey, BackupConfig.ignoreSelectionJson())
+            }
             putInt("readRecordSort", LocalConfig.getInt("readRecordSort", 0))
+            BackupConfig.contentSelectionPrefKeys.forEach { (key, prefKey) ->
+                putBoolean(prefKey, key in selectedContentKeys)
+            }
             preferenceSnapshot.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
                     (!lanTransfer || key !in lanTransferIgnoredPrefKeys)
@@ -415,6 +438,9 @@ object Backup {
         for (i in 0 until paths.size) {
             paths[i] = backupPath + File.separator + paths[i]
         }
+        if (BackupConfig.readingFontContentKey in enabledContentKeys) {
+            prepareReadingFonts(appCtx.externalFiles, File(backupPath))?.let { paths.add(it.absolutePath) }
+        }
         paths.addAll(
             prepareBackupMediaDirectories(
                 appCtx.externalFiles,
@@ -425,33 +451,42 @@ object Backup {
                 backupBackgrounds,
             ).map { it.absolutePath }
         )
-        FileUtils.delete(workingZipFile.absolutePath)
         if (includeReadRecordCovers) {
             File(backupPath, readRecordCoverDirectory).takeIf { it.isDirectory }?.let {
                 paths.add(it.absolutePath)
             }
         }
-        FileUtils.delete(workingZipFile.absolutePath.replace("tmp_", ""))
         val backupFileName = if (AppConfig.onlyLatestBackup) {
             "backup.zip"
         } else {
             zipFileName
         }
         try {
+            check(!workingZipFile.exists() || workingZipFile.isFile && workingZipFile.delete()) {
+                "无法清理备份临时文件"
+            }
+            val bookIds = if (includeLocalBooks) stageLocalBookBackup(books, File(backupPath)) else null
+            if (!bookIds.isNullOrEmpty()) paths.add(File(backupPath, localBookBackupDirectory).path)
             if (!ZipUtils.zipFiles(paths, workingZipFile.absolutePath)) return false
+            currentCoroutineContext().ensureActive()
             when {
                 path.isNullOrBlank() -> {
                     copyBackup(workingZipFile, context.externalFiles, backupFileName)
                 }
 
                 path.isContentScheme() -> {
-                    copyBackup(workingZipFile, context, path.toUri(), backupFileName)
+                    val directory = checkNotNull(DocumentFile.fromTreeUri(context, path.toUri())) {
+                        "无法打开备份目录"
+                    }
+                    copyBackup(workingZipFile, directory, backupFileName)
                 }
 
                 else -> {
                     copyBackup(workingZipFile, File(path), backupFileName)
                 }
             }
+            // Only a published backup establishes which shelf entries had real files on this device.
+            if (bookIds != null && !lanTransfer) rememberLocalBookBackup(bookIds)
             if (uploadWebDav) {
                 AppWebDav.backUpWebDav(zipFileName)
                 if (backupBackgrounds) {
@@ -465,7 +500,7 @@ object Backup {
             return true
         } finally {
             FileUtils.delete(backupPath)
-            FileUtils.delete(workingZipFile.absolutePath)
+            if (workingZipFile.isFile) workingZipFile.delete()
         }
     }
 
@@ -490,39 +525,21 @@ object Backup {
         }
     }
 
-    @Throws(Exception::class)
-    @Suppress("SameParameterValue")
-    private fun copyBackup(source: File, context: Context, uri: Uri, fileName: String) {
-        val treeDoc = DocumentFile.fromTreeUri(context, uri)!!
-        treeDoc.findFile(fileName)?.delete()
-        val fileDoc = treeDoc.createFile("", fileName)
-            ?: throw NoStackTraceException("创建文件失败")
-        val outputS = fileDoc.openOutputStream()
-            ?: throw NoStackTraceException("打开OutputStream失败")
-        outputS.use {
-            FileInputStream(source).use { inputS ->
-                inputS.copyTo(outputS)
-            }
-        }
-    }
-
-    @Throws(Exception::class)
-    @Suppress("SameParameterValue")
-    private fun copyBackup(source: File, rootFile: File, fileName: String) {
-        FileInputStream(source).use { inputS ->
-            val file = FileUtils.createFileIfNotExist(rootFile, fileName)
-            FileOutputStream(file).use { outputS ->
-                inputS.copyTo(outputS)
-            }
-        }
-    }
-
     fun clearCache() {
         if (!backupRestoreMutex.tryLock()) return
         try {
             FileUtils.delete(backupPath)
-            FileUtils.delete(zipFilePath)
+            File(zipFilePath).takeIf { it.isFile }?.delete()
             File(appCtx.cacheDir, "lan_backup").deleteRecursively()
+            // 清理超过保留时间的日志压缩包（仅时间戳命名，旧固定名不清理；最近的包保留）
+            val now = System.currentTimeMillis()
+            appCtx.externalCache.listFiles()?.forEach { file ->
+                if (file.isFile && tempLogZipRegex.matches(file.name) &&
+                    now - file.lastModified() > EXPIRE_LOG_ZIP_MS
+                ) {
+                    file.delete()
+                }
+            }
         } finally {
             backupRestoreMutex.unlock()
         }

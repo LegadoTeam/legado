@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/cover_page"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <io.legado.app.ui.widget.image.CircleImageView
+        android:id="@+id/iv_cover"
+        android:layout_width="260dp"
+        android:layout_height="0dp"
+        android:contentDescription="@string/img_cover"
+        android:scaleType="centerCrop"
+        android:transitionName="immersive_cover"
+        app:civ_border_color="@color/accent"
+        app:civ_border_width="2dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toStartOf="@+id/lyricViewX"
+        app:layout_constraintHeight_max="260dp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        tools:src="@drawable/image_rss_article" />
+
+    <com.dirror.lyricviewx.LyricViewX
+        android:id="@+id/lyricViewX"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@+id/iv_cover"
+        app:layout_constraintTop_toTopOf="parent"
+        app:lrcCurrentTextColor="@color/md_white_1000"
+        app:lrcPadding="16dp"
+        tools:visibility="visible"
+        tools:lrcLabel="歌词文本区" />
+
+    <TextView
+        android:id="@+id/tv_drag_percent"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@+id/lyricViewX"
+        app:layout_constraintEnd_toEndOf="@+id/lyricViewX"
+        app:layout_constraintHorizontal_bias="1"
+        app:layout_constraintStart_toStartOf="@+id/lyricViewX"
+        app:layout_constraintTop_toTopOf="@+id/lyricViewX" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>

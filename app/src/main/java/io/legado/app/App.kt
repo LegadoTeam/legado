@@ -5,10 +5,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Build
+import android.webkit.WebView
 import com.github.liuyueyi.quick.transfer.constants.TransType
 import com.jeremyliao.liveeventbus.LiveEventBus
 import com.jeremyliao.liveeventbus.logger.DefaultLogger
@@ -55,11 +55,14 @@ import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.BookCover
 import io.legado.app.model.AutoTask
 import io.legado.app.service.AutoTaskScheduler
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.ChineseUtils
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isDebuggable
+import io.legado.app.utils.isNightMode
+import io.legado.app.utils.isWebLoginProcess
 import kotlinx.coroutines.launch
 import org.chromium.base.ThreadUtils
 import splitties.init.appCtx
@@ -70,25 +73,26 @@ import java.util.logging.Level
 
 class App : Application() {
 
-    private lateinit var oldConfig: Configuration
+    private var systemNight = false
 
     override fun onCreate() {
         super.onCreate()
+        if (isWebLoginProcess()) return
         io.legado.app.help.adaptive.AdaptiveUiController.install(this)
         CrashHandler(this)
         if (isDebuggable) {
             ThreadUtils.hasSubtleSideEffectsSetThreadAssertsDisabledForTesting(true)
         }
-        oldConfig = Configuration(resources.configuration)
-        ResourceThemeGeneration.observeSystemNight(
-            oldConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-            AppConfig.themeMode !in listOf("1", "2", "3"),
-        )
+        systemNight = resources.configuration.isNightMode
+        ResourceThemeGeneration.observeSystemNight(systemNight, AppConfig.nightModeOverride == null)
         WallpaperTheme.syncWithPreferences(this)
         applyDayNightInit(this)
         registerActivityLifecycleCallbacks(LifecycleHelp)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(AppConfig)
         initRhino()
+        // The first resumed activity may immediately start a foreground Web or MCP service.
+        runCatching { createNotificationChannels() }
+            .onFailure { AppLog.put("创建通知渠道失败", it) }
         Coroutine.async {
             LogUtils.init(this@App)
             LogUtils.d("App", "onCreate")
@@ -98,7 +102,6 @@ class App : Application() {
                 runCatching { Cronet.preDownload() }
                     .onFailure { AppLog.put("预下载Cronet失败", it) }
             }
-            createNotificationChannels()
             LiveEventBus.config()
                 .lifecycleObserverAlwaysActive(true)
                 .autoClear(false)
@@ -111,6 +114,8 @@ class App : Application() {
             launch { installGmsTlsProvider(appCtx) }
             //初始化封面
             BookCover.toString()
+            //异常中断的书单导入转为导入失败，等待手动处理
+            launch { BookListImportCoordinator.recoverInterruptedImports() }
             //清除过期数据
             appDb.cacheDao.clearDeadline(System.currentTimeMillis())
             if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
@@ -143,20 +148,24 @@ class App : Application() {
     }
 
     override fun attachBaseContext(base: Context) {
+        if (base.isWebLoginProcess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WebView.setDataDirectorySuffix("web_login")
+        }
         super.attachBaseContext(AppContextWrapper.wrap(base))
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val diff = newConfig.diff(oldConfig)
-        if ((diff and ActivityInfo.CONFIG_UI_MODE) != 0) {
-            ResourceThemeGeneration.observeSystemNight(
-                newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
-                AppConfig.themeMode !in listOf("1", "2", "3"),
-            )
+        if (isWebLoginProcess()) return
+        val night = newConfig.isNightMode
+        if (systemNight == night) return
+        systemNight = night
+        val followsSystem = AppConfig.nightModeOverride == null
+        ResourceThemeGeneration.observeSystemNight(night, followsSystem)
+        if (followsSystem) {
+            // 系统会重建阅读页，主页通过 RECREATE 刷新，播放器自行处理 uiMode。
             applyDayNight(this)
         }
-        oldConfig = Configuration(newConfig)
     }
 
     /**

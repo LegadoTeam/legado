@@ -2,6 +2,9 @@ package io.legado.app.help.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Xml
+import io.legado.app.R
+import org.xmlpull.v1.XmlPullParser
 import io.legado.app.utils.getSharedPreferences
 import java.io.File
 import java.util.UUID
@@ -39,6 +42,18 @@ internal fun readPreferenceSnapshot(
 ): Map<String, *>? {
     val directory = File(path)
     val source = File(directory, "${fileName}.xml").takeIf { it.isFile } ?: return null
+    val hasPreferences = source.inputStream().use { input ->
+        val parser = Xml.newPullParser()
+        parser.setInput(input, null)
+        require(parser.nextTag() == XmlPullParser.START_TAG && parser.name == "map") {
+            context.getString(R.string.wrong_format)
+        }
+        var hasChildren = false
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.depth == 2) hasChildren = true
+        }
+        hasChildren
+    }
     val temporaryName = "${fileName}_${UUID.randomUUID()}"
     val temporaryFile = File(directory, "${temporaryName}.xml")
     var preferences: SharedPreferences? = null
@@ -47,7 +62,9 @@ internal fun readPreferenceSnapshot(
         preferences = checkNotNull(context.getSharedPreferences(path, temporaryName)) {
             "无法读取配置备份"
         }
-        return HashMap(preferences.all)
+        val snapshot = HashMap(preferences.all)
+        require(!hasPreferences || snapshot.isNotEmpty()) { context.getString(R.string.wrong_format) }
+        return snapshot
     } finally {
         clearTemporaryPreferences(preferences, temporaryFile)
     }

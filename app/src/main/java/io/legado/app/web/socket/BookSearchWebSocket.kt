@@ -10,18 +10,16 @@ import io.legado.app.ui.book.search.SearchScope
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.isJson
-import kotlinx.coroutines.CoroutineScope
+import io.legado.app.web.WebAccess
 import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import splitties.init.appCtx
 import java.io.IOException
 
-class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
-    NanoWSD.WebSocket(handshakeRequest),
-    CoroutineScope by MainScope(),
+internal class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession, access: WebAccess) :
+    AuthenticatedWebSocket(handshakeRequest, access),
     SearchModel.CallBack {
 
     private val normalClosure = NanoWSD.WebSocketFrame.CloseCode.NormalClosure
@@ -32,7 +30,7 @@ class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
 
     private val SEARCH_FINISH = "Search finish"
 
-    override fun onOpen() {
+    override fun onConnected() {
         launch(IO) {
             delay(AUTH_TIMEOUT_MILLIS)
             if (!requestReceived && isOpen) {
@@ -67,7 +65,7 @@ class BookSearchWebSocket(handshakeRequest: NanoHTTPD.IHTTPSession) :
         searchModel?.close()
     }
 
-    override fun onMessage(message: NanoWSD.WebSocketFrame) {
+    override fun onRequest(message: NanoWSD.WebSocketFrame) {
         launch(IO) {
             kotlin.runCatching {
                 if (requestReceived) return@launch

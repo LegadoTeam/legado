@@ -55,4 +55,11 @@ class AdaptivePanePolicyTest {
         assertFalse(AdaptivePanePolicy.isDetail("io.legado.app.ui.welcome.WelcomeActivity"))
         assertFalse(AdaptivePanePolicy.isDetail("io.legado.app.lib.permission.PermissionActivity"))
     }
+
+    @Test fun rootTabReturnOnlyClosesEmbeddedDetailsInSameTask() {
+        assertTrue(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = true, isDetail = true, isEmbedded = true))
+        assertFalse(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = true, isDetail = true, isEmbedded = false))
+        assertFalse(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = false, isDetail = true, isEmbedded = true))
+        assertFalse(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = true, isDetail = false, isEmbedded = true))
+    }
 }

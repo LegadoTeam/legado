@@ -741,7 +741,7 @@
     <string name="auto_page_speed">Tốc độ tự động cuộn</string>
     <string name="sort_by_url">Sắp xếp theo URL</string>
     <string name="backup_summary">Sao lưu cục bộ và WebDav đồng thời</string>
-    <string name="restore_summary">Khôi phục từ WebDAV trước, nhấn giữ để khôi phục từ bản sao lưu cục bộ</string>
+    <string name="restore_summary">Chọn khôi phục từ WebDAV hoặc từ bản sao lưu cục bộ</string>
     <string name="import_old_summary">Chọn một thư mục sao lưu cũ</string>
     <string name="enabled">Đã bật</string>
     <string name="disabled">Đã tắt</string>
@@ -885,6 +885,12 @@
     <string name="reset">Đặt lại</string>
     <string name="null_url">URL trống</string>
     <string name="dict">Từ điển</string>
+    <string name="external_dict">Ứng dụng từ điển</string>
+    <string name="external_dict_empty">Không có ứng dụng từ điển nào khả dụng</string>
+    <string name="external_dict_direct_launch">Mở trực tiếp từ điển mặc định</string>
+    <string name="external_dict_direct_launch_desc">Khi tắt, nhấn Ứng dụng từ điển để xem danh sách; khi bật, dùng trực tiếp ứng dụng mặc định</string>
+    <string name="external_dict_default_app">Ứng dụng từ điển mặc định</string>
+    <string name="external_dict_auto_default">Tự động (ứng dụng đầu tiên khả dụng)</string>
     <string name="unknown_error">lỗi không xác định</string>
     <string name="export_no_chapter_name">Không xuất tên chương</string>
     <string name="autobackup_fail">Tự động sao lưu thất bại\n%s</string>
@@ -1107,7 +1113,7 @@
     <string name="keep_group">Giữ nhóm</string>
     <string name="server_config">Cấu hình máy chủ</string>
     <string name="sure_upload">URL webDav từ xa đã tồn tại, tiếp tục?</string>
-    <string name="unsupport_archivefile_entry">Không thể tìm thấy các tệp được hỗ trợ trong kho lưu trữ</string>
+    <string name="unsupport_archivefile_entry">Không có tệp được hỗ trợ</string>
     <string name="no_books_dir">Không có vị trí lưu sách nào được đặt!</string>
     <string name="delete_alert">Xóa cảnh báo</string>
     <string name="no_book_found_bookshelf">Không tìm thấy sách trong tủ sách, nhập lại?</string>

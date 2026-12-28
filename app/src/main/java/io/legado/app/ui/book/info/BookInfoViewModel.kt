@@ -24,10 +24,13 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.getRemoteUrl
+import io.legado.app.help.book.isImportFailed
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
 import io.legado.app.help.book.isSameNameAuthor
 import io.legado.app.help.book.isWebFile
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.savePreservingCustomCoverUrl
 import io.legado.app.help.book.update
@@ -192,6 +195,10 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     }
 
     fun refreshBook(book: Book) {
+        if (book.isImportFailed) {
+            resolveFailedImport(book)
+            return
+        }
         executeLazy(executeContext = IO) {
             if (book.isLocal) {
                 book.tocUrl = ""
@@ -228,12 +235,28 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
         }.start()
     }
 
+    private fun resolveFailedImport(book: Book) {
+        execute {
+            BookListImportCoordinator.resolveFailedBook(book)
+        }.onSuccess { resolved ->
+            upBook(resolved)
+        }.onError {
+            AppLog.put("刷新导入失败书籍<${book.name}>出错\n${it.localizedMessage}", it)
+            bookData.postValue(book)
+            context.toastOnUi(R.string.error_get_book_info)
+        }
+    }
+
     fun loadBookInfo(
         book: Book,
         canReName: Boolean = true,
         runPreUpdateJs: Boolean = true,
         scope: CoroutineScope = viewModelScope
     ) {
+        if (book.isImportFailed) {
+            resolveFailedImport(book)
+            return
+        }
         if (book.isLocal) {
             LocalBook.upBookInfo(book)
             bookData.postValue(book)
@@ -463,21 +486,31 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     ) {
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
+            val oldBook = bookData.value
+            val fromImport = oldBook?.isImportPending == true
+            val canUpdate = book.canUpdate
+            oldBook?.migrateTo(book, toc)
+            if (fromImport) book.canUpdate = canUpdate
+            val savedBook = when {
+                oldBook != null && fromImport ->
+                    BookListImportCoordinator.completeManualImport(oldBook.bookUrl, book, toc)
+                inBookshelf -> {
+                    book.removeType(BookType.updateError)
+                    replaceBookAfterSourceChange(oldBook, book, toc)
+                    book
+                }
+                else -> book
+            }
             bookSource = source.also {
                 hasCustomBtn = it.customButton
             }
-            bookData.value?.migrateTo(book, toc)
-            if (book.isWebFile) {
-                loadWebFile(book)
-            }
-            if (inBookshelf) {
-                book.removeType(BookType.updateError)
-                replaceBookAfterSourceChange(bookData.value, book, toc)
-            }
-            bookData.postValue(book)
+            if (savedBook.isWebFile) loadWebFile(savedBook)
+            bookData.postValue(savedBook)
             chapterListData.postValue(toc)
         }.onSuccess {
             onSuccess()
+        }.onError {
+            context.toastOnUi(it.localizedMessage ?: context.getString(R.string.error_get_book_info))
         }.onFinally {
             postEvent(EventBus.SOURCE_CHANGED, book.bookUrl)
         }

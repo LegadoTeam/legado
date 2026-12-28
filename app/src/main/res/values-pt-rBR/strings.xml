@@ -744,7 +744,7 @@
     <string name="auto_page_speed">Velocidade de rolagem automática</string>
     <string name="sort_by_url">Ordenar por URL</string>
     <string name="backup_summary">Faça backup local e de WebDav simultaneamente</string>
-    <string name="restore_summary">Primeiro restaurar de WebDAV, ao clicar longo restaurar do local backup</string>
+    <string name="restore_summary">Escolher restaurar do WebDAV ou do backup local</string>
     <string name="import_old_summary">Selecione uma pasta Legado de Backup</string>
     <string name="enabled">Ativado</string>
     <string name="disabled">Desativado</string>
@@ -882,6 +882,12 @@
     <string name="reset">Resetar</string>
     <string name="null_url">Nenhuma url</string>
     <string name="dict">Dicionários</string>
+    <string name="external_dict">Aplicativos de dicionário</string>
+    <string name="external_dict_empty">Nenhum aplicativo de dicionário disponível</string>
+    <string name="external_dict_direct_launch">Abrir sem perguntar</string>
+    <string name="external_dict_direct_launch_desc">Quando desativado, toque em Aplicativos de dicionário para ver a lista; quando ativado, usa o app padrão</string>
+    <string name="external_dict_default_app">Aplicativo de dicionário padrão</string>
+    <string name="external_dict_auto_default">Automático (primeiro disponível)</string>
     <string name="unknown_error">Erro desconhecido</string>
     <string name="end">fim</string>
     <string name="custom_group_summary">Desativar substituir agrupamento / Ativar adicionar agrupamento</string>
@@ -1114,7 +1120,7 @@
     <string name="keep_group">保留分组</string>
     <string name="server_config">服务器配置</string>
     <string name="sure_upload">Remote webDav url exists, Continue?</string>
-    <string name="unsupport_archivefile_entry">Cannot find supported files in archive</string>
+    <string name="unsupport_archivefile_entry">Nenhum arquivo compatível</string>
     <string name="no_books_dir">没有设置书籍保存位置!</string>
     <string name="delete_alert">删除提醒</string>
     <string name="no_book_found_bookshelf">No book found in bookshelf, import again ?</string>

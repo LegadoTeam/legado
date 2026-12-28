@@ -80,6 +80,7 @@ class McpService : BaseService() {
     }
 
     override fun onCreate() {
+        ServiceAutoStart.process.mcp.skip()
         super.onCreate()
         destroyed = false
         stopping = false
@@ -109,12 +110,14 @@ class McpService : BaseService() {
                 terminalStopJob?.cancel()
                 terminalStopJob = null
                 stopping = false
+                AppConfig.onServiceStartToken()
                 upMcpServer()
             }
             else -> {
                 terminalStopJob?.cancel()
                 terminalStopJob = null
                 stopping = false
+                AppConfig.onServiceStartToken()
                 upMcpServer()
             }
         }
@@ -163,11 +166,8 @@ class McpService : BaseService() {
     private fun upMcpServer() {
         if (destroyed) return
         if (stopping) return
-        val token = AppConfig.jsSourceApiToken
-        if (AppConfig.jsSourceApiTokenRequired && token.isNullOrBlank()) {
-            stopWithError(getString(R.string.mcp_service_token_required))
-            return
-        }
+        // 手动令牌优先；自动模式下这里保证已生成，不会再出现空令牌
+        AppConfig.ensureJsSourceApiToken()
 
         stopEngine()
         val addresses = NetworkUtils.getLocalIPAddress()
@@ -218,7 +218,7 @@ class McpService : BaseService() {
         if (stopping) return
         notificationList = McpAccess.endpointUrls(addresses, port).toMutableList()
         hostAddress = notificationList.first()
-        startForegroundNotification()
+        refreshForegroundNotification()
         postEvent(EventBus.MCP_SERVICE, hostAddress)
     }
 

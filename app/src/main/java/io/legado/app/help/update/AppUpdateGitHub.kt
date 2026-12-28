@@ -12,6 +12,7 @@ import io.legado.app.help.http.text
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.CoroutineScope
+import okhttp3.OkHttpClient
 import splitties.init.appCtx
 
 @Keep
@@ -22,10 +23,10 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         get() = AppConst.appInfo.appVariant.takeUnless { it == AppVariant.UNKNOWN }
             ?: AppVariant.OFFICIAL
 
-    private suspend fun getLatestRelease(): List<AppReleaseInfo> {
+    internal suspend fun getLatestRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
         val lastReleaseUrl =
             "https://api.github.com/repos/LegadoTeam/legado/releases?per_page=30"
-        val res = okHttpClient.newCallResponse {
+        val res = client.newCallResponse {
             url(lastReleaseUrl)
         }
         if (!res.isSuccessful) {
@@ -44,8 +45,8 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             .sortedByDescending { it.createdAt }
     }
 
-    private suspend fun getBetaRelease(): List<AppReleaseInfo> {
-        val res = okHttpClient.newCallResponse {
+    internal suspend fun getBetaRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
+        val res = client.newCallResponse {
             url("https://api.github.com/repos/LegadoTeam/legado/releases/tags/beta")
         }
         if (!res.isSuccessful) {
@@ -108,21 +109,16 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
 }
 
 internal fun AppReleaseInfo.toUpdateInfo(isBeta: Boolean = false): AppUpdate.UpdateInfo {
-    val primaryUrl = if (isBeta) downloadUrl else resolveAppUpdateDownloadUrl(name, downloadUrl)
-    val mirrorUrl = if (isBeta) null else resolveAppUpdateMirrorUrl(name, primaryUrl)
-    val alternateMirrorUrl = if (isBeta) {
-        null
-    } else {
-        resolveAppUpdateAlternateMirrorUrl(name, primaryUrl, mirrorUrl)
-    }
+    val cdnUrls = resolveAppUpdateCdnUrls(name, isBeta)
+    val primaryUrl = cdnUrls.firstOrNull() ?: downloadUrl
     return AppUpdate.UpdateInfo(
         tagName = versionName,
         updateLog = note,
         downloadUrl = primaryUrl,
         fileName = name,
-        backupDownloadUrl = if (isBeta) null else resolveAppUpdateBackupUrl(primaryUrl, downloadUrl),
-        mirrorDownloadUrl = mirrorUrl,
-        alternateMirrorDownloadUrl = alternateMirrorUrl,
+        backupDownloadUrl = downloadUrl.takeUnless { it == primaryUrl },
+        mirrorDownloadUrl = cdnUrls.getOrNull(1),
+        alternateMirrorDownloadUrl = cdnUrls.getOrNull(2),
         size = size,
         createdAt = createdAt,
         isBeta = isBeta

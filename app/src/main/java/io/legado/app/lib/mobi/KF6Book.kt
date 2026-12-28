@@ -89,6 +89,8 @@ class KF6Book(
         var position = 0
         while (true) {
             if (!matcher.find()) {
+                // At EOF a trailing break can leave a zero-length read and rescan the same buffer.
+                if (droppedOffset + buffer.limit() == available) break
                 buffer.position(position)
                 if (buffer.limit() == buffer.capacity()) {
                     if (position > 0) {
@@ -120,7 +122,8 @@ class KF6Book(
                 sections.add(section)
             }
         }
-        if (nextStart > 0) {
+        // The entire text is one section when the book has no page breaks.
+        if (nextStart < available) {
             val last = sections.lastOrNull()
             val index = sections.size
             val start = nextStart

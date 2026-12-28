@@ -47,6 +47,7 @@
 
 <script setup lang="ts">
 import API from '@api'
+import { isPromptCanceled } from '@/api/session'
 import SourceCheckControls from './SourceCheckControls.vue'
 import type { BookSoure, Source } from '@/source'
 import { fetchJsSourceTemplate } from '@utils/souce'
@@ -126,6 +127,7 @@ const pullSources = async () => {
     sourcesLoaded = true
     return true
   } catch (error) {
+    if (isPromptCanceled(error)) return false
     ElMessage.error(error instanceof Error ? error.message : '书源加载失败')
     return false
   } finally {
@@ -220,6 +222,7 @@ const saveScript = async () => {
     loadSource(source)
     ElMessage.success(`源《${source.bookSourceName}》保存成功`)
   } catch (error) {
+    if (isPromptCanceled(error)) return
     ElMessage.error(error instanceof Error ? error.message : 'JavaScript 书源保存失败')
   } finally {
     saving.value = false

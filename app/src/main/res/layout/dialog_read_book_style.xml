@@ -189,80 +189,129 @@
         android:text="@string/page_anim"
         android:textSize="12sp" />
 
-    <RadioGroup
-        android:id="@+id/rg_page_anim"
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="11dp"
-        android:gravity="center"
-        android:orientation="horizontal">
+        android:layout_marginStart="11dp"
+        android:layout_marginEnd="11dp"
+        android:fillViewport="true"
+        android:scrollbars="horizontal">
 
-        <io.legado.app.lib.theme.view.ThemeRadioNoButton
-            android:id="@+id/rb_anim0"
-            android:layout_width="0dp"
+        <RadioGroup
+            android:id="@+id/rg_page_anim"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:layout_weight="1"
-            android:button="@null"
             android:gravity="center"
-            android:padding="5dp"
-            android:singleLine="true"
-            android:text="@string/page_anim_cover"
-            app:isBottomBackground="true" />
+            android:orientation="horizontal">
 
-        <io.legado.app.lib.theme.view.ThemeRadioNoButton
-            android:id="@+id/rb_anim1"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:layout_weight="1"
-            android:button="@null"
-            android:gravity="center"
-            android:padding="5dp"
-            android:singleLine="true"
-            android:text="@string/page_anim_slide"
-            app:isBottomBackground="true" />
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_anim0"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_cover"
+                app:isBottomBackground="true" />
 
-        <io.legado.app.lib.theme.view.ThemeRadioNoButton
-            android:id="@+id/rb_simulation_anim"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:layout_weight="1"
-            android:button="@null"
-            android:gravity="center"
-            android:padding="5dp"
-            android:singleLine="true"
-            android:text="@string/page_anim_simulation"
-            app:isBottomBackground="true" />
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_anim1"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_slide"
+                app:isBottomBackground="true" />
 
-        <io.legado.app.lib.theme.view.ThemeRadioNoButton
-            android:id="@+id/rb_scroll_anim"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:layout_weight="1"
-            android:button="@null"
-            android:gravity="center"
-            android:padding="5dp"
-            android:singleLine="true"
-            android:text="@string/page_anim_scroll"
-            app:isBottomBackground="true" />
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_simulation_anim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_simulation"
+                app:isBottomBackground="true" />
 
-        <io.legado.app.lib.theme.view.ThemeRadioNoButton
-            android:id="@+id/rb_no_anim"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_margin="4dp"
-            android:layout_weight="1"
-            android:button="@null"
-            android:gravity="center"
-            android:padding="5dp"
-            android:singleLine="true"
-            android:text="@string/page_anim_none"
-            app:isBottomBackground="true" />
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_scroll_anim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_scroll"
+                app:isBottomBackground="true" />
 
-    </RadioGroup>
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_no_anim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_none"
+                app:isBottomBackground="true" />
+
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_ireader_anim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/ireader_page_turn_option"
+                android:visibility="gone"
+                app:isBottomBackground="true" />
+
+            <io.legado.app.lib.theme.view.ThemeRadioNoButton
+                android:id="@+id/rb_e_ink_anim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:button="@null"
+                android:gravity="center"
+                android:padding="5dp"
+                android:paddingStart="3dp"
+                android:paddingEnd="3dp"
+                android:singleLine="true"
+                android:text="@string/page_anim_e_ink"
+                app:isBottomBackground="true" />
+
+        </RadioGroup>
+
+    </HorizontalScrollView>
 
     <View
         android:id="@+id/vw_bg_fg1"

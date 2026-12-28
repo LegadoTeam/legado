@@ -38,6 +38,7 @@ import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.read.page.entities.TextChapter
+import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.ui.book.searchContent.ContentSearchAnchorException
 import io.legado.app.ui.book.searchContent.resolveContentSearchMatch
@@ -74,7 +75,7 @@ data class ReaderSourceReimport(val bookUrl: String, val sourceUrl: String, val 
  */
 class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     val permissionDenialLiveData = MutableLiveData<Int>()
-    var isInitFinish = false
+    @Volatile var isInitFinish = false
     var searchContentQuery = ""
     var searchResultList: List<SearchResult>? = null
     var searchResultIndex: Int = 0
@@ -102,12 +103,16 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 初始化
      */
     fun initData(intent: Intent, success: (() -> Unit)? = null) {
+        // A singleTask reader can resume before the next book has been looked up.
+        val target = intent.getStringExtra("bookUrl")
+        if (!target.isNullOrEmpty() && target != ReadBook.book?.bookUrl) isInitFinish = false
         execute {
             ReadBook.inBookshelf = intent.getBooleanExtra("inBookshelf", true)
             val hasHighlightTarget =
                 intent.hasExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
+            val pdfPage = intent.getIntExtra(TocActivityResult.EXTRA_PDF_PAGE_INDEX, -1).takeIf { it >= 0 }
             ReadBook.chapterChanged =
-                intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget
+                intent.getBooleanExtra("chapterChanged", false) || hasHighlightTarget || pdfPage != null
             val bookUrl = intent.getStringExtra("bookUrl")
             val book = when {
                 bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
@@ -127,14 +132,15 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             val highlightAnchorText = intent.takeIf { hasHighlightTarget }
                 ?.getStringExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
             if (index >= 0 && chapterPos >= 0) { //从目录定位正文，有进度传递
-                if (hasHighlightTarget) {
+                if (hasHighlightTarget || pdfPage != null) {
+                    intent.removeExtra(TocActivityResult.EXTRA_PDF_PAGE_INDEX)
                     intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_LAYOUT_TITLE_LENGTH)
                     intent.removeExtra(TocActivityResult.EXTRA_HIGHLIGHT_ANCHOR_TEXT)
                     intent.removeExtra("index")
                     intent.removeExtra("chapterPos")
                 }
                 ReadBook.saveCurrentBookProgress() //启用恢复进度提示
-                openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText)
+                openChapter(index, chapterPos, highlightLayoutTitleLength, highlightAnchorText, pdfPage)
             }
         }.onSuccess {
             success?.invoke()
@@ -153,6 +159,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.upData(book)
         } else {
             ReadBook.resetData(book)
+            // Apply this window's height before laying out a new book. Otherwise the
+            // delayed resize can replace the first page and cancel a tap or chapter swipe.
+            if (!isInitFinish) {
+                withContext(Main.immediate) { ChapterProvider.applyPendingViewSize() }
+            }
         }
         isInitFinish = true
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
@@ -186,7 +197,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.chapterChanged = false
         } else if (!(isSameBook && BaseReadAloudService.isRun) && ReadBook.inBookshelf) {
             if (AppConfig.syncBookProgressPlus) {
-                ReadBook.syncProgress({ progress -> ReadBook.callBack?.sureNewProgress(progress) })
+                ReadBook.syncProgress(ReadBook.callBack?.let { it::sureNewProgress })
             } else {
                 syncBookProgress(book)
             }
@@ -287,17 +298,18 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 同步进度
      */
-    fun syncBookProgress(
+    internal fun syncBookProgress(
         book: Book,
-        alertSync: ((progress: BookProgress) -> Unit)? = null
+        alertSync: ((ReadBook.ProgressTarget, BookProgress) -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
+        val target = ReadBook.ProgressTarget(book)
         execute {
             AppWebDav.getBookProgress(book)
         }.onError {
             AppLog.put("拉取阅读进度失败《${book.name}》\n${it.localizedMessage}", it)
         }.onSuccess { progress ->
-            progress ?: return@onSuccess
+            if (progress == null || !target.isCurrent()) return@onSuccess
             if (progress.durChapterIndex == book.durChapterIndex && progress.durChapterPos == book.durChapterPos) {
                 return@onSuccess
             }
@@ -305,9 +317,10 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 (progress.durChapterIndex == book.durChapterIndex
                         && progress.durChapterPos < book.durChapterPos)
             ) {
-                alertSync?.invoke(progress)
-            } else if (progress.durChapterIndex < book.simulatedTotalChapterNum()) {
-                ReadBook.setProgress(progress)
+                alertSync?.invoke(target, progress)
+            } else if (progress.durChapterIndex < book.simulatedTotalChapterNum() &&
+                target.applyIfCurrent(progress)
+            ) {
                 AppLog.put("自动同步阅读进度成功《${book.name}》 ${progress.durChapterTitle}")
                 context.toastOnUi("已同步最新阅读进度")
             }

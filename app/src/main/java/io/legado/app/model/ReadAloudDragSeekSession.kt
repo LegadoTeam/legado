@@ -68,15 +68,17 @@ class ReadAloudDragSeekSession {
         }
     }
     enum class Action { NONE, RESUME, SEEK }
-    data class Result(val action: Action, val play: Boolean = false)
+    data class Result(val action: Action, val play: Boolean = false, val follow: Boolean = false)
     private var book: String? = null
     private var wasPlaying = false
+    private var wasFollowing = true
     val isActive: Boolean get() = book != null
 
-    fun begin(bookUrl: String, playing: Boolean): Boolean {
+    fun begin(bookUrl: String, playing: Boolean, following: Boolean = true): Boolean {
         if (isActive) return false
         book = bookUrl
         wasPlaying = playing
+        wasFollowing = following
         return true
     }
 
@@ -84,6 +86,7 @@ class ReadAloudDragSeekSession {
         val originalBook = book ?: return Result(Action.NONE)
         book = null
         if (!running || originalBook != bookUrl) return Result(Action.NONE)
-        return Result(if (cancelled || !targetReady) Action.RESUME else Action.SEEK, wasPlaying)
+        if (cancelled || !targetReady) return Result(Action.RESUME, wasPlaying, wasFollowing)
+        return Result(Action.SEEK, wasPlaying, follow = true)
     }
 }

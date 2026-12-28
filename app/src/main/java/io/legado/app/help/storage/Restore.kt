@@ -11,6 +11,7 @@ import io.legado.app.R
 import io.legado.app.constant.AppConst.androidId
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AutoTaskRule
 import io.legado.app.data.entities.Book
@@ -36,9 +37,11 @@ import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppCacheManager
+import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.HighlightStyle
 import io.legado.app.help.LauncherIconHelp
+import io.legado.app.help.book.isImportPending
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.normalizeLegacyPersistedCover
 import io.legado.app.help.book.upType
@@ -47,9 +50,11 @@ import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReplacePreviewConfig
 import io.legado.app.help.config.ThemeConfig
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.help.http.CookieStore
 import io.legado.app.lib.theme.WallpaperTheme
 import io.legado.app.model.VideoPlay.VIDEO_PREF_NAME
+import io.legado.app.model.AutoTask
 import io.legado.app.model.BookCover
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.service.AutoTaskScheduler
@@ -71,6 +76,8 @@ import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -147,17 +154,11 @@ object Restore {
 
     private const val TAG = "Restore"
 
-    suspend fun restore(context: Context, uri: Uri): Unit = backupRestoreMutex.withLock {
-        LogUtils.d(TAG, "开始恢复备份 uri:$uri")
+    suspend fun restore(context: Context, uri: Uri) {
         kotlin.runCatching {
-            extractBackup(context, uri)
+            restoreOrThrow(context, uri)
         }.onFailure {
-            AppLog.put("复制解压文件出错\n${it.localizedMessage}", it)
-            return
-        }
-        kotlin.runCatching {
-            restoreUnpacked(Backup.backupPath)
-        }.onFailure {
+            if (it is CancellationException) throw it
             appCtx.toastOnUi("恢复备份出错\n${it.localizedMessage}")
             AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
         }
@@ -167,6 +168,7 @@ object Restore {
         context: Context,
         uri: Uri,
         lanTransfer: Boolean = false,
+        backupPassword: String? = null,
     ) = backupRestoreMutex.withLock {
         LogUtils.d(TAG, "开始恢复备份 uri:$uri")
         val restorePath = if (lanTransfer) {
@@ -175,58 +177,98 @@ object Restore {
             Backup.backupPath
         }
         try {
-            extractBackup(context, uri, restorePath)
-            if (lanTransfer) {
-                LanBackupTransfer.requireRestoreMediaSpace(
-                    context,
-                    File(restorePath),
-                    includeBackgrounds = !BackupConfig.ignoreReadConfig,
-                )
-            }
-            restoreUnpacked(restorePath, lanTransfer)
+            extractBackup(context, uri, restorePath, lanTransfer)
+            restoreUnpacked(restorePath, lanTransfer, backupPassword ?: LocalConfig.password)
+            if (backupPassword != null) LocalConfig.password = backupPassword
         } finally {
-            if (lanTransfer) FileUtils.delete(restorePath)
+            FileUtils.delete(restorePath)
         }
     }
 
     private fun extractBackup(
         context: Context,
         uri: Uri,
-        targetPath: String = Backup.backupPath,
+        targetPath: String,
+        lanTransfer: Boolean,
     ) {
         FileUtils.delete(targetPath)
-        if (uri.isContentScheme()) {
-            DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!.use {
-                ZipUtils.unZipToPath(it, targetPath)
-            }
+        val directory = File(targetPath)
+        check(directory.mkdirs() || directory.isDirectory)
+        val available = directory.usableSpace - MIN_FREE_SPACE_BYTES
+        require(available > 0) { "恢复空间不足" }
+        val ignoreBooks = BackupConfig.ignoreLocalBook
+        val input = if (uri.isContentScheme()) {
+            DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!
         } else {
-            ZipUtils.unZipToPath(File(uri.path!!), targetPath)
+            File(uri.path!!).inputStream()
         }
+        input.use {
+            ZipUtils.unZipBackup(
+                it, directory,
+                if (lanTransfer) minOf(available, LAN_BACKUP_MAX_UNCOMPRESSED_BYTES) else available,
+                if (lanTransfer) LAN_BACKUP_MAX_ENTRIES else Int.MAX_VALUE
+            ) { entry -> !ignoreBooks || !entry.startsWith("$localBookBackupDirectory/") }
+        }
+        val hasBackupData = directory.walkTopDown().any {
+            it.isFile && it.length() > 0L && isBackupRestoreEntry(it.relativeTo(directory).invariantSeparatorsPath)
+        }
+        require(hasBackupData) { context.getString(R.string.wrong_format) }
     }
 
     suspend fun restoreLocked(path: String, lanTransfer: Boolean = false) {
         backupRestoreMutex.withLock {
-            restoreUnpacked(path, lanTransfer)
+            restoreUnpacked(path, lanTransfer, LocalConfig.password)
         }
     }
 
-    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean = false) {
+    private suspend fun restoreUnpacked(path: String, lanTransfer: Boolean, password: String?) {
+        val root = File(path)
+        val bookBytes = localBookRestoreBytes(root)
+        if (lanTransfer || bookBytes != 0L) {
+            LanBackupTransfer.requireRestoreMediaSpace(
+                appCtx, root, includeBackgrounds = !BackupConfig.ignoreReadConfig, extraBytes = bookBytes
+            )
+        }
+        val bookshelf = File(root, "bookshelf.json")
+        val restoredBooks = if (bookshelf.isFile) {
+            val books = checkNotNull(fileToListT<Book>(path, bookshelf.name)) { "无法读取书架备份" }
+            books.filterNot { it.isImportPending }.onEach { it.upType() }
+                .filterNot { BackupConfig.ignoreLocalBook && it.isLocal }
+        } else {
+            emptyList()
+        }
+        suspend fun restoreContent() {
+            if (restoredBooks.isNotEmpty()) {
+                BookListImportCoordinator.withImportStartsPaused {
+                    restore(path, lanTransfer, password, restoredBooks)
+                    BookListImportCoordinator.clearRestoredImportPlaceholders()
+                }
+            } else {
+                restore(path, lanTransfer, password, restoredBooks)
+            }
+        }
         if (lanTransfer) {
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                restore(path, lanTransfer = true)
+                restoreContent()
             }
         } else {
-            restore(path)
+            restoreContent()
         }
         LocalConfig.lastBackup = System.currentTimeMillis()
     }
 
-    private suspend fun restore(path: String, lanTransfer: Boolean = false) {
-        val password = LocalConfig.password
+    private suspend fun restore(
+        path: String,
+        lanTransfer: Boolean,
+        password: String?,
+        restoredBooks: List<Book>,
+    ) {
         val aes = BackupAES(password)
         val backupRoot = File(path)
+        // Only an absent config skips migration. An empty legacy snapshot still supplies defaults.
         val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
+        val restoredIgnoreConfig = restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
         val restoredVideoPreferences = readPreferenceSnapshot(appCtx, path, "videoConfig")
         val restoredCookies = if (!lanTransfer && !BackupConfig.ignoreCookies) {
             File(path, BackupConfig.cookieFileName).takeIf { it.exists() }?.let { file ->
@@ -261,11 +303,15 @@ object Restore {
             null
         }
         val restoredAutoTasks = fileToListT<AutoTaskRule>(path, "autoTask.json")
+        // 校验完成后停止后台导入；仅在恢复成功后清理仍存在的占位书。
+        if (restoredBooks.isNotEmpty()) BookListImportCoordinator.cancelAllImports()
+        val fontPaths = if (BackupConfig.ignoreReadConfig) emptyMap() else {
+            restoreReadingFonts(backupRoot, appCtx.externalFiles)
+        }
         val restoredBookUrls = hashSetOf<String>()
-        fileToListT<Book>(path, "bookshelf.json")?.let {
+        restoredBooks.takeIf { it.isNotEmpty() }?.let {
             it.forEach { book ->
                 if (lanTransfer) book.variable = null
-                book.upType()
                 book.normalizeLegacyPersistedCover()
                 book.customCoverUrl = book.customCoverUrl?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
@@ -280,10 +326,8 @@ object Restore {
                 }
             val newBooks = arrayListOf<Book>()
             val ignoreLocalBook = BackupConfig.ignoreLocalBook
+            if (!ignoreLocalBook) restoreLocalBooks(it, backupRoot)
             it.forEach { book ->
-                if (ignoreLocalBook && book.isLocal) {
-                    return@forEach
-                }
                 restoredBookUrls.add(book.bookUrl)
                 if (lanTransfer) {
                     appDb.bookDao.upsertPreservingVariable(book)
@@ -310,6 +354,9 @@ object Restore {
         fileToListT<BookHighlight>(path, "highlight.json")?.let { highlights ->
             kotlin.runCatching {
                 applyLegacyHighlightStyles(File(path, "highlight.json").readText(), highlights)
+                if (fontPaths.isNotEmpty()) {
+                    highlights.forEach { it.style = remapReadingFonts(it.style.orEmpty(), fontPaths) }
+                }
                 applyLegacyHighlightOwners(highlights)
                 appDb.bookHighlightDao.insert(*highlights.toTypedArray())
             }.onFailure {
@@ -318,18 +365,30 @@ object Restore {
         }
         fileToListT<HighlightRule>(path, "highlightRule.json")?.let { rules ->
             kotlin.runCatching {
+                if (fontPaths.isNotEmpty()) {
+                    rules.forEach { it.style = remapReadingFonts(it.style.orEmpty(), fontPaths) }
+                }
                 appDb.highlightRuleDao.replaceAll(rules.map(HighlightRule::normalizeForRestore))
             }.onFailure {
                 AppLog.put("恢复高亮规则出错\n${it.localizedMessage}", it)
             }
         }
         fileToListT<BookGroup>(path, "bookGroup.json")?.let { groups ->
+            // 分组连同 order 原样恢复，「导入中」「导入失败」与「全部」同样处理
             groups.forEach { group ->
                 group.cover = group.cover?.let { coverPath ->
                     remapRestoredCoverPath(coverPath, backupRoot, appCtx.externalFiles)
                 }
             }
-            appDb.bookGroupDao.insert(*groups.toTypedArray())
+            if (groups.isNotEmpty()) {
+                appDb.bookGroupDao.insert(*groups.toTypedArray())
+            }
+            runCatching {
+                // 老备份里没有这两个分组时补建，位置走默认（「全部」之后）或一次性迁移
+                AppDatabase.insertDefaultImportGroups(appDb.openHelper.writableDatabase)
+            }.onFailure {
+                AppLog.put("恢复备份后重建书单导入分组失败\n" + it.localizedMessage, it)
+            }
         }
         fileToListT<BookSource>(path, "bookSource.json")?.let {
             appDb.bookSourceDao.insert(*it.toTypedArray())
@@ -441,12 +500,15 @@ object Restore {
             AppLog.put("恢复封面规则出错\n${it.localizedMessage}", it)
         }
         if (!BackupConfig.ignoreReadConfig) {
+            fun File.restoreConfig(target: File) {
+                if (fontPaths.isEmpty()) copyTo(target, overwrite = true)
+                else target.writeText(remapReadingFonts(readText(), fontPaths))
+            }
             //恢复阅读界面配置
             File(path, ReadBookConfig.configFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.configFilePath)
-                copyTo(File(ReadBookConfig.configFilePath))
+                restoreConfig(File(ReadBookConfig.configFilePath))
                 ReadBookConfig.initConfigs()
             }?.onFailure {
                 AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
@@ -454,8 +516,7 @@ object Restore {
             File(path, ReadBookConfig.shareConfigFileName).takeIf {
                 it.exists()
             }?.runCatching {
-                FileUtils.delete(ReadBookConfig.shareConfigFilePath)
-                copyTo(File(ReadBookConfig.shareConfigFilePath))
+                restoreConfig(File(ReadBookConfig.shareConfigFilePath))
                 // The restored readStyleSelect preference is applied below.
                 // Normalize only after that preference is available so a
                 // previous device's selected style cannot overwrite every
@@ -468,6 +529,11 @@ object Restore {
         //AppWebDav.downBgs()
         restoredPreferences?.let { map ->
             val edit = appCtx.defaultSharedPreferences.edit()
+            // 记录恢复前的 WebDAV 配置，恢复后用于判断授权缓存是否需要联网刷新
+            val oldWebDavAccount = appCtx.getPrefString(PreferKey.webDavAccount)
+            val oldWebDavPassword = appCtx.getPrefString(PreferKey.webDavPassword)
+            val oldWebDavUrl = appCtx.getPrefString(PreferKey.webDavUrl)
+            val oldWebDavDir = appCtx.getPrefString(PreferKey.webDavDir)
 
             map.forEach { (key, value) ->
                 if (BackupConfig.keyIsNotIgnore(key) &&
@@ -579,6 +645,21 @@ object Restore {
                 edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             edit.apply()
+            // 仅当备份改动了 WebDAV 账号/密码/地址/目录时才刷新授权；
+            // WebDAV 配置未变化时不刷新，避免校验失败误删本机保存的密码。
+            val webDavConfigChanged = oldWebDavAccount != appCtx.getPrefString(PreferKey.webDavAccount) ||
+                oldWebDavPassword != appCtx.getPrefString(PreferKey.webDavPassword) ||
+                oldWebDavUrl != appCtx.getPrefString(PreferKey.webDavUrl) ||
+                oldWebDavDir != appCtx.getPrefString(PreferKey.webDavDir)
+            if (webDavConfigChanged) {
+                withContext(IO) {
+                    kotlin.runCatching {
+                        AppWebDav.upConfig()
+                    }.onFailure {
+                        AppLog.put("恢复后刷新 WebDAV 配置出错\n${it.localizedMessage}", it)
+                    }
+                }
+            }
         }
         restoredVideoPreferences?.let { map ->
             appCtx.getSharedPreferences(VIDEO_PREF_NAME, Context.MODE_PRIVATE).edit().apply {
@@ -626,8 +707,12 @@ object Restore {
         restoreBackupMediaDirectory(File(path), appCtx.externalFiles, readRecordCoverDirectory).getOrThrow()
         backgroundRestoreResult?.getOrThrow()
         if (!restoredAutoTasks.isNullOrEmpty()) {
-            appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
+            AutoTask.replaceRules(restoredAutoTasks) {
+                appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())
+            }
         }
+        if (!lanTransfer) BackupConfig.restoreIgnoreConfig(restoredIgnoreConfig)
+        restoredPreferences?.let(BackupConfig::restoreContentSelection)
         AutoTaskScheduler.refresh(appCtx)
         appCtx.toastOnUi(R.string.restore_success)
         withContext(Main) {

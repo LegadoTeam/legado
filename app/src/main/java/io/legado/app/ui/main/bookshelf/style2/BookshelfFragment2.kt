@@ -27,6 +27,7 @@ import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
+import io.legado.app.ui.main.bookshelf.BookListImportCoordinator
 import io.legado.app.utils.MenuExtensions
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChangeFirst
@@ -104,7 +105,11 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         binding.refreshLayout.setColorSchemeColors(accentColor)
         binding.refreshLayout.setOnRefreshListener {
             binding.refreshLayout.isRefreshing = false
-            activityViewModel.upToc(books, onlyUpdateRead)
+            when (groupId) {
+                BookGroup.IdImportFailed -> retryFailedImports()
+                BookGroup.IdImporting -> Unit
+                else -> activityViewModel.upToc(books, onlyUpdateRead)
+            }
         }
         if (bookshelfLayout >= 2) {
             binding.rvBookshelf.layoutManager = GridLayoutManager(context, bookshelfLayout)
@@ -175,6 +180,12 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
 
     override fun upSort() {
         initBooksData()
+    }
+
+    private fun retryFailedImports() {
+        groupId = BookGroup.IdImporting
+        initBooksData()
+        BookListImportCoordinator.retryFailedBooks()
     }
 
     private fun initBooksData() {

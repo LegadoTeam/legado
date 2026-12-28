@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.app.Application
 import android.util.Size
+import android.view.View
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.constant.PreferKey
@@ -21,6 +23,8 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.ui.book.read.ReadBookViewModel
 import io.legado.app.ui.main.MainViewModel
 import io.legado.app.ui.main.TocUpdatePolicy
+import io.legado.app.ui.main.bookshelf.updateBookshelfUnread
+import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.defaultSharedPreferences
 import kotlinx.coroutines.Dispatchers.IO
@@ -53,6 +57,139 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class ContentReversalCacheTest {
+    @Test fun changedChapterUrlMarksFinishedBookWithoutInventingUnreadChapters() = withChapter { book, chapter ->
+        val dao = appDb.bookChapterDao
+        val original = listOf("a", "b", "c").mapIndexed { i, id ->
+            chapter.copy(index = i, url = "${book.bookUrl}/$id", title = "Chapter $i")
+        }
+        dao.delByBook(book.bookUrl)
+        dao.insert(*original.toTypedArray())
+        val current = book.copy(
+            origin = "https://example.invalid", totalChapterNum = 3, latestChapterTime = 10L,
+            durChapterIndex = 2, durChapterTitle = original.last().title
+        )
+        fun refresh(toc: List<BookChapter>) = current.copy(lastCheckTime = 20L).apply {
+            sync(current, toc)
+        }
+        val unchanged = refresh(original)
+        assertEquals(0, unchanged.lastCheckCount)
+        assertEquals(10L, unchanged.latestChapterTime)
+        assertEquals(0, refresh(original.reversed()).lastCheckCount)
+        assertEquals(0, refresh(original.map { it.copy(title = "Renamed") }).lastCheckCount)
+        val replaced = refresh(original.toMutableList().apply {
+            this[1] = this[1].copy(url = "${book.bookUrl}/d")
+        })
+        assertEquals(1, replaced.lastCheckCount)
+        assertEquals(20L, replaced.latestChapterTime)
+        assertEquals(2, replaced.durChapterIndex)
+        assertEquals(0, replaced.getUnreadChapterNum())
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val badge = BadgeView(instrumentation.targetContext)
+            badge.updateBookshelfUnread(replaced)
+            assertEquals(View.VISIBLE, badge.visibility)
+            assertTrue(badge.text.isEmpty())
+            assertTrue(badge.contentDescription?.contains(current.name) == true)
+            badge.updateBookshelfUnread(replaced.copy(durChapterIndex = 0))
+            assertEquals("2", badge.text.toString())
+            assertTrue(badge.contentDescription == null)
+            badge.updateBookshelfUnread(unchanged)
+            assertEquals(View.INVISIBLE, badge.visibility)
+        }
+        val pending = current.copy(lastCheckCount = 2)
+        val refreshed = current.copy().apply { sync(pending, original) }
+        assertEquals(2, refreshed.lastCheckCount)
+        dao.delByBook(book.bookUrl)
+        assertEquals(0, refresh(original).lastCheckCount)
+        val volume = original.first().copy(isVolume = true)
+        dao.insert(volume, original[1], original[2])
+        assertEquals(0, refresh(listOf(volume.copy(url = "volume"), original[1], original[2])).lastCheckCount)
+    }
+
+    @Test fun repeatedShelfRefreshPersistsTheFastBookBeforeTheSlowBookReturns() = withChapter { slow, _ ->
+        withChapter { fast, _ -> runBlocking {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val preferences = context.defaultSharedPreferences
+            val saved = preferences.all
+            val releaseSlow = CountDownLatch(1)
+            val slowCalls = AtomicInteger()
+            val fastCalls = AtomicInteger()
+            val server = object : NanoHTTPD("127.0.0.1", 0) {
+                override fun serve(session: IHTTPSession): Response {
+                    val number = when (session.uri) {
+                        "/slow" -> slowCalls.incrementAndGet().also {
+                            check(releaseSlow.await(30, TimeUnit.SECONDS))
+                        }
+                        "/fast" -> fastCalls.incrementAndGet()
+                        else -> return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                    }
+                    val chapter = "${session.uri}/$number"
+                    return newFixedLengthResponse(Response.Status.OK, "text/html",
+                        "<a href='$chapter'>Chapter $number</a>").apply { addHeader("Cache-Control", "no-store") }
+                }
+            }
+            val store = ViewModelStore()
+            server.start()
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val source = BookSource(bookSourceUrl = "$base/${UUID.randomUUID()}",
+                bookSourceName = "Repeated shelf refresh", eventListener = true)
+            source.getTocRule().apply { chapterList = "a"; chapterName = "text"; chapterUrl = "href" }
+            source.getContentRule().callBackJs = """
+                if (event === 'startShelfRefresh' || event === 'endShelfRefresh') {
+                    source.putVariable(source.getVariable() + event + '|');
+                }
+            """.trimIndent()
+            try {
+                preferences.edit().putBoolean(PreferKey.cronet, false)
+                    .putInt(PreferKey.threadCount, 2).putInt(PreferKey.preDownloadNum, 0).commit()
+                appDb.bookSourceDao.insert(source)
+                val books = listOf(slow, fast)
+                books.forEach { book ->
+                    book.origin = source.bookSourceUrl
+                    book.tocUrl = if (book === slow) "$base/slow" else "$base/fast"
+                    book.canUpdate = true
+                    appDb.bookDao.insert(book)
+                }
+                val shelf = withContext(Main) {
+                    MainViewModel(context.applicationContext as Application).also { store.put("shelf", it) }
+                }
+                suspend fun awaitUpdate(book: Book, version: Int, events: String) {
+                    val done = withTimeoutOrNull(10_000) {
+                        while (slowCalls.get() == 0 || shelf.isUpdate(book.bookUrl) ||
+                            appDb.bookChapterDao.getChapter(book.bookUrl, 0)?.title != "Chapter $version" ||
+                            source.getVariable() != events) delay(20)
+                        true
+                    }
+                    assertTrue("Chapter $version, slow=$slowCalls, fast=$fastCalls, callbacks=${source.getVariable()}",
+                        done == true)
+                }
+                shelf.upToc(books, onlyUpdateRead = false)
+                awaitUpdate(fast, 1, "startShelfRefresh|")
+                shelf.upToc(books, onlyUpdateRead = false)
+                awaitUpdate(fast, 2, "startShelfRefresh|")
+                assertTrue(shelf.isUpdate(slow.bookUrl))
+                releaseSlow.countDown()
+                awaitUpdate(slow, 1, "startShelfRefresh|endShelfRefresh|")
+                assertEquals(1, slowCalls.get())
+                assertEquals(2, fastCalls.get())
+            } finally {
+                releaseSlow.countDown()
+                withContext(Main) { store.clear() }
+                server.stop()
+                appDb.bookSourceDao.delete(source)
+                source.putVariable(null)
+                preferences.edit().apply {
+                    val cronet = saved[PreferKey.cronet] as Boolean?
+                    if (cronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, cronet)
+                    for (key in listOf(PreferKey.threadCount, PreferKey.preDownloadNum)) {
+                        val value = saved[key] as Int?
+                        if (value == null) remove(key) else putInt(key, value)
+                    }
+                }.commit()
+            }
+        } }
+    }
+
     @Test fun acceptedResourceGenerationsSurviveBookChangesAndRespectShelfScope() = withChapter { first, _ ->
         withChapter { second, _ -> runBlocking {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -302,18 +439,124 @@ class ContentReversalCacheTest {
         } }
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun byteImageProbeRejectsHtmlAndPreservesSvgFallback() {
+        // Neither input has bitmap bounds. On Android 10 the old ImageDecoder overload
+        // would throw NoSuchMethodError before the caller could check for SVG.
+        val html = "<html><body>Image unavailable</body></html>".toByteArray()
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>""".toByteArray()
+        assertFalse(BitmapUtils.isImage(html))
+        assertFalse(BookHelp.checkImage(html))
+        assertFalse(BitmapUtils.isImage(svg))
+        assertTrue(BookHelp.checkImage(svg))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28)
+    fun truncatedHeifRefreshPreservesResourcesUntilACompleteRetry() = withChapter { book, original ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val preferences = instrumentation.targetContext.defaultSharedPreferences
+        val oldCronet = preferences.all[PreferKey.cronet] as Boolean?
+        val heic = instrumentation.context.assets.open("dialog-stripes.heic").use { it.readBytes() }
+        // Both prefixes contain a complete ftyp box. The second also contains ispe,
+        // but neither has the mdat box that carries the pixels.
+        val header = heic.copyOf(28)
+        val metadata = heic.copyOf(371)
+        assertTrue(BitmapUtils.hasHeifFileSignature(header))
+        assertTrue(BookHelp.checkImage(header)) // Ordinary downloads still use the fast path.
+        assertEquals(1024 to 512, BitmapUtils.findHeifImageDimensions(metadata))
+        val response = AtomicReference(header)
+        val requests = AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                return when (session.uri) {
+                    "/chapter" -> newFixedLengthResponse(Response.Status.OK, "text/plain",
+                        """<img src="http://127.0.0.1:$listeningPort/page.jpg"/> Updated chapter""")
+                    "/page.jpg" -> {
+                        requests.incrementAndGet()
+                        val bytes = response.get()
+                        newFixedLengthResponse(Response.Status.OK, "image/heic", bytes.inputStream(), bytes.size.toLong())
+                    }
+                    else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "")
+                }.apply { addHeader("Cache-Control", "no-store") }
+            }
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.listeningPort}"
+        val src = "$base/page.jpg"
+        val chapter = original.copy(url = "$base/chapter", baseUrl = base)
+        val source = BookSource(bookSourceUrl = "$base/source", bookSourceName = "HEIF refresh")
+        source.getContentRule().content = "@js:result"
+        try {
+            preferences.edit().putBoolean(PreferKey.cronet, false).commit()
+            book.origin = source.bookSourceUrl
+            book.totalChapterNum = 1
+            book.setUseReplaceRule(false)
+            book.setReSegment(false)
+            appDb.bookSourceDao.insert(source)
+            appDb.bookDao.insert(book)
+            appDb.bookChapterDao.insert(chapter)
+            val previous = png(4, 2, Color.RED)
+            val body = """<img src="$src"/> Original chapter"""
+            BookHelp.saveText(book, chapter, body)
+            BookHelp.writeImage(book, src, previous)
+            val file = BookHelp.getImage(book, src)
+            val token = BookHelp.contentSaveToken(book, chapter)
+            val revision = BookHelp.imageSaveVersion(book, src)
+            assertEquals(Color.RED, ImageProvider.getImage(book, src, 2048).getPixel(0, 0))
+
+            runBlocking(IO) {
+                for ((index, bytes) in listOf(header, metadata).withIndex()) {
+                    response.set(bytes)
+                    val failure = runCatching { refreshBookResources(source, book, listOf(chapter)) }.exceptionOrNull()
+                    assertEquals(index + 1, requests.get())
+                    assertTrue("Rejected ${bytes.size} bytes: $failure", failure?.message?.contains(src) == true)
+                    assertTrue(BookHelp.isContentSaveCurrent(token))
+                    assertEquals(revision, BookHelp.imageSaveVersion(book, src))
+                    assertEquals(body, BookHelp.getContent(book, chapter))
+                    assertArrayEquals(previous, file.readBytes())
+                    assertEquals(Color.RED, ImageProvider.getImage(book, src, 2048).getPixel(0, 0))
+                }
+                response.set(heic)
+                refreshBookResources(source, book, listOf(chapter))
+            }
+            assertEquals(3, requests.get())
+            assertFalse(BookHelp.isContentSaveCurrent(token))
+            assertTrue(BookHelp.imageSaveVersion(book, src) > revision)
+            assertTrue(BookHelp.getContent(book, chapter)?.contains("Updated chapter") == true)
+            assertArrayEquals(heic, file.readBytes())
+            val bitmap = ImageProvider.getImage(book, src, 2048)
+            assertEquals(Size(1024, 512), Size(bitmap.width, bitmap.height))
+            val red = bitmap.getPixel(170, 256)
+            val green = bitmap.getPixel(512, 256)
+            val blue = bitmap.getPixel(853, 256)
+            assertTrue(Color.red(red) - Color.blue(red) > 60)
+            assertTrue(Color.green(green) - Color.red(green) > 60)
+            assertTrue(Color.blue(blue) - Color.green(blue) > 60)
+        } finally {
+            server.stop()
+            ImageProvider.clearImage(book, src)
+            appDb.bookSourceDao.delete(source)
+            preferences.edit().apply {
+                if (oldCronet == null) remove(PreferKey.cronet) else putBoolean(PreferKey.cronet, oldCronet)
+            }.commit()
+        }
+    }
+
+    private fun png(width: Int, height: Int, color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            bitmap.eraseColor(color)
+            ByteArrayOutputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                it.toByteArray()
+            }
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun imageRefreshDropsOldPixelsDimensionsAndAnInFlightResponse() = withChapter { book, chapter ->
         runBlocking {
-            fun png(width: Int, height: Int, color: Int): ByteArray {
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                return try {
-                    bitmap.eraseColor(color)
-                    ByteArrayOutputStream().use {
-                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
-                        it.toByteArray()
-                    }
-                } finally { bitmap.recycle() }
-            }
             val oldBytes = png(4, 2, Color.RED)
             val freshBytes = png(8, 3, Color.GREEN)
             val entered = CountDownLatch(1)
