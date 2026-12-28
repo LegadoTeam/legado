@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.SystemClock
+import android.widget.TextView
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,12 +17,14 @@ import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.ui.rss.read.ReadRssActivity
 import io.legado.app.ui.rss.read.ReadRssViewModel
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.getCompatColor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -307,6 +311,44 @@ class RssSearchUiTest {
         awaitPage("B", "B", 30, firstRead = true)
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         awaitPage(null, "feed", 30, firstRead = true)
+    }
+
+    @Test
+    fun returningDuringPendingReadDiffRestoresHistoryWithoutAnotherSearch() {
+        launch(initialKey = "B")
+        appDb.rssReadRecordDao.insertRecord(RssReadRecord(record = post(1), origin = source.sourceUrl))
+        awaitPage("B", "B", 30, firstRead = true)
+        scenario.onActivity { activity ->
+            val page = requireNotNull(activity.visiblePage)
+            val adapter = requireNotNull(page.articles)
+            val current = adapter.getItems()
+            // 重建已读记录已写入、列表还没提交差异的瞬间。同一主线程回调内暂停，
+            // 保证差异不能抢先提交，不依赖机器速度或休眠时长。
+            adapter.setItems(current.map { it.copy(read = false) })
+            adapter.setItems(current, object : DiffUtil.ItemCallback<RssArticle>() {
+                override fun areItemsTheSame(oldItem: RssArticle, newItem: RssArticle) =
+                    oldItem.link == newItem.link
+
+                override fun areContentsTheSame(oldItem: RssArticle, newItem: RssArticle) =
+                    oldItem.read == newItem.read
+            }, true)
+            assertTrue(adapter.hasPendingDiff)
+            val manager = page.parentFragmentManager
+            manager.beginTransaction().setMaxLifecycle(page, Lifecycle.State.STARTED).commitNow()
+            assertFalse(requireNotNull(adapter.getItem(0)).read)
+            manager.beginTransaction().setMaxLifecycle(page, Lifecycle.State.RESUMED).commitNow()
+        }
+        awaitPage("B", "B", 30, firstRead = true)
+        awaitListLayout()
+        scenario.onActivity { activity ->
+            val list = requireNotNull(activity.visiblePage).requireView()
+                .findViewById<RecyclerView>(R.id.recycler_view)
+            val row = requireNotNull(list.findViewHolderForAdapterPosition(0)).itemView
+            val title = row.findViewById<TextView>(R.id.tv_title)
+            assertEquals("B-1", title.text.toString())
+            assertEquals(activity.getCompatColor(R.color.tv_text_summary), title.currentTextColor)
+        }
+        assertEquals(listOf("B/1"), requests.toList())
     }
 
     @Test
