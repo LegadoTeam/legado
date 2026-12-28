@@ -1,0 +1,397 @@
+plugins {
+    alias libs.plugins.android.application
+    alias libs.plugins.kotlin.parcelize
+    alias libs.plugins.room
+    alias libs.plugins.ksp
+    alias libs.plugins.google.services
+}
+apply from: 'download.gradle'
+apply from: 'cronet-loader.gradle'
+
+// 可选：构建不含 Firebase / Google Play services 的“干净”包
+// 用法：./gradlew :app:assembleRelease -PcleanTelemetry=true
+def cleanTelemetry = project.findProperty("cleanTelemetry")?.toBoolean() ?: false
+if (cleanTelemetry) {
+    configurations.configureEach {
+        exclude group: "com.google.firebase"
+        exclude group: "com.google.android.gms"
+    }
+}
+
+static def releaseTime() {
+    return new Date().format("yyMMddHH", TimeZone.getTimeZone("GMT+8"))
+}
+
+def version = "3." + releaseTime()
+def versionCodeValue = 30000
+// Preserve the published code at this point, then ignore GitHub wrapper merge commits.
+def versionCodeBaseCommit = '9639f027fbc8cfdf57ce136a9e0c98829a235aef'
+def versionCodeAtBase = 37540
+try {
+    def gitCount = providers.exec {
+        commandLine 'git', 'rev-list', "${versionCodeBaseCommit}..HEAD", '--count', '--no-merges'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+    if (gitCount) {
+        versionCodeValue = versionCodeAtBase + Integer.parseInt(gitCount)
+    }
+} catch (ignored) {
+    // Keep source archives buildable when Git is unavailable.
+}
+def armOnly = project.findProperty("armOnly")?.toBoolean() ?: false
+
+base {
+    archivesName.set("legado_" + version)
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+android {
+    compileSdk = rootProject.ext.compile_sdk_version
+    namespace = 'io.legado.app'
+
+    signingConfigs {
+        if (project.hasProperty("RELEASE_STORE_FILE")) {
+            myConfig {
+                storeFile = file(RELEASE_STORE_FILE)
+                storePassword = RELEASE_STORE_PASSWORD
+                keyAlias = RELEASE_KEY_ALIAS
+                keyPassword = RELEASE_KEY_PASSWORD
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
+    }
+    defaultConfig {
+        applicationId = "com.legado.app"
+        minSdk = 23
+        targetSdk = 36
+        versionCode = versionCodeValue
+        versionName = version
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        if (armOnly) {
+            ndk {
+                abiFilters.addAll(['arm64-v8a', 'armeabi-v7a'])
+            }
+        }
+
+        buildConfigField "String", "Cronet_Version", "\"$CronetVersion\""
+        buildConfigField "String", "Cronet_Main_Version", "\"$CronetMainVersion\""
+
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments.putAll([
+                        "room.incremental"     : "true",
+                        "room.expandProjection": "true",
+                        "room.schemaLocation"  : "$projectDir/schemas".toString()
+                ])
+            }
+        }
+    }
+    androidResources {
+        // Keep app translations while dropping unused transitive dependency locales.
+        localeFilters.addAll([
+                'en',
+                'es-rES',
+                'ja-rJP',
+                'pt-rBR',
+                'vi',
+                'zh',
+                // AndroidX stores Simplified Chinese switch labels under zh-rCN.
+                'zh-rCN',
+                'zh-rHK',
+                'zh-rTW'
+        ])
+    }
+    buildFeatures {
+        buildConfig = true
+        viewBinding = true
+    }
+    buildTypes {
+        release {
+            if (project.hasProperty("RELEASE_STORE_FILE")) {
+                signingConfig = signingConfigs.myConfig
+            }
+            applicationIdSuffix = '.release'
+            if (getApplicationIdSuffix() == '.releaseA') {
+                manifestPlaceholders.put("app_name", "@string/app_name_a")
+            } else {
+                manifestPlaceholders.put("app_name", "@string/app_name")
+            }
+
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
+        }
+        debug {
+            if (project.hasProperty("RELEASE_STORE_FILE")) {
+                signingConfig = signingConfigs.myConfig
+            }
+            manifestPlaceholders.put("app_name", "@string/app_name")
+
+            applicationIdSuffix = '.debug'
+            versionNameSuffix = 'debug'
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'cronet-proguard-rules.pro'
+        }
+    }
+    flavorDimensions.add('mode')
+    productFlavors {
+        app {
+            dimension = "mode"
+            manifestPlaceholders.put("APP_CHANNEL_VALUE", "app")
+        }
+    }
+
+    compileOptions {
+        // Flag to enable support for the new language APIs
+        coreLibraryDesugaringEnabled = true
+        // Sets Java compatibility
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+    packaging {
+        resources.excludes.add('META-INF/*')
+        // R8 removes the transcode implementation; these bundled resources have no runtime reader.
+        resources.excludes.addAll([
+                'tables/Transcoder_*.bin',
+                '*.proto',
+                '**/*.proto',
+                'src/**',
+                // kotlin-reflect and its builtins loaders are not part of the release runtime.
+                'kotlin/*.kotlin_builtins',
+                'kotlin/**/*.kotlin_builtins'
+        ])
+        jniLibs {
+            // These dependencies already ship stripped; skip redundant strip attempts.
+            keepDebugSymbols.addAll([
+                    '**/libandroidx.graphics.path.so',
+                    '**/libarchive-jni.so',
+                    '**/libdatastore_shared_counter.so',
+                    '**/libimage_processing_util_jni.so',
+                    '**/librenderscript-toolkit.so',
+                    '**/librtmp-jni.so',
+                    '**/libsurface_util_jni.so'
+            ])
+        }
+    }
+
+    sourceSets {
+        // Adds exported schema location as test app assets.
+        androidTest.assets.directories.add('schemas')
+    }
+    lint {
+        checkDependencies = true
+        disable.add('MissingTranslation')
+    }
+}
+
+androidComponents {
+    // CI runs release unit tests as well as debug device tests.
+    beforeVariants(selector().withBuildType('release')) { variant ->
+        variant.enableUnitTest = true
+    }
+}
+
+room {
+    schemaDirectory "$projectDir/schemas"
+}
+// 设定Room的KSP参数
+ksp {
+    arg("room.incremental", "true")
+    arg("room.expandProjection", "true")
+    arg("room.generateKotlin", "false")
+}
+
+def mockitoAgent = configurations.create('mockitoAgent') {
+    canBeConsumed = false
+    transitive = false
+}
+
+tasks.withType(Test).configureEach {
+    // Attach explicitly on Java 21 instead of relying on runtime self-attachment.
+    jvmArgumentProviders.add({
+        ["-javaagent:${mockitoAgent.asPath}"]
+    } as org.gradle.process.CommandLineArgumentProvider)
+}
+
+dependencies {
+    //noinspection GradleDependency,GradlePackageUpdate
+    //coreLibraryDesugaring('com.android.tools:desugar_jdk_libs_nio:2.0.4')
+    coreLibraryDesugaring(libs.desugar)
+    testImplementation(libs.junit)
+    testImplementation(libs.mockito.core)
+    add(mockitoAgent.name, libs.mockito.core)
+    androidTestImplementation(libs.bundles.androidTest)
+    //kotlin
+    //noinspection GradleDependency,DifferentStdlibGradleVersion
+    implementation(libs.kotlin.stdlib)
+    //Kotlin反射
+    //noinspection GradleDependency,DifferentStdlibGradleVersion
+    //implementation(libs.kotlin.reflect)
+
+
+    //协程
+    //def coroutines_version = '1.7.3'
+    implementation(libs.bundles.coroutines)
+
+
+    //图像处理库Toolkit
+    implementation(libs.renderscript.intrinsics.replacement.toolkit)
+
+    //androidX
+    implementation(libs.core.ktx)
+    implementation(libs.appcompat.appcompat)
+    implementation(libs.activity.ktx)
+    implementation(libs.fragment.ktx)
+    implementation(libs.preference.ktx)
+    implementation(libs.androidx.constraintlayout)
+    implementation(libs.androidx.swiperefreshlayout)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.viewpager2)
+    implementation(libs.androidx.webkit)
+    implementation(libs.androidx.documentfile)
+
+    //google
+    implementation(libs.material)
+    implementation(libs.material.color.utilities)
+    implementation(libs.flexbox)
+    implementation(libs.gson)
+
+    //lifecycle
+    implementation(libs.lifecycle.common.java8)
+    implementation(libs.lifecycle.service)
+
+    //media
+    implementation(libs.media.media)
+    // For media playback using ExoPlayer
+    implementation(libs.media3.exoplayer)
+    //implementation(libs.media3.exoplayer.hls)
+    //implementation(libs.media3.ui)
+    // For loading data using the OkHttp network stack
+    implementation(libs.media3.datasource.okhttp)
+    // For exposing and controlling media sessions
+    //implementation "androidx.media3:media3-session:$media3_version"
+
+    //videoPlayer
+    implementation(libs.gsyVideoPlayer.java)
+    implementation(libs.gsyVideoPlayer.exo2) {
+        exclude(group: 'androidx.media3', module: 'media3-cast')
+    }
+    //弹幕
+    implementation (libs.danmakuFlameMaster)
+
+    //Splitties
+    implementation(libs.splitties.appctx)
+    implementation(libs.splitties.systemservices)
+    implementation(libs.splitties.views)
+
+    //room sql语句不高亮解决方法https://issuetracker.google.com/issues/234612964#comment6
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    //kapt("androidx.room:room-compiler:$room_version")
+    ksp(libs.room.compiler)
+    androidTestImplementation(libs.room.testing)
+
+    //liveEventBus
+    implementation(libs.liveeventbus)
+
+    //规则相关
+    implementation(libs.jsoup)
+    implementation(libs.json.path)
+    implementation(libs.jsoupxpath)
+    implementation(project(path: ':modules:book'))
+    implementation(project(path: ':modules:rhino'))
+
+    //JS rhino
+
+    //网络
+    implementation(libs.okhttp)
+    implementation(libs.brotli.dec)
+    implementation(fileTree(dir: 'cronetlib', include: ['*.jar', '*.aar'],
+            exclude: ['cronet_impl_native_java.jar']))
+    implementation(dynamicCronetJar)
+
+    implementation(libs.protobuf.javalite)
+
+    //Glide
+    implementation(libs.glide.glide)
+    implementation(libs.glide.okhttp)
+    ksp(libs.glide.ksp)
+
+    //Svg
+    implementation(libs.androidsvg)
+    //Glide svg plugin
+    implementation(libs.glide.svg)
+
+    //webServer
+    implementation(libs.nanohttpd.nanohttpd)
+    implementation(libs.nanohttpd.websocket)
+
+    //MCP server (Streamable HTTP)
+    implementation(libs.mcp.sdk.server) {
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
+    }
+    implementation(libs.ktor.server.cio) {
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
+    }
+    testImplementation(libs.ktor.server.test.host) {
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
+    }
+
+    //二维码
+    //noinspection GradleDependency
+    implementation(libs.zxing.lite)
+
+    //颜色选择
+    implementation(libs.colorpicker)
+
+    //压缩解压
+    implementation libs.libarchive
+
+    //apache
+    implementation(libs.commons.text)
+
+    //MarkDown
+    implementation(libs.markwon.core)
+    implementation(libs.markwon.image.glide)
+    implementation(libs.markwon.ext.tables)
+    implementation(libs.markwon.html)
+
+    //转换繁体
+    implementation(libs.quick.chinese.transfer.core)
+
+    //加解密类库,有些书源使用
+    //noinspection GradleDependency,GradlePackageUpdate
+    implementation(libs.hutool.crypto)
+    implementation(libs.bouncycastle.provider)
+    implementation(libs.bouncycastle.pkix)
+    implementation(libs.pdfbox.android) {
+        // PDFBox's older jdk15to18 artifacts duplicate the project's jdk18on classes.
+        exclude group: 'org.bouncycastle'
+    }
+
+    //firebase, 崩溃统计和性能统计
+    implementation platform(libs.firebase.bom)
+    implementation libs.firebase.analytics
+    implementation libs.firebase.perf
+
+    implementation libs.glide.recyclerview
+
+    //LeakCanary, 内存泄露检测
+    //debugImplementation('com.squareup.leakcanary:leakcanary-android:2.7')
+
+    //com.github.AmrDeveloper:CodeView代码编辑已集成到应用内
+    //epubLib集成到应用内
+    // 椒盐歌词
+    implementation(libs.lyricViewx)
+    // sora-editor代码编辑器,更丰富的编辑功能
+    implementation(platform(libs.soraEditor.bom))
+    implementation(libs.soraEditor.core)
+    implementation(libs.soraEditor.language.textmate)
+}

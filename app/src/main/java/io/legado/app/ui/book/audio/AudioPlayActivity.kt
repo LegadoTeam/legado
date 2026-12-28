@@ -1,0 +1,782 @@
+package io.legado.app.ui.book.audio
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.SeekBar
+import androidx.activity.addCallback
+import androidx.activity.viewModels
+import androidx.core.view.doOnLayout
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.updateLayoutParams
+import androidx.lifecycle.lifecycleScope
+import com.bumptech.glide.Glide
+import io.legado.app.R
+import io.legado.app.base.VMBaseActivity
+import io.legado.app.constant.BookType
+import io.legado.app.constant.EventBus
+import io.legado.app.constant.Status
+import io.legado.app.constant.Theme
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.replaceBookAfterSourceChange
+import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.BookSource
+import io.legado.app.databinding.ActivityAudioPlayBinding
+import io.legado.app.databinding.DialogDownloadChoiceBinding
+import io.legado.app.help.audio.AudioCacheManager
+import io.legado.app.help.audio.AudioCachePolicy
+import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.removeType
+import io.legado.app.help.book.simulatedTotalChapterNum
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.dialogs.alert
+import io.legado.app.model.AudioPlay
+import io.legado.app.model.AudioCacheKey
+import io.legado.app.model.AudioCacheStateChanged
+import io.legado.app.model.BookCover
+import io.legado.app.service.AudioCacheService
+import io.legado.app.service.AudioPlayService
+import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.audio.quality.QualityUi
+import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
+import io.legado.app.ui.book.source.edit.BookSourceEditActivity
+import io.legado.app.ui.book.toc.TocActivityResult
+import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.login.SourceLoginActivity
+import io.legado.app.ui.widget.seekbar.SeekBarChangeListener
+import io.legado.app.utils.StartActivityContract
+import io.legado.app.utils.applyNavigationBarPadding
+import io.legado.app.utils.dpToPx
+import io.legado.app.utils.invisible
+import io.legado.app.utils.observeEvent
+import io.legado.app.utils.observeEventSticky
+import io.legado.app.utils.postEvent
+import io.legado.app.utils.sendToClip
+import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.startActivity
+import io.legado.app.utils.startActivityForBook
+import io.legado.app.utils.toDurationTime
+import io.legado.app.utils.toastOnUi
+import io.legado.app.utils.viewbindingdelegate.viewBinding
+import io.legado.app.utils.visible
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Dispatchers.Default
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import splitties.views.onLongClick
+import java.util.Locale
+import io.legado.app.ui.book.audio.config.AudioSkipCredits
+import io.legado.app.ui.widget.dialog.SleepTimerDialog
+import com.dirror.lyricviewx.LyricEntry
+import com.dirror.lyricviewx.OnPlayClickListener
+import com.dirror.lyricviewx.LyricUtil
+import io.legado.app.help.CoverRotationController
+import io.legado.app.lib.theme.ThemeStore.Companion.accentColor
+import io.legado.app.ui.book.audio.SliderPopup.Companion.SPEED
+import io.legado.app.model.SourceCallBack
+import io.legado.app.utils.gone
+
+/**
+ * 音频播放
+ */
+@SuppressLint("ObsoleteSdkInt")
+class AudioPlayActivity :
+    VMBaseActivity<ActivityAudioPlayBinding, AudioPlayViewModel>(toolBarTheme = Theme.Dark),
+    ChangeBookSourceDialog.CallBack,
+    AudioPlay.CallBack,
+    SleepTimerDialog.CallBack {
+
+    override val binding by viewBinding(ActivityAudioPlayBinding::inflate)
+    override val viewModel by viewModels<AudioPlayViewModel>()
+    private val speedControlPopup by lazy { SliderPopup(this, SPEED) }
+    private var adjustProgress = false
+    private var playMode = AudioPlay.PlayMode.LIST_END_STOP
+    private val subtitlePager: AudioSubtitlePager by lazy {
+        AudioSubtitlePager(binding.playerPager) { index ->
+            val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
+            AudioPlay.adjustProgress(time.toInt())
+            playButton(false)
+        }
+    }
+    private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
+    private var lyricTimes: List<Long> = emptyList()
+    private var lyricOn = false
+    private var oldLyric: String? = null
+    private var coverRotationController: CoverRotationController? = null
+    private var menuCustomBtn: MenuItem? = null
+    private var pendingAudioCacheAction: (() -> Unit)? = null
+    private val qualityUi by lazy { QualityUi(this, binding, subtitlePager) }
+
+    private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
+        it?.let {
+            if (it[0] != AudioPlay.book?.durChapterIndex
+                || it[1] == 0
+            ) {
+                AudioPlay.skipTo(it[0] as Int)
+            }
+        }
+    }
+    private val sourceEditResult =
+        registerForActivityResult(StartActivityContract(BookSourceEditActivity::class.java)) {
+            if (it.resultCode == RESULT_OK) {
+                viewModel.upSource()
+            }
+        }
+    private val audioCacheDirSelect = registerForActivityResult(HandleFileContract()) { result ->
+        val treeUri = result.uri?.toString()
+        if (treeUri == null) {
+            pendingAudioCacheAction = null
+            return@registerForActivityResult
+        }
+        lifecycleScope.launch {
+            val available = withContext(IO) {
+                runCatching { AudioCacheManager.isCacheDirAvailable(treeUri) }
+                    .getOrDefault(false)
+            }
+            if (available) {
+                if (AppConfig.audioCacheTreeUri != treeUri) {
+                    AudioCacheService.stop(this@AudioPlayActivity)
+                }
+                AppConfig.audioCacheTreeUri = treeUri
+                toastOnUi(R.string.audio_cache_folder_selected)
+                pendingAudioCacheAction?.invoke()
+            } else {
+                toastOnUi(R.string.audio_cache_folder_invalid)
+            }
+            pendingAudioCacheAction = null
+        }
+    }
+
+    override fun onActivityCreated(savedInstanceState: Bundle?) {
+        onBackPressedDispatcher.addCallback(this) { finish() }
+        binding.titleBar.setBackgroundResource(R.color.transparent)
+        subtitlePager.onPageChanged = { showingList ->
+            if (!showingList) {
+                // 立即清掉 LyricViewX 残留时间线，再对齐当前播放字幕
+                val entries = lyricViewX.getLyricEntryList()
+                if (entries.isNotEmpty()) lyricViewX.loadLyric(entries)
+                lyricViewX.post { forceLyricToCurrent() }
+            }
+        }
+        AudioPlay.register(this)
+        viewModel.titleData.observe(this) { name ->
+            binding.titleBar.title = name
+            val lyric = AudioPlay.durChapter?.getVariable("lyric")?.takeIf { it.isNotBlank() }
+            upLyric(lyric ?: AudioPlay.durLyric)
+        }
+        viewModel.coverData.observe(this) {
+            upCover(it)
+        }
+        viewModel.customBtnListData.observe(this) { menuCustomBtn?.isVisible = it }
+        viewModel.initData(
+            intent = intent,
+            success = ::initListener,
+            error = ::finishAfterInitError,
+        )
+        initView()
+    }
+
+    private fun finishAfterInitError() {
+        super.finish()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val requestedBookUrl = intent.getStringExtra("bookUrl")
+        if (shouldReuseCurrentAudioPlay(requestedBookUrl, AudioPlay.book?.bookUrl)) return
+        viewModel.initData(
+            intent = intent,
+            success = ::initListener,
+            error = ::finishAfterInitError,
+        )
+    }
+
+    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.audio_play, menu)
+        menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
+            it.isVisible = viewModel.customBtnListData.value == true
+        }
+        return super.onCompatCreateOptionsMenu(menu)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        coverRotationController?.sync()
+        qualityUi.onNightChanged()
+        qualityUi.applyQualityMode(false)
+    }
+
+    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
+        menu.findItem(R.id.menu_login)?.isVisible = AudioPlay.bookSource?.hasLogin() == true
+        menu.findItem(R.id.menu_wake_lock)?.isChecked = AppConfig.audioPlayUseWakeLock
+        menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
+        menu.findItem(R.id.menu_quality_visual)?.isChecked = AppConfig.qualityVisual
+        return super.onMenuOpened(featureId, menu)
+    }
+
+    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            R.id.menu_custom_btn -> {
+                AudioPlay.bookSource?.let {source ->
+                    AudioPlay.book?.let { book ->
+                        SourceCallBack.callBackBtn(
+                            this,
+                            SourceCallBack.CLICK_CUSTOM_BUTTON,
+                            source,
+                            book,
+                            AudioPlay.durChapter,
+                            BookType.audio
+                        )
+                    }
+                }
+            }
+            R.id.menu_change_source -> AudioPlay.book?.let {
+                showDialogFragment(ChangeBookSourceDialog(it.name, it.author))
+            }
+
+            R.id.menu_login -> AudioPlay.bookSource?.let {
+                startActivity<SourceLoginActivity> {
+                    putExtra("bookType", BookType.audio)
+                }
+            }
+
+            R.id.menu_wake_lock -> AppConfig.audioPlayUseWakeLock = !AppConfig.audioPlayUseWakeLock
+            R.id.menu_cover_rotation -> {
+                AppConfig.coverRotation = !item.isChecked
+                coverRotationController?.sync()
+            }
+            R.id.menu_copy_audio_url -> {
+                AudioPlay.book?.let {
+                    val url = AudioPlay.durPlayUrl.ifBlank {
+                        AudioPlay.durChapter?.resourceUrl.orEmpty()
+                    }
+                    SourceCallBack.callBackBtn(
+                        this,
+                        SourceCallBack.CLICK_COPY_PLAY_URL,
+                        AudioPlay.bookSource,
+                        it,
+                        AudioPlay.durChapter,
+                        BookType.audio,
+                        url
+                    ) {
+                        sendToClip(url)
+                    }
+                }
+            }
+            R.id.menu_audio_cache_folder -> selectAudioCacheFolder()
+            R.id.menu_audio_cache_range -> showAudioCacheRange()
+            R.id.menu_clear_current_audio_cache -> clearCurrentAudioCache()
+            R.id.menu_edit_source -> AudioPlay.bookSource?.let {
+                sourceEditResult.launch {
+                    putExtra("sourceUrl", it.bookSourceUrl)
+                }
+            }
+
+            /* 跳过片头片尾设定按钮 */
+            R.id.menu_skip_credits -> AudioPlay.book?.let {
+                showDialogFragment(AudioSkipCredits.newInstance(it))
+            }
+
+            R.id.menu_quality_visual -> {
+                AppConfig.qualityVisual = !item.isChecked
+                item.isChecked = AppConfig.qualityVisual
+                qualityUi.applyQualityMode(true)
+            }
+            R.id.menu_log -> showDialogFragment<AppLogDialog>()
+        }
+        return super.onCompatOptionsItemSelected(item)
+    }
+
+    private fun selectAudioCacheFolder(onSelected: (() -> Unit)? = null) {
+        pendingAudioCacheAction = onSelected
+        audioCacheDirSelect.launch {
+            title = getString(R.string.audio_cache_select_folder)
+            mode = HandleFileContract.DIR_SYS
+        }
+    }
+
+    private fun ensureAudioCacheFolder(action: () -> Unit) {
+        val treeUri = AppConfig.audioCacheTreeUri
+        lifecycleScope.launch {
+            val available = withContext(IO) {
+                runCatching { AudioCacheManager.isCacheDirAvailable(treeUri) }
+                    .getOrDefault(false)
+            }
+            if (available) {
+                action()
+            } else {
+                toastOnUi(
+                    if (treeUri.isNullOrBlank()) R.string.audio_cache_folder_not_set
+                    else R.string.audio_cache_folder_invalid
+                )
+                selectAudioCacheFolder(action)
+            }
+        }
+    }
+
+    private fun showAudioCacheRange() {
+        val book = AudioPlay.book ?: return
+        val chapterCount = AudioPlay.simulatedChapterSize.takeIf { it > 0 }
+            ?: book.simulatedTotalChapterNum()
+        if (chapterCount <= 0) return
+        alert(titleResource = R.string.audio_cache_range) {
+            val dialogBinding = DialogDownloadChoiceBinding.inflate(layoutInflater).apply {
+                editStart.setText((AudioPlay.durChapterIndex + 1).toString())
+                editEnd.setText(chapterCount.toString())
+            }
+            customView { dialogBinding.root }
+            okButton {
+                val start = dialogBinding.editStart.text?.toString()?.trim()?.toIntOrNull()
+                val end = dialogBinding.editEnd.text?.toString()?.trim()?.toIntOrNull()
+                val range = AudioCachePolicy.normalizeRange(
+                    start = start?.minus(1) ?: -1,
+                    endInclusive = end?.minus(1) ?: -1,
+                    chapterCount = chapterCount,
+                )
+                if (range == null) {
+                    toastOnUi(R.string.error_scope_input)
+                    return@okButton
+                }
+                ensureAudioCacheFolder {
+                    AudioCacheService.start(
+                        this@AudioPlayActivity,
+                        book.bookUrl,
+                        range.first,
+                        range.last,
+                    )
+                    toastOnUi(R.string.audio_cache_start_range)
+                }
+            }
+            cancelButton()
+        }
+    }
+
+    private fun clearCurrentAudioCache() {
+        val book = AudioPlay.book ?: return
+        val chapter = AudioPlay.durChapter ?: return
+        ensureAudioCacheFolder {
+            val treeUri = AppConfig.audioCacheTreeUri
+            lifecycleScope.launch {
+                val removed = withContext(IO) {
+                    runCatching {
+                        AudioCacheManager.removeCachedChapter(
+                            treeUri,
+                            book.bookUrl,
+                            chapter,
+                        )
+                    }.getOrDefault(false)
+                }
+                if (removed) {
+                    postEvent(
+                        EventBus.AUDIO_CACHE_CHANGED,
+                        AudioCacheStateChanged(
+                            bookUrl = book.bookUrl,
+                            key = AudioCacheKey.from(chapter),
+                            cached = false,
+                            treeUri = treeUri,
+                        )
+                    )
+                    toastOnUi(R.string.audio_cache_current_chapter_cleared)
+                } else {
+                    toastOnUi(R.string.audio_cache_current_chapter_not_found)
+                }
+            }
+        }
+    }
+
+    private fun initView() {
+        observeEventSticky<AudioPlay.PlayMode>(EventBus.PLAY_MODE_CHANGED) {
+            playMode = it
+            updatePlayModeIcon()
+        }
+        binding.playerProgress.setOnSeekBarChangeListener(object : SeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                binding.tvDurTime.text = progress.toDurationTime()
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                adjustProgress = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                adjustProgress = false
+                AudioPlay.adjustProgress(seekBar.progress)
+            }
+        })
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            binding.tvSpeed.invisible()
+        } else {
+            updateSpeed(AudioPlayService.playSpeed)
+            binding.tvSpeed.setOnClickListener {
+                speedControlPopup.showAsDropDown(it, 0, (-100).dpToPx(), Gravity.TOP)
+            }
+        }
+
+        binding.ivTimer.setOnClickListener {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    AudioPlayService.timeMinute,
+                    AudioPlayService.chapterToStop,
+                    useEpisodes = true,
+                )
+            )
+        }
+        binding.llPlayMenu.applyNavigationBarPadding()
+        binding.fitPlaybackControls()
+        binding.qualityBottom.applyNavigationBarPadding()
+        qualityUi.onSpeedClick = {
+            speedControlPopup.showAsDropDown(binding.tvSpeed, 0, (-100).dpToPx(), Gravity.TOP)
+        }
+        qualityUi.onPlayClick = { playButton() }
+        qualityUi.onSeekStart = { adjustProgress = true }
+        qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = p.toDurationTime() }
+        qualityUi.onSeekStop = { p ->
+            adjustProgress = false
+            AudioPlay.adjustProgress(p)
+        }
+        qualityUi.init()
+        coverRotationController = CoverRotationController(
+            subtitlePager.coverBinding.ivCover,
+            isPlaying = { AudioPlay.status == Status.PLAY },
+        ).also { it.sync() }
+    }
+
+    private fun updateSpeed(speed: Float) {
+        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
+    }
+
+    private fun initListener() {
+        binding.ivPlayMode.setOnClickListener {
+            AudioPlay.changePlayMode()
+        }
+        binding.fabPlayStop.setOnClickListener {
+            playButton()
+        }
+        binding.fabPlayStop.onLongClick {
+            AudioPlay.stop()
+        }
+        binding.ivSkipNext.setOnClickListener {
+            AudioPlay.next()
+        }
+        binding.ivSkipPrevious.setOnClickListener {
+            AudioPlay.prev()
+        }
+        binding.ivChapter.setOnClickListener {
+            AudioPlay.book?.let {
+                tocActivityResult.launch(it.bookUrl)
+            }
+        }
+    }
+
+    private fun updatePlayModeIcon() {
+        binding.ivPlayMode.setImageResource(playMode.iconRes)
+    }
+
+    private fun upCover(path: String?) {
+        if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
+            // A reused player must also cancel the previous book's pending background request.
+            val requests = Glide.with(this)
+            requests.clear(binding.ivBg)
+            requests.clear(subtitlePager.coverBinding.ivCover)
+            binding.ivBg.setImageDrawable(null)
+            subtitlePager.coverBinding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            qualityUi.setCover(null, null)
+            return
+        }
+        val sourceOrigin = AudioPlay.book?.getCoverSourceOrigin()
+        BookCover.load(this, path, sourceOrigin = sourceOrigin) {
+            BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
+                .into(binding.ivBg)
+        }.into(subtitlePager.coverBinding.ivCover)
+        qualityUi.setCover(path, sourceOrigin)
+    }
+
+    override fun upLyric(lyric: String?) {
+        if (oldLyric == lyric) return
+        oldLyric = lyric
+        lyricViewX.gone()
+        // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
+        // 新歌词只有元信息时解析结果为空，不能让旧字幕继续用旧时间跳转；
+        // 也不能立刻清空列表，否则相邻两章都有字幕时会先闪一下封面页
+        lyricTimes = emptyList()
+        subtitlePager.beginChapterSwitch()
+        if (lyric.isNullOrBlank()) {
+            subtitlePager.setSubtitles(emptyList())
+            subtitlePager.endChapterSwitch()
+            return
+        }
+        lifecycleScope.launch {
+            // Sources may return only LRC metadata when no subtitles are available.
+            val lyricEntries = withContext(Default) {
+                LyricUtil.parseLrc(arrayOf(lyric, null))
+            }
+            // 结果已过期：新的换章流程会自己收尾
+            if (oldLyric != lyric) return@launch
+            // 本章没有时间轴：这时才退回封面页
+            if (lyricEntries.isNullOrEmpty()) {
+                subtitlePager.setSubtitles(emptyList())
+                subtitlePager.endChapterSwitch()
+                return@launch
+            }
+            lyricTimes = lyricEntries.map(LyricEntry::time)
+            subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))
+            subtitlePager.endChapterSwitch()
+            if (!lyricOn) {
+                lyricOn = true
+                lyricViewX.apply {
+                    setLabel("")
+                    setNormalTextSize(50F)
+                    setCurrentTextSize(60F)
+                    setTimelineTextColor(accentColor)
+                    setDraggable(true, object : OnPlayClickListener {
+                        override fun onPlayClick(time: Long): Boolean {
+                            AudioPlay.adjustProgress(time.toInt())
+                            playButton(false)
+                            return true
+                        }
+                    })
+                }
+            }
+            // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
+            lyricViewX.invisible()
+            fun loadLyricWhenWide(view: View) {
+                if (oldLyric != lyric) return
+                // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.
+                if (view.width <= 32.dpToPx()) {
+                    view.doOnNextLayout(::loadLyricWhenWide)
+                } else {
+                    lyricViewX.loadLyric(lyricEntries)
+                    lyricViewX.visible()
+                    upLyricP(AudioPlay.durChapterPos)
+                }
+            }
+            lyricViewX.doOnLayout(::loadLyricWhenWide)
+        }
+    }
+    override fun upLyricP(position: Int) {
+        lyricViewX.updateTime(position.toLong(), false)
+        subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
+    }
+
+    /** 先错位再归位，绕过 LyricViewX「行号未变则跳过」的刷新判断。 */
+    private fun forceLyricToCurrent() {
+        if (lyricTimes.isEmpty()) return
+        val index = activeLyricIndex(AudioPlay.durChapterPos.toLong())
+            .coerceIn(0, lyricTimes.lastIndex)
+        val nudge = if (index > 0) index - 1 else (index + 1).coerceAtMost(lyricTimes.lastIndex)
+        lyricViewX.updateTime(lyricTimes[nudge], true)
+        lyricViewX.updateTime(lyricTimes[index], true)
+    }
+
+    private fun activeLyricIndex(positionMs: Long): Int {
+        var low = 0
+        var high = lyricTimes.lastIndex
+        var result = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lyricTimes[mid] <= positionMs) {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
+    }
+
+    private fun playButton(noLyr: Boolean = true) {
+        val status = AudioPlay.status
+        when (status) {
+            Status.PLAY if noLyr -> {
+                AudioPlay.pause(this)
+            }
+            Status.PAUSE -> {
+                AudioPlay.resume(this)
+            }
+            else -> {
+                AudioPlay.loadOrUpPlayUrl()
+            }
+        }
+    }
+
+    override val oldBook: Book?
+        get() = AudioPlay.book
+
+    override fun changeTo(
+        source: BookSource,
+        book: Book,
+        toc: List<BookChapter>,
+        onSuccess: () -> Unit,
+    ) {
+        if (book.isAudio) {
+            viewModel.changeTo(source, book, toc, onSuccess)
+        } else {
+            AudioPlay.stop()
+            lifecycleScope.launch {
+                withContext(IO) {
+                    AudioPlay.book?.migrateTo(book, toc)
+                    book.removeType(BookType.updateError)
+                    replaceBookAfterSourceChange(AudioPlay.book, book, toc)
+                }
+                onSuccess()
+                startActivityForBook(book)
+                finish()
+            }
+        }
+    }
+
+    override fun finish() {
+        val book = AudioPlay.book ?: return super.finish()
+        if (AudioPlay.inBookshelf) {
+            callBackBookEnd()
+            return super.finish()
+        }
+        if (!AppConfig.showAddToShelfAlert) {
+            callBackBookEnd()
+            viewModel.removeFromBookshelf { super.finish() }
+        } else {
+            alert(title = getString(R.string.add_to_bookshelf)) {
+                setMessage(getString(R.string.check_add_bookshelf, book.name))
+                okButton {
+                    AudioPlay.book?.removeType(BookType.notShelf)
+                    AudioPlay.book?.save()
+                    SourceCallBack.callBackBook(SourceCallBack.ADD_BOOK_SHELF, AudioPlay.bookSource, AudioPlay.book)
+                    AudioPlay.inBookshelf = true
+                    setResult(RESULT_OK)
+                }
+                noButton {
+                    callBackBookEnd()
+                    viewModel.removeFromBookshelf { super.finish() }
+                }
+            }
+        }
+    }
+
+    private fun callBackBookEnd() {
+        SourceCallBack.callBackBook(SourceCallBack.END_READ, AudioPlay.bookSource, AudioPlay.book, AudioPlay.durChapter)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        coverRotationController?.dispose()
+        qualityUi.release()
+        if (AudioPlay.status != Status.PLAY) {
+            AudioPlay.stop()
+        }
+        AudioPlay.unregister(this)
+    }
+
+    @SuppressLint("SetTextI18n")
+    override fun observeLiveBus() {
+        observeEvent<Boolean>(EventBus.MEDIA_BUTTON) {
+            if (it) {
+                playButton()
+            }
+        }
+        observeEventSticky<Int>(EventBus.AUDIO_STATE) {
+            AudioPlay.status = it
+            if (it == Status.PLAY) {
+                binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
+            } else {
+                binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+            }
+            qualityUi.setPlaying(it == Status.PLAY, true)
+            coverRotationController?.sync()
+        }
+        observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
+            binding.tvSubTitle.text = it
+            val chapterSize = AudioPlay.simulatedChapterSize
+            val chapterTitle = it.orEmpty()
+            qualityUi.setChapter(
+                if (chapterSize > 0) getString(R.string.quality_chapter_format, AudioPlay.durChapterIndex + 1, chapterTitle)
+                else chapterTitle
+            )
+            if (chapterSize > 0) {
+                binding.tvChapterIndex.text = getString(
+                    R.string.audio_chapter_progress,
+                    AudioPlay.durChapterIndex + 1,
+                    chapterSize,
+                )
+                binding.tvChapterIndex.visible()
+            } else {
+                binding.tvChapterIndex.gone()
+            }
+            binding.ivSkipPrevious.isEnabled = AudioPlay.durChapterIndex > 0
+            binding.ivSkipNext.isEnabled =
+                AudioPlay.durChapterIndex < AudioPlay.simulatedChapterSize - 1
+        }
+        observeEventSticky<Int>(EventBus.AUDIO_SIZE) {
+            binding.playerProgress.max = it
+            binding.tvAllTime.text = it.toDurationTime()
+            qualityUi.syncFromOld()
+        }
+        observeEventSticky<Int>(EventBus.AUDIO_PROGRESS) {
+            if (!adjustProgress) binding.playerProgress.progress = it
+            binding.tvDurTime.text = it.toDurationTime()
+            qualityUi.syncFromOld()
+        }
+        observeEventSticky<Int>(EventBus.AUDIO_BUFFER_PROGRESS) {
+            binding.playerProgress.secondaryProgress = it
+        }
+        observeEventSticky<Float>(EventBus.AUDIO_SPEED, observer = ::updateSpeed)
+        observeEventSticky<Int>(EventBus.AUDIO_DS) { upTimerText() }
+        observeEventSticky<Int>(EventBus.AUDIO_CHAPTER_STOP) { upTimerText() }
+    }
+
+    private fun upTimerText() {
+        val chapter = AudioPlayService.chapterToStop
+        val minute = AudioPlayService.timeMinute
+        when {
+            chapter > 0 -> {
+                binding.tvTimer.text = getString(R.string.audio_stop_chapters, chapter)
+                binding.tvTimer.visible()
+            }
+
+            minute > 0 -> {
+                binding.tvTimer.text = getString(R.string.timer_m, minute)
+                binding.tvTimer.visible()
+            }
+
+            else -> binding.tvTimer.gone()
+        }
+    }
+
+    override fun onSleepTimerMinute(minute: Int) {
+        AudioPlay.setTimer(minute)
+    }
+
+    override fun onSleepTimerChapter(count: Int) {
+        AudioPlay.setChapterStop(count)
+    }
+
+    override fun upLoading(loading: Boolean) {
+        runOnUiThread {
+            binding.progressLoading.visible(loading)
+        }
+    }
+}
+
+internal fun ActivityAudioPlayBinding.fitPlaybackControls() {
+    val icons = listOf(ivTimer, ivSkipPrevious, ivSkipNext, ivPlayMode, ivChapter)
+    val iconWidth = ivTimer.layoutParams.width
+    val playSlot = fabPlayStop.parent as View
+    llPlayMenu.addOnLayoutChangeListener { menu, _, _, _, _, _, _, _, _ ->
+        // Keep the speed label and play button intact when the weighted gaps reach zero.
+        val available = menu.width - menu.paddingLeft - menu.paddingRight -
+                playSlot.width - tvSpeed.width
+        val targetWidth = (available / icons.size).coerceIn(1, iconWidth)
+        icons.forEach { icon ->
+            if (icon.layoutParams.width != targetWidth) {
+                icon.updateLayoutParams { width = targetWidth }
+            }
+        }
+    }
+}

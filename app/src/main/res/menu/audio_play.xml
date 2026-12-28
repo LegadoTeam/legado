@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="AlwaysShowAction">
+
+    <item
+        android:id="@+id/menu_custom_btn"
+        android:icon="@drawable/ic_custom"
+        android:title="@string/custom_button"
+        android:visible="false"
+        app:showAsAction="ifRoom" />
+
+    <item
+        android:id="@+id/menu_change_source"
+        android:icon="@drawable/ic_exchange"
+        android:title="@string/change_origin"
+        app:showAsAction="always" />
+
+    <item
+        android:id="@+id/menu_login"
+        android:title="@string/login"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_copy_audio_url"
+        android:title="@string/copy_play_url"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_audio_cache_folder"
+        android:title="@string/audio_cache_select_folder"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_audio_cache_range"
+        android:title="@string/audio_cache_range"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_clear_current_audio_cache"
+        android:title="@string/audio_cache_clear_current_chapter"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_edit_source"
+        android:title="@string/edit_book_source"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_wake_lock"
+        android:title="@string/audio_play_wake_lock"
+        android:checkable="true"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_cover_rotation"
+        android:title="@string/cover_rotation"
+        android:checkable="true"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_skip_credits"
+        android:title="@string/skip_book_credits"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_quality_visual"
+        android:title="@string/quality_visual"
+        android:checkable="true"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_log"
+        android:title="@string/log"
+        app:showAsAction="never" />
+
+</menu>

@@ -1,0 +1,365 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="auto"
+        android:key="language"
+        android:title="@string/language"
+        app:entries="@array/language"
+        app:entryValues="@array/language_value" />
+
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="never"
+        android:key="bookMetadataSync"
+        android:title="@string/book_metadata_sync"
+        android:summary="@string/book_metadata_sync_summary"
+        app:entries="@array/book_metadata_sync_options"
+        app:entryValues="@array/book_metadata_sync_values" />
+
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/main_activity"
+        app:allowDividerAbove="false"
+        app:allowDividerBelow="false"
+        app:iconSpaceReserved="false"
+        app:layout="@layout/view_preference_category">
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="auto_refresh"
+            android:summary="@string/ps_auto_refresh"
+            android:title="@string/pt_auto_refresh"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="onlyUpdateRead"
+            android:summary="@string/ps_only_update_read"
+            android:title="@string/only_update_read"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="defaultToRead"
+            android:summary="@string/ps_default_read"
+            android:title="@string/pt_default_read"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="showDiscovery"
+            android:title="@string/show_discovery"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="showDiscoveryFastScroller"
+            android:title="@string/show_discovery_fast_scroller"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="showRss"
+            android:title="@string/show_rss"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.NameListPreference
+            android:defaultValue="bookshelf"
+            android:key="defaultHomePage"
+            android:title="@string/default_home_page"
+            app:allowDividerAbove="false"
+            app:allowDividerBelow="false"
+            app:entries="@array/default_home_page"
+            app:entryValues="@array/default_home_page_value" />
+
+    </io.legado.app.lib.prefs.PreferenceCategory>
+
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/other_setting"
+        app:allowDividerBelow="false"
+        app:iconSpaceReserved="false"
+        app:layout="@layout/view_preference_category">
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="userAgent"
+            android:title="@string/user_agent" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="customHosts"
+            android:summary="@string/custom_hosts_summary"
+            android:title="@string/custom_hosts" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webServiceWakeLock"
+            android:summary="@string/web_service_wake_lock_summary"
+            android:title="@string/web_service_wake_lock" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webDangerousOps"
+            android:summary="@string/web_dangerous_ops_summary"
+            android:title="@string/web_dangerous_ops" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="defaultBookTreeUri"
+            android:summary="@string/book_tree_uri_s"
+            android:title="@string/book_tree_uri_t" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="moveLegacyBooks"
+            android:title="@string/move_legacy_books" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="sourceEditMaxLine"
+            android:title="@string/source_edit_text_max_line" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="checkSource"
+            android:title="@string/check_source_config" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="uploadRule"
+            android:summary="@string/direct_link_upload_rule_summary"
+            android:title="@string/direct_link_upload_rule" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="Cronet"
+            android:summary="@string/pref_cronet_summary"
+            android:title="Cronet" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="antiAlias"
+            android:summary="@string/pref_anti_alias_summary"
+            android:title="@string/anti_alias" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="bitmapCacheSize"
+            android:summary="@string/bitmap_cache_size_summary"
+            android:title="@string/bitmap_cache_size" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="imageRetainNum"
+            android:summary="@string/image_retain_number_summary"
+            android:title="@string/image_retain_number" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="preDownloadNum"
+            android:summary="@string/pre_download_s"
+            android:title="@string/pre_download" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="replaceEnableDefault"
+            android:summary="@string/replace_enable_default_s"
+            android:title="@string/replace_enable_default_t"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="mediaButtonOnExit"
+            android:summary="@string/media_button_on_exit_summary"
+            android:title="@string/media_button_on_exit_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="readAloudByMediaButton"
+            android:summary="@string/read_aloud_by_media_button_summary"
+            android:title="@string/read_aloud_by_media_button_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="ignoreAudioFocus"
+            android:summary="@string/ignore_audio_focus_summary"
+            android:title="@string/ignore_audio_focus_title" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="autoClearExpired"
+            android:summary="@string/auto_clear_expired_summary"
+            android:title="@string/auto_clear_expired" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="showAddToShelfAlert"
+            android:summary="@string/show_add_to_shelf_alert_summary"
+            android:title="@string/show_add_to_shelf_alert_title" />
+
+<!--        <io.legado.app.lib.prefs.NameListPreference-->
+<!--            android:defaultValue="default_version"-->
+<!--            android:key="updateToVariant"-->
+<!--            android:summary="@string/update_to_variant_summary"-->
+<!--            android:title="@string/update_to_variant_title"-->
+<!--            app:allowDividerAbove="false"-->
+<!--            app:allowDividerBelow="false"-->
+<!--            app:entries="@array/default_app_variant"-->
+<!--            app:entryValues="@array/default_app_variant_value" />-->
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="autoUpdateVariant"
+            android:summary="@string/auto_update_summary"
+            android:title="@string/auto_update" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="liveUpdateNotifications"
+            android:summary="@string/live_update_notifications_summary"
+            android:title="@string/live_update_notifications" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="showMangaUi"
+            android:title="@string/show_manga_ui"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="videoSetting"
+            android:summary="@string/video_setting_summary"
+            android:title="@string/video_setting" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/web_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="mcpServiceAutoStart"
+            android:persistent="false"
+            android:summary="@string/service_auto_start_summary"
+            android:title="@string/mcp_service_auto_start"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webLanAccess"
+            android:persistent="false"
+            android:summary="@string/web_lan_summary"
+            android:title="@string/web_lan_access"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="webAuthEnabled"
+            android:persistent="false"
+            android:summary="@string/web_auth_summary"
+            android:title="@string/web_auth_enabled"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="webSessionMinutes"
+            app:isPreferenceVisible="false"
+            android:title="@string/web_session_minutes"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="webPort"
+            android:title="@string/web_port_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="mcpPort"
+            android:title="@string/mcp_port_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="jsSourceApiTokenRequired"
+            android:summary="@string/js_source_api_token_required_summary"
+            android:title="@string/js_source_api_token_required_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.EditTextPreference
+            android:key="jsSourceApiTokenManual"
+            android:summary="@string/js_source_api_token_summary"
+            android:title="@string/js_source_api_token_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="webTokenMirror"
+            android:summary="@string/web_token_mirror_summary"
+            android:title="@string/web_token_mirror_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="jsSourceApiTokenCopy"
+            android:summary="@string/js_source_api_token_copy_summary"
+            android:title="@string/js_source_api_token_copy_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="cleanCache"
+            android:summary="@string/clear_cache_summary"
+            android:title="@string/clear_cache"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="clearWebViewData"
+            android:summary="@string/clear_webview_data_summary"
+            android:title="@string/clear_webview_data"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="shrinkDatabase"
+            android:summary="@string/shrink_database_summary"
+            android:title="@string/shrink_database"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="threadCount"
+            android:title="@string/threads_num_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="process_text"
+            android:summary="@string/add_to_text_context_menu_s"
+            android:title="@string/add_to_text_context_menu_t"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="externalDictDirectLaunch"
+            android:summary="@string/external_dict_direct_launch_desc"
+            android:title="@string/external_dict_direct_launch"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="externalDictApp"
+            android:title="@string/external_dict_default_app"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="recordLog"
+            android:summary="@string/record_debug_log"
+            android:title="@string/record_log"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="recordHttpLog"
+            android:summary="@string/record_http_log_summary"
+            android:title="@string/record_http_log"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="recordHeapDump"
+            android:summary="@string/record_heap_dump_s"
+            android:title="@string/record_heap_dump_t"
+            app:iconSpaceReserved="false" />
+
+    </io.legado.app.lib.prefs.PreferenceCategory>
+
+
+</androidx.preference.PreferenceScreen>

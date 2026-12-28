@@ -1,0 +1,134 @@
+package io.legado.app.ui.book.audio.quality
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.util.AttributeSet
+import android.view.View
+import android.view.animation.PathInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * 复刻 MD3 AnimatedPlayPauseButton：72dp 容器（暂停为正圆，播放为 8 瓣花形 + 旋转 30°）+
+ * 36dp 图标（播放/暂停 5 点轮廓 morph + 90° 旋转），容器/图标颜色 300ms FastOutSlowIn 渐变。
+ */
+class QualityPlayPauseButton @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : View(context, attrs) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val containerPath = Path()
+    private val iconPath = Path()
+    private val easing = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+    private var progress = 0f
+    private var containerColor = Color.WHITE
+    private var contentColor = Color.BLACK
+    private var colors: QualityColors? = null
+    private var animator: ValueAnimator? = null
+
+    fun bindColors(value: QualityColors?) {
+        colors = value
+        if (animator?.isRunning != true) applyColors(progress)
+        invalidate()
+    }
+
+    fun setPlaying(playing: Boolean, animate: Boolean) {
+        val target = if (playing) 1f else 0f
+        animator?.cancel()
+        if (!animate || progress == target) {
+            progress = target
+            applyColors(target)
+            invalidate()
+            return
+        }
+        animator = ValueAnimator.ofFloat(progress, target).apply {
+            duration = 300L
+            interpolator = easing
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                applyColors(progress)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun applyColors(p: Float) {
+        val c = colors ?: return
+        containerColor = lerpArgb(c.secondaryContainer, c.primaryContainer, p)
+        contentColor = lerpArgb(c.onSecondaryContainer, c.onPrimaryContainer, p)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cx = w / 2f
+        val cy = h / 2f
+        val radius = minOf(w, h) / 2f
+        buildContainer(cx, cy, radius, progress)
+        paint.color = containerColor
+        canvas.drawPath(containerPath, paint)
+
+        val iconScale = minOf(w, h) / 48f
+        buildIcon(iconScale, progress)
+        paint.color = contentColor
+        canvas.save()
+        canvas.rotate(90f * progress, cx, cy)
+        canvas.translate(cx - 12f * iconScale, cy - 12f * iconScale)
+        canvas.drawPath(iconPath, paint)
+        canvas.restore()
+    }
+
+    private fun buildContainer(cx: Float, cy: Float, radius: Float, p: Float) {
+        containerPath.reset()
+        val baseRadius = radius * (1f - 0.055f * p)
+        val lobe = radius * 0.055f * p
+        val rotation = 30f * p / 180f * PI.toFloat()
+        val samples = 128
+        for (i in 0..samples) {
+            val sourceAngle = i.toFloat() / samples * 2f * PI.toFloat() - PI.toFloat() / 2f
+            val angle = sourceAngle + rotation
+            val r = baseRadius + lobe * cos(8f * sourceAngle)
+            val x = cx + r * cos(angle)
+            val y = cy + r * sin(angle)
+            if (i == 0) containerPath.moveTo(x, y) else containerPath.lineTo(x, y)
+        }
+        containerPath.close()
+    }
+
+    private fun buildIcon(scale: Float, p: Float) {
+        iconPath.reset()
+        for (sub in 0 until 2) {
+            val from = PLAY_POINTS[sub]
+            val to = PAUSE_POINTS[sub]
+            for (i in from.indices) {
+                val x = (from[i][0] + (to[i][0] - from[i][0]) * p) * scale
+                val y = (from[i][1] + (to[i][1] - from[i][1]) * p) * scale
+                if (i == 0) iconPath.moveTo(x, y) else iconPath.lineTo(x, y)
+            }
+            iconPath.close()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        private val PLAY_POINTS = arrayOf(
+            arrayOf(floatArrayOf(8f, 5f), floatArrayOf(8f, 12f), floatArrayOf(19f, 12f), floatArrayOf(19f, 12f), floatArrayOf(8f, 5f)),
+            arrayOf(floatArrayOf(8f, 12f), floatArrayOf(8f, 19f), floatArrayOf(19f, 12f), floatArrayOf(19f, 12f), floatArrayOf(8f, 12f)),
+        )
+        private val PAUSE_POINTS = arrayOf(
+            arrayOf(floatArrayOf(5f, 6f), floatArrayOf(5f, 10f), floatArrayOf(19f, 10f), floatArrayOf(19f, 6f), floatArrayOf(5f, 6f)),
+            arrayOf(floatArrayOf(5f, 14f), floatArrayOf(5f, 18f), floatArrayOf(19f, 18f), floatArrayOf(19f, 14f), floatArrayOf(5f, 14f)),
+        )
+    }
+}

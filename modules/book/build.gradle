@@ -1,0 +1,31 @@
+plugins {
+    alias libs.plugins.android.library
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+android {
+    compileSdk = rootProject.ext.compile_sdk_version
+    namespace = 'me.ag2s'
+    defaultConfig {
+        minSdk = 21
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles "consumer-rules.pro"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+    lint {
+        checkDependencies = true
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.annotation)
+    //implementation 'androidx.annotation:annotation:1.7.1'
+}

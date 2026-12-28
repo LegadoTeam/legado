@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude
+        domain="sharedpref"
+        path="js_source_api_credentials.xml" />
+    <exclude
+        domain="sharedpref"
+        path="js_source_api_credentials.xml.bak" />
+    <exclude
+        domain="sharedpref"
+        path="service_auto_start.xml" />
+    <exclude
+        domain="sharedpref"
+        path="service_auto_start.xml.bak" />
+    <exclude
+        domain="sharedpref"
+        path="auto_task_cookies.xml" />
+    <exclude
+        domain="sharedpref"
+        path="auto_task_cookies.xml.bak" />
+</full-backup-content>
