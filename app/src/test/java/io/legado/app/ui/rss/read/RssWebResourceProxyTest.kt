@@ -158,6 +158,23 @@ class RssWebResourceProxyTest {
     }
 
     @Test
+    fun hlsFragmentsUseTheMediaTransportForPlainWebViewFetches() {
+        fun proxy(path: String, accept: String = "*/*", method: String = "GET") =
+            RssWebResourceProxy.shouldProxy(
+                "https://cdn.example/$path", method, false,
+                mapOf("Sec-Fetch-Dest" to "empty", "Accept" to accept), null,
+            )
+
+        listOf("list.m3u8", "video.ts", "v.M4S?id=7", "audio.cmfa", "video.cmfv",
+            "init.mp4", "movie.mp4/?t=1").forEach { assertTrue(it, proxy(it)) }
+        assertTrue(proxy("playlist", "application/vnd.apple.mpegurl, */*"))
+        assertTrue(proxy("playlist", "application/x-mpegURL; q=0.9"))
+        assertFalse(proxy("meta.json?q=part.m4s"))
+        assertFalse(proxy("player.js"))
+        assertFalse(proxy("frag.m4s", method = "POST"))
+    }
+
+    @Test
     fun keepsSourceAndWebViewHeadersWhileRemovingTransportHeaders() {
         val headers = RssWebResourceProxy.requestHeaders(
             sourceHeaders = mapOf(

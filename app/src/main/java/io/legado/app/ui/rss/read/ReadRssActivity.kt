@@ -731,7 +731,7 @@ class ReadRssActivity :
                         webViewHeaders = request.requestHeaders,
                         cookie = cookie,
                     ).forEach { (name, value) -> header(name, value) }
-                }
+                }.forWebViewPlaylist(url)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -740,7 +740,7 @@ class ReadRssActivity :
             }
 
             response.headers("Set-Cookie").forEach { setCookie ->
-                webCookieManager.setCookie(url, setCookie)
+                webCookieManager.setCookie(response.request.url.toString(), setCookie)
             }
             if (!RssWebResourceProxy.supportsStatus(response.code)) {
                 response.close()
@@ -753,7 +753,7 @@ class ReadRssActivity :
             return WebResourceResponse(
                 RssWebResourceProxy.mimeType(contentType) ?: "application/octet-stream",
                 RssWebResourceProxy.encoding(contentType) ?: "utf-8",
-                RssProxyResponseInputStream(response, body),
+                RssProxyResponseInputStream(response, body).also { it.releaseIfUnused(lifecycleScope) },
             ).also { webResponse ->
                 webResponse.setStatusCodeAndReasonPhrase(
                     response.code,
