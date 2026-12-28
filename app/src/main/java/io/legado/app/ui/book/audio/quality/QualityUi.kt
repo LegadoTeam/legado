@@ -706,9 +706,9 @@ class QualityUi(
             topToTop = ConstraintSet.PARENT_ID
             topMargin = timerTopMargin
             startToStart = ConstraintSet.PARENT_ID
-            startMargin = dp(16f)
+            marginStart = dp(16f)
             endToEnd = ConstraintSet.PARENT_ID
-            endMargin = dp(16f)
+            marginEnd = dp(16f)
             horizontalBias = 0f
         }
         moveTo(binding.tvTimer, coverRoot, timerLp)
