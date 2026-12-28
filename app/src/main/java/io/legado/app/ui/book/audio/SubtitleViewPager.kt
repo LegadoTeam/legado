@@ -37,6 +37,8 @@ class SubtitleViewPager @JvmOverloads constructor(
     private var deciding = true
     /** 本手势已被容器接管（拦截了子 View 的触摸），后续 MOVE/UP 由 onTouchEvent 处理。 */
     private var intercepted = false
+    /** 本手势已完成一次切页，后续 MOVE 帧不再重复 setCurrentItem。 */
+    private var swipeConsumed = false
 
     init {
         addView(viewPager)
@@ -103,19 +105,16 @@ class SubtitleViewPager @JvmOverloads constructor(
                 downY = e.y
                 deciding = true
                 intercepted = false
+                swipeConsumed = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (deciding && !intercepted && isHorizontalSwipe(e)) {
+                if (!intercepted && deciding && isHorizontalSwipe(e)) {
                     intercepted = true
-                    deciding = false
                     cancelChildTouch()
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                deciding = false
-                intercepted = false
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> resetGesture()
         }
         return super.onInterceptTouchEvent(e)
     }
@@ -128,24 +127,36 @@ class SubtitleViewPager @JvmOverloads constructor(
                 downY = e.y
                 deciding = true
                 intercepted = false
+                swipeConsumed = false
                 // 子 View 不消费 DOWN 时（新 UI 封面页无可滚子 View），由容器持有后续手势，
                 // 否则 MOVE 不会再回到容器，封面页横向滑动无法切页。
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (deciding && isHorizontalSwipe(e)) {
-                    deciding = false
-                    cancelChildTouch()
-                    val target = currentItem + if (e.x - downX < 0f) 1 else -1
-                    if (target in 0..1) setCurrentItem(target, true)
+                if (!swipeConsumed) {
+                    // intercepted：已在 onIntercept 接管，方向当时已判定，按当前位移方向切页；
+                    // 否则是容器自持有（DOWN 被容器消费），再做一次达标判定。
+                    val shouldPage = intercepted || (deciding && isHorizontalSwipe(e))
+                    if (shouldPage) {
+                        deciding = false
+                        cancelChildTouch()
+                        val target = currentItem + if (e.x - downX < 0f) 1 else -1
+                        if (target in 0..1) {
+                            setCurrentItem(target, true)
+                            swipeConsumed = true
+                        }
+                    }
                 }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                deciding = false
-                intercepted = false
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> resetGesture()
         }
         return true
+    }
+
+    private fun resetGesture() {
+        deciding = false
+        intercepted = false
+        swipeConsumed = false
     }
 }

@@ -37,6 +37,7 @@ import io.legado.app.base.BaseActivity
 import io.legado.app.constant.Theme
 import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.theme.getToolbarTextColor
 import io.legado.app.ui.book.audio.AudioSubtitlePager
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyTint
@@ -134,6 +135,8 @@ class QualityUi(
     private var landscapeSplit = false
     /** 紧凑一行：横屏或封面字幕全藏时，七个按钮单排；false 为竖屏两行。 */
     private var compactControls = false
+    /** 几何重排重入保护：布局回调/动画回调并发进入时直接跳过，避免同步递归栈溢出。 */
+    private var geometryBusy = false
     /** 定时气泡实测高度（px）；为 0 表示气泡未占位。 */
     private var timerBarH = 0
     private val timerTopMargin get() = dp(10f)
@@ -1126,8 +1129,11 @@ class QualityUi(
     }
 
     private fun restoreTopBarColor() {
-        if (origTitleTextColor != -1) binding.titleBar.setTitleTextColor(origTitleTextColor)
-        if (origSubTitleTextColor != -1) binding.titleBar.setSubTitleTextColor(origSubTitleTextColor)
+        // 标题/副标题不写死晚到书名时抓到的兜底原色：书名由 observe 异步回填，init 抓取时往往还是空串，
+        // 兜底色会失真；这里直接按主题前景重算，与 TitleBar.applyForegroundColor 同一取色口径，绕过其透明前置位早退。
+        val themeText = activity.getToolbarTextColor(binding.titleBar.usesTransparentForeground)
+        binding.titleBar.setTitleTextColor(themeText)
+        binding.titleBar.setSubTitleTextColor(themeText)
         val tb = binding.titleBar.toolbar
         // 塞回进入前保存的未染色副本，去掉新 UI 阶段包的 tint 实例
         origNavIcon?.let { tb.navigationIcon = it }
@@ -1385,31 +1391,36 @@ class QualityUi(
     }
 
     private fun refreshQualityGeometry() {
-        if (animating || !quality) return
+        if (animating || !quality || geometryBusy) return
         val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return
-        refreshTimerBar()
-        var delta = measureBottomDelta(w)
-        var newPageH = availableCoverH(h)
-        var oldPageH = newPageH + delta
-        var (g, plan) = qualityGeom(newPageH, oldPageH, hasSubtitle)
-        // 紧凑态：仅横屏分栏；竖屏两行。无字幕/字幕藏完不再强制压成一行。
-        val newCompact = landscapeSplit
-        if (newCompact != compactControls) {
-            compactControls = newCompact
-            layoutControls()
-            delta = measureBottomDelta(w)
-            newPageH = availableCoverH(h)
-            oldPageH = newPageH + delta
-            val re = qualityGeom(newPageH, oldPageH, hasSubtitle)
-            g = re.first
-            plan = re.second
+        geometryBusy = true
+        try {
+            refreshTimerBar()
+            var delta = measureBottomDelta(w)
+            var newPageH = availableCoverH(h)
+            var oldPageH = newPageH + delta
+            var (g, plan) = qualityGeom(newPageH, oldPageH, hasSubtitle)
+            // 紧凑态：仅横屏分栏；竖屏两行。无字幕/字幕藏完不再强制压成一行。
+            val newCompact = landscapeSplit
+            if (newCompact != compactControls) {
+                compactControls = newCompact
+                layoutControls()
+                delta = measureBottomDelta(w)
+                newPageH = availableCoverH(h)
+                oldPageH = newPageH + delta
+                val re = qualityGeom(newPageH, oldPageH, hasSubtitle)
+                g = re.first
+                plan = re.second
+            }
+            applyQualityCoverGeometry(g)
+            applySubtitlePlan(plan)
+            if (landscapeSplit) applyLandscapeCoverGeometry()
+        } finally {
+            geometryBusy = false
         }
-        applyQualityCoverGeometry(g)
-        applySubtitlePlan(plan)
-        if (landscapeSplit) applyLandscapeCoverGeometry()
     }
 
     /** 气泡显隐/文本变化后由 Activity 回调：重测气泡高并重排；关闭气泡时纯函数几何自动回原位。 */
@@ -1562,7 +1573,8 @@ class QualityUi(
         val root = pager.coverBinding.root as? ConstraintLayout ?: return
         coverPage = root
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (quality) refreshQualityGeometry()
+            // 不在布局回调内同步改 LP，post 到下一帧再重算几何，切断 layout→回调→改 LP→再 layout 的重入链
+            if (quality) root.post { if (quality) refreshQualityGeometry() }
         }
     }
 
@@ -1668,11 +1680,9 @@ class QualityUi(
         val page = pager.coverBinding.root
         val w = page.width
         val h = page.height
-        // 刚搬进左半时尚未测量，宽高为 0 时挂下一帧布局重试，避免静默 return 后圆不设尺寸而消失
-        if (w <= 0 || h <= 0) {
-            page.doOnLayout { applyLandscapeCoverGeometry() }
-            return
-        }
+        // 刚搬进左半时尚未测量，宽高为 0 时先返回，由 split/cover 的 doOnLayout 下一帧再触发，
+        // 不在此挂 doOnLayout 自回调，避免布局遍历中重入。
+        if (w <= 0 || h <= 0) return
         val d = minOf(min(dp(260f), w - dp(32f)), h - dp(32f)).coerceAtLeast(dp(120f))
         val cover = pager.coverBinding.ivCover
         val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
