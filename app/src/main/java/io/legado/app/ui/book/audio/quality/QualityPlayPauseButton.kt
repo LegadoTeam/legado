@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.util.AttributeSet
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import kotlin.math.PI
 import kotlin.math.cos
@@ -30,6 +31,31 @@ class QualityPlayPauseButton @JvmOverloads constructor(
     private var contentColor = Color.BLACK
     private var colors: QualityColors? = null
     private var animator: ValueAnimator? = null
+    private var loadingAnimator: ValueAnimator? = null
+    private var loading = false
+    private var loadingAngle = 0f
+    private val density = resources.displayMetrics.density
+
+    /** MD3 AnimatedPlayPauseButton 的加载态：56dp / 3dp 圆形进度，颜色随 contentColor。 */
+    fun setLoading(value: Boolean) {
+        if (loading == value) return
+        loading = value
+        loadingAnimator?.cancel()
+        loadingAnimator = null
+        if (value) {
+            loadingAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 1200L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    loadingAngle = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+        invalidate()
+    }
 
     fun bindColors(value: QualityColors?) {
         colors = value
@@ -83,6 +109,16 @@ class QualityPlayPauseButton @JvmOverloads constructor(
         canvas.translate(cx - 12f * iconScale, cy - 12f * iconScale)
         canvas.drawPath(iconPath, paint)
         canvas.restore()
+
+        if (loading) {
+            val r = 28f * density
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f * density
+            paint.strokeCap = Paint.Cap.BUTT
+            paint.color = contentColor
+            canvas.drawArc(cx - r, cy - r, cx + r, cy + r, loadingAngle, 90f, false, paint)
+            paint.style = Paint.Style.FILL
+        }
     }
 
     private fun buildContainer(cx: Float, cy: Float, radius: Float, p: Float) {
@@ -118,6 +154,8 @@ class QualityPlayPauseButton @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         animator?.cancel()
+        loadingAnimator?.cancel()
+        loadingAnimator = null
         super.onDetachedFromWindow()
     }
 

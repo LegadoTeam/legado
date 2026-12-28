@@ -271,6 +271,8 @@ class ImmersiveListenActivity :
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
+        // 共享元素采样前归位圆形封面几何，保证返回小圆形的动画与老 UI 完全一致
+        qualityUi.prepareForSharedReturn()
         val coverBounds = coverBoundsOnScreen()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
         coverRotationController?.setSuspended(true)
@@ -357,6 +359,7 @@ class ImmersiveListenActivity :
         coverRotationController?.sync()
         qualityUi.onNightChanged()
         qualityUi.applyQualityMode(false)
+        qualityUi.syncOrientation()
         BaseReadAloudService.onReadAloudUiChanged(ImmersiveListenActivity::class.java)
         upChapterInfo()
         upPlayState()
@@ -434,7 +437,7 @@ class ImmersiveListenActivity :
         }
         initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
         qualityUi.onSpeedClick = { showSpeedMenu(binding.tvSpeed) }
         qualityUi.onPlayClick = { playButton() }
@@ -466,7 +469,8 @@ class ImmersiveListenActivity :
 
     private fun upSpeedDisplay() {
         val speed = if (AppConfig.ttsFlowSys) 1.0f else (AppConfig.ttsSpeechRate + 5) / 10f
-        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        if (!qualityUi.isQuality()) binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
     }
 
     private fun showSpeedMenu(anchor: View = binding.tvSpeed) {
@@ -526,6 +530,7 @@ class ImmersiveListenActivity :
 
                 MotionEvent.ACTION_MOVE -> {
                     lastDragY = event.y
+                    qualityUi.onSubtitleUserScroll()
                     if (currentParagraphs.isNotEmpty()) {
                         overlay.visible()
                         updateDragPercent.run()
@@ -535,6 +540,7 @@ class ImmersiveListenActivity :
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     lyricViewX.removeCallbacks(hideDragPercent)
                     lyricViewX.postDelayed(hideDragPercent, 3000L)
+                    qualityUi.onSubtitleUserScroll()
                 }
             }
             false
@@ -751,7 +757,7 @@ class ImmersiveListenActivity :
                 ReadBook.durChapterIndex + 1,
                 chapterSize,
             )
-            binding.tvChapterIndex.visible()
+            if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
         } else {
             binding.tvChapterIndex.gone()
         }
@@ -1056,7 +1062,7 @@ class ImmersiveListenActivity :
                     view.doOnNextLayout(::loadWhenWide)
                 } else {
                     lyricViewX.loadLyric(entries)
-                    lyricViewX.visible()
+                    if (!qualityUi.isQuality()) lyricViewX.visible()
                     positionLyric()
                 }
             }
@@ -1132,6 +1138,7 @@ class ImmersiveListenActivity :
             getPrefBoolean(PreferKey.readAloudWakeLock, false)
         menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
         menu.findItem(R.id.menu_quality_visual)?.isChecked = AppConfig.qualityVisual
+        qualityUi.refreshTopBarColor()
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -1195,6 +1202,8 @@ class ImmersiveListenActivity :
                 AppConfig.qualityVisual = !item.isChecked
                 item.isChecked = AppConfig.qualityVisual
                 qualityUi.applyQualityMode(true)
+                if (!qualityUi.isQuality()) upSpeedDisplay()
+                binding.titleBar.post { qualityUi.refreshTopBarColor() }
             }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }

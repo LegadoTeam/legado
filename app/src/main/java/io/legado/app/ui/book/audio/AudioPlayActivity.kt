@@ -211,6 +211,7 @@ class AudioPlayActivity :
         coverRotationController?.sync()
         qualityUi.onNightChanged()
         qualityUi.applyQualityMode(false)
+        qualityUi.syncOrientation()
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
@@ -218,6 +219,7 @@ class AudioPlayActivity :
         menu.findItem(R.id.menu_wake_lock)?.isChecked = AppConfig.audioPlayUseWakeLock
         menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
         menu.findItem(R.id.menu_quality_visual)?.isChecked = AppConfig.qualityVisual
+        qualityUi.refreshTopBarColor()
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -288,6 +290,8 @@ class AudioPlayActivity :
                 AppConfig.qualityVisual = !item.isChecked
                 item.isChecked = AppConfig.qualityVisual
                 qualityUi.applyQualityMode(true)
+                if (!qualityUi.isQuality()) updateSpeed(AudioPlay.speed)
+                binding.titleBar.post { qualityUi.refreshTopBarColor() }
             }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
@@ -429,7 +433,7 @@ class AudioPlayActivity :
             )
         }
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
         qualityUi.onSpeedClick = {
             speedControlPopup.showAsDropDown(binding.tvSpeed, 0, (-100).dpToPx(), Gravity.TOP)
@@ -449,7 +453,7 @@ class AudioPlayActivity :
     }
 
     private fun updateSpeed(speed: Float) {
-        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        if (!qualityUi.isQuality()) binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
         binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
     }
 
@@ -554,7 +558,7 @@ class AudioPlayActivity :
                     view.doOnNextLayout(::loadLyricWhenWide)
                 } else {
                     lyricViewX.loadLyric(lyricEntries)
-                    lyricViewX.visible()
+                    if (!qualityUi.isQuality()) lyricViewX.visible()
                     upLyricP(AudioPlay.durChapterPos)
                 }
             }
@@ -705,7 +709,7 @@ class AudioPlayActivity :
                     AudioPlay.durChapterIndex + 1,
                     chapterSize,
                 )
-                binding.tvChapterIndex.visible()
+                if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
             } else {
                 binding.tvChapterIndex.gone()
             }
@@ -760,15 +764,18 @@ class AudioPlayActivity :
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
             binding.progressLoading.visible(loading)
+            qualityUi.setLoading(loading)
         }
     }
 }
 
-internal fun ActivityAudioPlayBinding.fitPlaybackControls() {
+internal fun ActivityAudioPlayBinding.fitPlaybackControls(isQuality: () -> Boolean) {
     val icons = listOf(ivTimer, ivSkipPrevious, ivSkipNext, ivPlayMode, ivChapter)
     val iconWidth = ivTimer.layoutParams.width
     val playSlot = fabPlayStop.parent as View
     llPlayMenu.addOnLayoutChangeListener { menu, _, _, _, _, _, _, _, _ ->
+        // 新 UI 下老按钮已移入质量底部区，禁止此监听覆盖新 UI 图标尺寸
+        if (isQuality()) return@addOnLayoutChangeListener
         // Keep the speed label and play button intact when the weighted gaps reach zero.
         val available = menu.width - menu.paddingLeft - menu.paddingRight -
                 playSlot.width - tvSpeed.width

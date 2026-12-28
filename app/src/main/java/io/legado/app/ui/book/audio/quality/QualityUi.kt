@@ -7,7 +7,10 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
@@ -28,13 +31,12 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.audio.AudioSubtitlePager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.PI
-import kotlin.math.sin
+import kotlin.math.min
 
 /**
  * 听书 / 沉浸听书共用的「质感视效」控制器。
- * 直接复用老 UI 的按钮实例（原 id / 原监听）：开启时把按钮移入新 UI 的两行位置并换样式，
- * 关闭时按保存的原父容器、原顺序、原 LayoutParams / 样式还原，老 UI 恢复原状。
+ * 严格原位复用老按钮与老文本 id（原监听不变）：只把老视图移动到新 UI 的位置并改样式，
+ * 关闭时按保存的原父容器、原顺序、原 LayoutParams / 样式完整还原，老 UI 零改动。
  */
 class QualityUi(
     private val activity: BaseActivity<*>,
@@ -62,18 +64,34 @@ class QualityUi(
     private var colors: QualityColors? = null
     private var seedJob: Job? = null
     private var animator: ValueAnimator? = null
+    private var bottomHideAnimator: ValueAnimator? = null
+    private val bottomHandler = Handler(Looper.getMainLooper())
     private var coverPath: String? = null
+    private var coverOrigin: String? = null
     private var initialized = false
     private var quality = false
-    private var coverPage: ConstraintLayout? = null
+    private var animating = false
+    private var bottomHidden = false
     private var hasSubtitle = false
+    private var chapterText: String? = null
+    private var showingSubtitleList = false
+    private var cachedOldBottomH = -1
     private var origCoverLp: ViewGroup.LayoutParams? = null
     private var origPagerLp: ViewGroup.LayoutParams? = null
-    private var pagerBottomTarget = -1
+    private var origSubTitleLp: ViewGroup.LayoutParams? = null
+    private var origTitleTextColor: Int = -1
+    private var origNavIconTint: ColorStateList? = null
+    private var origOverflowTint: ColorStateList? = null
+    private var origTimerBg: Drawable? = null
+    private var origTimerTextColors: ColorStateList? = null
+    private var origTimerCompoundTint: ColorStateList? = null
+    private var origTimerPadding: IntArray? = null
     private var appliedGeom: CoverGeom? = null
     private var showSubtitleApplied: Boolean? = null
+    private var topVeil: View? = null
+    private var bottomVeil: View? = null
+    private var landscapeSplit = false
 
-    /** 圆形封面在封面页内的几何（像素）：直径与顶部偏移。 */
     private data class CoverGeom(val size: Int, val top: Int)
 
     private val density get() = activity.resources.displayMetrics.density
@@ -84,8 +102,19 @@ class QualityUi(
         initialized = true
         origCoverLp = pager.coverBinding.ivCover.layoutParams
         origPagerLp = binding.playerPager.layoutParams
-        binding.qualityBgTint.alpha = 0.38f
-        binding.qualityBgSurface.alpha = 0.52f
+        origSubTitleLp = binding.tvSubTitle.layoutParams
+        origTimerBg = binding.tvTimer.background
+        origTimerTextColors = binding.tvTimer.textColors
+        origTimerCompoundTint = binding.tvTimer.compoundDrawableTintList
+        origTimerPadding = intArrayOf(
+            binding.tvTimer.paddingLeft, binding.tvTimer.paddingTop,
+            binding.tvTimer.paddingRight, binding.tvTimer.paddingBottom,
+        )
+        val tb = binding.titleBar.toolbar
+        origTitleTextColor = findTitleTextColor()
+        origNavIconTint = tb.navigationIcon?.tintList
+        origOverflowTint = tb.overflowIcon?.tintList
+
         binding.qualityPlay.setOnClickListener { onPlayClick?.invoke() }
         binding.qualityProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -95,7 +124,13 @@ class QualityUi(
             override fun onStopTrackingTouch(seekBar: SeekBar?) { onSeekStop?.invoke(seekBar?.progress ?: 0) }
         })
         initTypography()
+        addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
+        pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
+        pager.onPageChanged = { showingList ->
+            showingSubtitleList = showingList
+            applyChapterVisibility()
+        }
         pager.coverBinding.root.post { attachCoverSizing() }
         applyQualityMode(false)
     }
@@ -105,13 +140,53 @@ class QualityUi(
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
             view.includeFontPadding = false
         }
-        sp(binding.qualityChapter, 11f)
-        sp(binding.qualityTimeCur, 11f)
-        sp(binding.qualityTimeTotal, 11f)
+        sp(binding.tvDurTime, 11f)
+        sp(binding.tvAllTime, 11f)
         sp(pager.coverBinding.qualitySubCurrent, 17f)
         sp(pager.coverBinding.qualitySubNext, 16f)
         pager.coverBinding.qualitySubCurrent.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
+
+    /** 顶栏/底部的渐进模糊遮罩：对应 MD3 HazeProgressive.verticalGradient(1→0 / 0→1)。 */
+    private fun addHazeVeils() {
+        val root = binding.root as ConstraintLayout
+        val top = View(activity).apply {
+            id = View.generateViewId()
+            alpha = 0f
+        }
+        val bottom = View(activity).apply {
+            id = View.generateViewId()
+            alpha = 0f
+        }
+        root.addView(top, 2, ConstraintLayout.LayoutParams(0, dp(88f)).apply {
+            startToStart = ConstraintSet.PARENT_ID
+            endToEnd = ConstraintSet.PARENT_ID
+            topToTop = ConstraintSet.PARENT_ID
+        })
+        root.addView(bottom, 3, ConstraintLayout.LayoutParams(0, dp(120f)).apply {
+            startToStart = ConstraintSet.PARENT_ID
+            endToEnd = ConstraintSet.PARENT_ID
+            bottomToBottom = ConstraintSet.PARENT_ID
+        })
+        topVeil = top
+        bottomVeil = bottom
+        updateVeilColors()
+    }
+
+    private fun updateVeilColors() {
+        val s = colors?.surface ?: 0xFF191C20.toInt()
+        topVeil?.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(withAlpha(s, 0.88f), withAlpha(s, 0f)),
+        )
+        bottomVeil?.background = GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(withAlpha(s, 0.9f), withAlpha(s, 0f)),
+        )
+    }
+
+    private fun withAlpha(argb: Int, alpha: Float): Int =
+        (argb and 0x00FFFFFF) or (((alpha * 255).toInt().coerceIn(0, 255)) shl 24)
 
     fun applyQualityMode(animate: Boolean) {
         val target = AppConfig.qualityVisual
@@ -125,8 +200,11 @@ class QualityUi(
 
     fun isQuality(): Boolean = quality
 
+    fun isLandscapeSplit(): Boolean = landscapeSplit
+
     fun setCover(path: String?, sourceOrigin: String?) {
         coverPath = path
+        coverOrigin = sourceOrigin
         backdrop.setCover(path, sourceOrigin)
         reloadColors()
     }
@@ -142,8 +220,9 @@ class QualityUi(
     private fun reloadColors() {
         seedJob?.cancel()
         val path = coverPath
+        val origin = coverOrigin
         seedJob = activity.lifecycleScope.launch {
-            val seed = QualitySeed.extract(activity, path)
+            val seed = QualitySeed.extract(activity, path, origin)
             val built = QualityScheme.build(seed, AppConfig.isNightTheme)
             colors = built
             applyColors(built)
@@ -152,33 +231,56 @@ class QualityUi(
 
     private fun applyColors(c: QualityColors) {
         backdrop.setColors(c)
+        updateVeilColors()
         binding.qualityProgress.activeColor = c.onSurface
-        binding.qualityProgress.inactiveColor = (c.onSurface and 0x00FFFFFF) or (0x61 shl 24)
+        binding.qualityProgress.inactiveColor = withAlpha(c.onSurface, 0.38f)
         binding.qualityPlay.bindColors(c)
-        binding.qualityTimeCur.setTextColor(c.onSurfaceVariant)
-        binding.qualityTimeTotal.setTextColor(c.onSurfaceVariant)
-        binding.qualityChapter.setTextColor(c.onSurfaceVariant)
         pager.coverBinding.qualitySubCurrent.setTextColor(c.onSurface)
-        pager.coverBinding.qualitySubNext.setTextColor((c.onSurface and 0x00FFFFFF) or (0x80 shl 24))
-        if (quality) applyQualityButtonColors(c)
+        pager.coverBinding.qualitySubNext.setTextColor(withAlpha(c.onSurface, 0.5f))
+        if (quality) {
+            binding.tvDurTime.setTextColor(c.onSurfaceVariant)
+            binding.tvAllTime.setTextColor(c.onSurfaceVariant)
+            applyChapterStyle(c)
+            applyTimerStyle(c)
+            applyQualityButtonColors(c)
+            refreshTopBarColor()
+        }
         pager.setQualityMode(quality, c)
     }
 
-    private fun applyQualityButtonColors(c: QualityColors) {
-        val primary = ColorStateList.valueOf(c.onSurfaceVariant)
-        (binding.ivTimer as ImageView).imageTintList = primary
-        (binding.ivChapter as ImageView).imageTintList = primary
-        (binding.ivPlayMode as ImageView).imageTintList = primary
-        (binding.ivSkipPrevious as ImageView).imageTintList = primary
-        (binding.ivSkipNext as ImageView).imageTintList = primary
-        binding.tvSpeed.backgroundTintList = primary
-        (binding.ivSkipPrevious.background as? GradientDrawable)?.setColor(c.surfaceContainerLow)
-        (binding.ivSkipNext.background as? GradientDrawable)?.setColor(c.surfaceContainerLow)
+    private fun applyTimerStyle(c: QualityColors) {
+        binding.tvTimer.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8f).toFloat()
+            setColor(c.surfaceContainer)
+        }
+        binding.tvTimer.setTextColor(c.onSurface)
+        binding.tvTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        binding.tvTimer.compoundDrawableTintList = ColorStateList.valueOf(c.onSurface)
+        binding.tvTimer.compoundDrawablesRelative.getOrNull(0)?.setBounds(0, 0, dp(14f), dp(14f))
+        val p = dp(8f)
+        binding.tvTimer.setPadding(p, dp(4f), p, dp(4f))
     }
 
-    private fun tonalBg(color: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(color)
+    private fun restoreTimerStyle() {
+        binding.tvTimer.background = origTimerBg
+        origTimerTextColors?.let { binding.tvTimer.setTextColor(it) }
+        binding.tvTimer.compoundDrawableTintList = origTimerCompoundTint
+        origTimerPadding?.let {
+            binding.tvTimer.setPadding(it[0], it[1], it[2], it[3])
+        }
+    }
+
+    private fun applyQualityButtonColors(c: QualityColors) {
+        val variant = ColorStateList.valueOf(c.onSurfaceVariant)
+        (binding.ivTimer as ImageView).imageTintList = variant
+        (binding.ivChapter as ImageView).imageTintList = variant
+        (binding.ivPlayMode as ImageView).imageTintList = variant
+        binding.tvSpeed.backgroundTintList = variant
+        (binding.ivSkipPrevious as ImageView).imageTintList = variant
+        (binding.ivSkipNext as ImageView).imageTintList = variant
+        (binding.ivSkipPrevious.background as? GradientDrawable)?.setColor(c.surfaceContainerLow)
+        (binding.ivSkipNext.background as? GradientDrawable)?.setColor(c.surfaceContainerLow)
     }
 
     private fun borderless(): Drawable? = TypedValue().let { tv ->
@@ -204,45 +306,80 @@ class QualityUi(
         )
     }
 
+    private fun moveTo(v: View, target: ViewGroup, lp: ViewGroup.LayoutParams) {
+        if (!saved.containsKey(v)) saved[v] = capture(v)
+        (v.parent as? ViewGroup)?.removeView(v)
+        target.addView(v, lp)
+    }
+
+    /** 原位复用老按钮与老时间文本，仅改位置与样式；不新建副本。 */
     private fun enterQuality() {
         val c = colors
         val vColor = c?.onSurfaceVariant ?: 0xFF43474E.toInt()
         val row1 = binding.qualityRow1
         val row2 = binding.qualityRow2
+        val timeRow = binding.qualityTimeRow
+
+        // 时间/百分比直接复用老 TextView（解决拖动时不更新的问题）
+        val timeLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        moveTo(binding.tvDurTime, timeRow, timeLp)
+        moveTo(binding.tvAllTime, timeRow, LinearLayout.LayoutParams(timeLp))
+        binding.tvDurTime.setTextColor(vColor)
+        binding.tvAllTime.setTextColor(vColor)
+
+        val btnLp = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
+            setMargins(dp(14f), 0, dp(14f), 0)
+        }
         listOf(binding.ivTimer, binding.tvSpeed, binding.ivPlayMode, binding.ivChapter).forEach { v ->
-            if (!saved.containsKey(v)) saved[v] = capture(v)
-            (v.parent as? ViewGroup)?.removeView(v)
-            row2.addView(v, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { setMargins(dp(10f), 0, dp(10f), 0) })
+            moveTo(v, row2, LinearLayout.LayoutParams(btnLp))
+        }
+        val bigLp = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply {
+            setMargins(dp(24f), 0, dp(24f), 0)
         }
         listOf(binding.ivSkipPrevious, binding.ivSkipNext).forEachIndexed { i, v ->
-            if (!saved.containsKey(v)) saved[v] = capture(v)
-            (v.parent as? ViewGroup)?.removeView(v)
-            val lp = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { setMargins(dp(18f), 0, dp(18f), 0) }
-            if (i == 0) row1.addView(v, 0, lp) else row1.addView(v, lp)
+            moveTo(v, row1, if (i == 0) bigLp else LinearLayout.LayoutParams(bigLp))
         }
-        // row2: 图标 18dp 居中、透明容器
+        // 第二行：统一 36dp 容器 / 18dp 图标（MD3 SmallAnimatedButton 规格）
         listOf(binding.ivTimer, binding.ivChapter, binding.ivPlayMode).forEach { v ->
-            val pad = dp(11f)
+            val pad = dp(9f)
             v.setPadding(pad, pad, pad, pad)
             v.background = borderless()
         }
-        (binding.ivTimer as ImageView).setImageResource(R.drawable.ic_md3_timer)
-        (binding.ivChapter as ImageView).setImageResource(R.drawable.ic_md3_menu)
         binding.tvSpeed.text = ""
         binding.tvSpeed.background = ContextCompat.getDrawable(activity, R.drawable.ic_md3_speed)?.mutate()
         binding.tvSpeed.backgroundTintList = ColorStateList.valueOf(vColor)
-        val padS = dp(11f)
+        val padS = dp(9f)
         binding.tvSpeed.setPadding(padS, padS, padS, padS)
         binding.tvSpeed.stateListAnimator = null
-        // row1: 上一章 / 下一章 tonal 圆形 + MD3 图标
+        // 定时图标、播放模式图标、目录三横线图标均保持老/已确认语义
+        (binding.ivChapter as ImageView).setImageResource(R.drawable.ic_md3_menu)
+        // 第一行：MD3 SkipPrevious / SkipNext（上一章 / 下一章）
         listOf(binding.ivSkipPrevious, binding.ivSkipNext).forEach { v ->
             val pad = dp(12f)
             v.setPadding(pad, pad, pad, pad)
-            v.background = tonalBg(c?.surfaceContainerLow ?: 0xFFF2F3FA.toInt())
+            v.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(c?.surfaceContainerLow ?: 0xFFF2F3FA.toInt())
+            }
         }
-        (binding.ivSkipPrevious as ImageView).setImageResource(R.drawable.ic_md3_fast_rewind)
-        (binding.ivSkipNext as ImageView).setImageResource(R.drawable.ic_md3_fast_forward)
+        (binding.ivSkipPrevious as ImageView).setImageResource(R.drawable.ic_md3_skip_previous)
+        (binding.ivSkipNext as ImageView).setImageResource(R.drawable.ic_md3_skip_next)
         if (c != null) applyQualityButtonColors(c)
+        applyChapterStyle(c)
+        colors?.let { applyTimerStyle(it) }
+    }
+
+    private fun applyChapterStyle(c: QualityColors?) {
+        binding.tvSubTitle.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(c?.onSurfaceVariant ?: 0xFF49454F.toInt())
+            maxLines = 1
+            gravity = Gravity.CENTER
+            setPadding(dp(24f), dp(4f), dp(24f), dp(6f))
+            includeFontPadding = false
+        }
     }
 
     private fun exitQuality() {
@@ -263,11 +400,43 @@ class QualityUi(
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
         }
         saved.clear()
+        // 还原 tv_sub_title 老样式（文本由 Activity 的章节事件继续驱动）
+        binding.tvSubTitle.apply {
+            val st = savedSubTitle
+            if (st != null) {
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, st.textSize)
+                st.textColor?.let { setTextColor(it) }
+                setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
+                maxLines = st.maxLines
+                gravity = st.gravity
+                includeFontPadding = st.includeFontPadding
+            }
+        }
+        restoreTimerStyle()
+        restoreTopBarColor()
+        restoreSubTitleLayout()
     }
 
+    private data class SubTitleStyle(
+        val textSize: Float, val textColor: ColorStateList?, val padding: IntArray,
+        val maxLines: Int, val gravity: Int, val includeFontPadding: Boolean,
+    )
+
+    private var savedSubTitle: SubTitleStyle? = null
+
+    private fun saveSubTitleStyleIfNeeded() {
+        if (savedSubTitle != null) return
+        binding.tvSubTitle.let {
+            savedSubTitle = SubTitleStyle(
+                it.textSize, it.textColors,
+                intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom),
+                it.maxLines, it.gravity, it.includeFontPadding,
+            )
+        }
+    }
+
+    /** 只同步自建进度条，不拷贝任何老 TextView 的文本。 */
     fun syncFromOld() {
-        binding.qualityTimeCur.text = binding.tvDurTime.text
-        binding.qualityTimeTotal.text = binding.tvAllTime.text
         val oldMax = binding.playerProgress.max
         if (binding.qualityProgress.max != oldMax) binding.qualityProgress.max = oldMax
         binding.qualityProgress.progress = binding.playerProgress.progress
@@ -277,15 +446,51 @@ class QualityUi(
         binding.qualityPlay.setPlaying(playing, animate)
     }
 
+    fun setLoading(loading: Boolean) {
+        binding.qualityPlay.setLoading(loading)
+    }
+
     fun setModeIcon(@Suppress("UNUSED_PARAMETER") resId: Int) = Unit
 
     fun setChapter(text: String?) {
-        binding.qualityChapter.text = text.orEmpty()
-        binding.qualityChapter.visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
-        if (initialized) {
-            applyPagerBottom(quality)
-            if (quality) refreshQualityGeometry()
+        chapterText = text.orEmpty()
+        if (quality) {
+            binding.tvSubTitle.text = chapterText
+            applyChapterVisibility()
+            if (!animating) refreshQualityGeometry()
         }
+    }
+
+    private fun applyChapterVisibility() {
+        if (!quality) return
+        val visible = !chapterText.isNullOrBlank() && !showingSubtitleList
+        binding.tvSubTitle.visibility = if (visible) View.VISIBLE else View.GONE
+        applySubTitleLayout()
+    }
+
+    private fun applySubTitleLayout() {
+        val orig = origSubTitleLp as? ConstraintLayout.LayoutParams ?: return
+        val showChapter = binding.tvSubTitle.visibility == View.VISIBLE
+        val lp = ConstraintLayout.LayoutParams(orig)
+        if (quality) {
+            lp.width = ConstraintLayout.LayoutParams.MATCH_PARENT
+            lp.startToStart = ConstraintSet.PARENT_ID
+            lp.endToStart = ConstraintLayout.LayoutParams.UNSET
+            lp.startToEnd = ConstraintLayout.LayoutParams.UNSET
+            lp.endToEnd = ConstraintSet.PARENT_ID
+            lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
+            lp.bottomToTop = if (showChapter) R.id.quality_bottom else ConstraintLayout.LayoutParams.UNSET
+            lp.bottomToBottom = if (showChapter) ConstraintLayout.LayoutParams.UNSET else R.id.quality_bottom
+            lp.horizontalWeight = 0f
+        }
+        if (binding.tvSubTitle.layoutParams !== lp && (quality || binding.tvSubTitle.layoutParams !== orig)) {
+            binding.tvSubTitle.layoutParams = if (quality) lp else orig
+        }
+    }
+
+    private fun restoreSubTitleLayout() {
+        val orig = origSubTitleLp ?: return
+        if (binding.tvSubTitle.layoutParams !== orig) binding.tvSubTitle.layoutParams = orig
     }
 
     fun setSubtitleLines(cur: String?, next: String?) {
@@ -302,17 +507,16 @@ class QualityUi(
             cb.qualitySubNext.text = next
             cb.qualitySubNext.visibility = View.VISIBLE
         }
-        if (quality) refreshQualityGeometry()
+        if (quality && !animating) refreshQualityGeometry()
     }
 
+    /** 老背景层保留 iv_bg；新背景层 quality_backdrop 盖在上面，动画期间连续过渡。 */
     private fun oldViews(): List<View> = listOf(
-        binding.ivBg, binding.vwBg, binding.tvSubTitle, binding.tvChapterIndex,
-        binding.llPlayerProgress, binding.llPlayMenu, binding.tvTimer, binding.progressLoading,
+        binding.vwBg, binding.tvChapterIndex, binding.llPlayerProgress, binding.llPlayMenu,
     )
 
     private fun qualityViews(): List<View> = listOf(
-        binding.qualityBackdrop, binding.qualityBottom, binding.qualityChapter,
-        pager.coverBinding.qualityTextContainer,
+        binding.qualityBackdrop, binding.qualityBottom, pager.coverBinding.qualityTextContainer,
     )
 
     private fun applyTopBarColor(color: Int) {
@@ -339,8 +543,33 @@ class QualityUi(
         }
     }
 
+    /** 菜单 inflate 后调用，补齐菜单图标着色。 */
+    fun refreshTopBarColor() {
+        if (!quality) return
+        colors?.let { applyTopBarColor(it.onSurface) }
+    }
+
+    private fun findTitleTextColor(): Int {
+        val tb = binding.titleBar.toolbar
+        for (i in 0 until tb.childCount) {
+            val v = tb.getChildAt(i)
+            if (v is TextView && v.text?.toString() == tb.title?.toString()) return v.currentTextColor
+        }
+        return -1
+    }
+
+    private fun restoreTopBarColor() {
+        if (origTitleTextColor != -1) binding.titleBar.setTitleTextColor(origTitleTextColor)
+        val tb = binding.titleBar.toolbar
+        tb.navigationIcon?.let { d ->
+            origNavIconTint?.let { DrawableCompat.setTint(DrawableCompat.wrap(d.mutate()), it) }
+        }
+        tb.overflowIcon?.let { d ->
+            origOverflowTint?.let { DrawableCompat.setTint(DrawableCompat.wrap(d.mutate()), it) }
+        }
+    }
+
     private fun applyStatusBar(isQuality: Boolean) {
-        // 新 UI 日间=浅背景→深色状态栏图标；夜间→浅色图标。老 UI 维持原样（toolBarTheme Dark → 浅色图标）
         val lightIcons = if (isQuality) !AppConfig.isNightTheme else false
         WindowInsetsControllerCompat(activity.window, activity.window.decorView).isAppearanceLightStatusBars = lightIcons
     }
@@ -348,8 +577,22 @@ class QualityUi(
     private fun setState(target: Boolean) {
         quality = target
         animator = null
-        backdrop.clearEffect()
+        bottomHidden = false
+        bottomHandler.removeCallbacks(restoreBottom)
+        bottomHideAnimator?.cancel()
+        binding.qualityBottom.alpha = 1f
+        binding.qualityBottom.translationY = 0f
+        bottomVeil?.alpha = if (target) 1f else 0f
+        topVeil?.alpha = if (target) 1f else 0f
+
+        if (target) {
+            saveSubTitleStyleIfNeeded()
+            if (cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(rootWidth())
+        } else {
+            cachedOldBottomH = -1
+        }
         if (target) enterQuality() else exitQuality()
+
         oldViews().forEach {
             it.visibility = if (target) View.GONE else View.VISIBLE
             it.alpha = 1f
@@ -359,21 +602,33 @@ class QualityUi(
             it.alpha = 1f
         }
         pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
+        pager.coverBinding.lyricViewX.alpha = 1f
+        applySubTitleLayout()
         applyPagerBottom(target)
+        applyChapterVisibility()
         if (target) {
             refreshQualityGeometry()
+            syncOrientation()
         } else {
+            pager.setLandscapeSplit(false)
+            landscapeSplit = false
+            binding.playerPager.visibility = View.VISIBLE
+            binding.root.findViewById<View>(R.id.quality_land_split)?.visibility = View.GONE
             restoreCoverLayout()
         }
         pager.setQualityMode(target, colors)
-        applyTopBarColor(if (target) (colors?.onSurface ?: 0xFF191C20.toInt()) else -1)
+        if (target) colors?.let { refreshTopBarColor() } else restoreTopBarColor()
         applyStatusBar(target)
+        backdrop.settle(target)
         syncFromOld()
     }
 
-    // ---------------- 几何：先算封面矩形，再做动画 ----------------
+    // ---------------- 几何：先算，再切，再动画 ----------------
+
+    private fun rootWidth(): Int = (binding.root as ConstraintLayout).width
 
     private fun measureHeight(v: View, width: Int): Int {
+        if (v.visibility == View.GONE) return 0
         v.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -381,44 +636,42 @@ class QualityUi(
         return v.measuredHeight
     }
 
-    /** 老 UI 底部（字幕标题 + 章节行 + 进度条 + 一行按钮）的高度。 */
+    /** 老 UI 底部高度：必须在按钮仍在老容器里时测量并缓存，绝不测空容器。 */
     private fun measureOldBottomH(width: Int): Int =
         measureHeight(binding.tvSubTitle, width) +
             measureHeight(binding.tvChapterIndex, width) +
             measureHeight(binding.llPlayerProgress, width) +
             measureHeight(binding.llPlayMenu, width)
 
-    /** 新 UI 底部（章节行 + 进度条 + 两行按钮）的高度。 */
-    private fun measureNewBottomH(width: Int): Int {
-        val chapter = if (binding.qualityChapter.text.isNullOrBlank()) 0 else measureHeight(binding.qualityChapter, width)
-        return chapter + measureHeight(binding.qualityBottom, width)
-    }
+    /** 新 UI 底部高度：章节行 + 进度条/时间/两行按钮。 */
+    private fun measureNewBottomH(width: Int): Int =
+        measureHeight(binding.tvSubTitle, width) + measureHeight(binding.qualityBottom, width)
 
-    /** 新底部比老底部高出多少（正数表示新 UI 占用的高度更多）。 */
     private fun measureBottomDelta(width: Int): Int =
-        measureNewBottomH(width) - measureOldBottomH(width)
+        measureNewBottomH(width) - (if (cachedOldBottomH >= 0) cachedOldBottomH else measureOldBottomH(width))
 
-    /** 老 UI 的圆形几何：有字幕贴顶，无字幕在页内垂直居中。 */
     private fun oldGeom(pageOldH: Int, hasSub: Boolean): CoverGeom {
-        val d = minOf(dp(260f), pageOldH)
+        val d = min(dp(260f), pageOldH)
         return if (hasSub) CoverGeom(d, 0) else CoverGeom(d, (pageOldH - d) / 2)
     }
 
     /**
-     * 新 UI 的圆形几何 + 是否显示两行字幕：
-     * 有字幕时圆形保持老 UI 的尺寸与位置；新字幕区 = 新页面高度 − 圆形直径（等于老歌词区 − 底部增高量）。
-     * 字幕区不够则先隐藏字幕，再让圆形在新页面内居中（按老 UI 规则缩小）。
+     * 无字幕/空间不足阈值：只要缩小圆形不超过 20dp 就能放下两行字幕，就缩圆而不是隐藏字幕；
+     * 缺口超过阈值才按老 UI 规则隐藏字幕并让圆居中。
      */
     private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, Boolean> {
+        val subMinH = dp(64f)
+        val shrinkMax = dp(20f)
         if (hasSub) {
-            val dOld = minOf(dp(260f), pageOldH)
-            if (pageNewH - dOld >= dp(56f)) return CoverGeom(dOld, 0) to true
+            val dOld = min(dp(260f), pageOldH)
+            val need = subMinH - (pageNewH - dOld)
+            if (need <= 0) return CoverGeom(dOld, 0) to true
+            if (need <= shrinkMax) return CoverGeom(dOld - need, 0) to true
         }
-        val d = minOf(dp(260f), pageNewH)
+        val d = min(dp(260f), pageNewH)
         return CoverGeom(d, (pageNewH - d) / 2) to false
     }
 
-    /** 只改 player_pager 的底部约束：老 UI 对齐老标题，新 UI 对齐章节行/底部按钮容器。 */
     private fun applyPagerBottom(qualityMode: Boolean) {
         val pv = binding.playerPager
         val orig = origPagerLp ?: run {
@@ -427,7 +680,7 @@ class QualityUi(
         }
         val target = when {
             !qualityMode -> R.id.tv_sub_title
-            binding.qualityChapter.visibility == View.VISIBLE -> R.id.quality_chapter
+            binding.tvSubTitle.visibility == View.VISIBLE -> R.id.tv_sub_title
             else -> R.id.quality_bottom
         }
         if (target == pagerBottomTarget) return
@@ -443,18 +696,20 @@ class QualityUi(
         pagerBottomTarget = target
     }
 
-    /** 新 UI 下把圆形封面锁到算出的几何（固定宽高与顶部偏移），不随字幕/按钮流式重排。 */
+    private var pagerBottomTarget = -1
+
     private fun applyQualityCoverGeometry(g: CoverGeom) {
         if (appliedGeom == g) return
         val cover = pager.coverBinding.ivCover
         val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
         val lp = ConstraintLayout.LayoutParams(src)
-        lp.width = dp(260f)
+        lp.width = g.size
         lp.height = g.size
+        lp.topMargin = g.top
+        lp.bottomMargin = 0
         lp.leftToLeft = ConstraintSet.PARENT_ID
         lp.rightToRight = ConstraintSet.PARENT_ID
         lp.topToTop = ConstraintSet.PARENT_ID
-        lp.topMargin = g.top
         lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
         lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
         lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
@@ -471,17 +726,12 @@ class QualityUi(
         showSubtitleApplied = null
     }
 
-    /** 按当前封面页高度与当前状态，重算并应用新 UI 的封面几何与字幕区可见性。 */
     private fun refreshQualityGeometry() {
+        if (animating || !quality) return
         val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
-        coverPage = root
         val w = root.width
         val h = root.height
         if (w <= 0 || h <= 0) return
-        if (!quality) {
-            pager.coverBinding.qualityTextContainer.visibility = View.GONE
-            return
-        }
         val delta = measureBottomDelta(w)
         val newPageH = h
         val oldPageH = newPageH + delta
@@ -491,6 +741,7 @@ class QualityUi(
             showSubtitleApplied = showSub
             pager.coverBinding.qualityTextContainer.visibility = if (showSub) View.VISIBLE else View.GONE
         }
+        if (landscapeSplit) applyLandscapeCoverGeometry()
     }
 
     private fun animateTo(target: Boolean) {
@@ -503,7 +754,8 @@ class QualityUi(
             setState(target)
             return
         }
-        // 先把两边状态的封面几何都算出来，再切换状态，动画只在这两组矩形之间做
+        // 先算两边几何，再一次性切换状态，动画只在这两组矩形之间做连续补间
+        if (target && cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(w)
         val delta = measureBottomDelta(w)
         val oldPageH: Int
         val newPageH: Int
@@ -519,11 +771,11 @@ class QualityUi(
         val gFrom = if (quality) gNew else gOld
         val gTo = if (target) gNew else gOld
         val showSubNew = qualityGeom(newPageH, oldPageH, hasSubtitle).second
+
+        animating = true
         setState(target)
         if (target) {
-            // setState 时封面页高度还是旧值，这里直接落最终几何，动画以算好的目标矩形为基准
-            appliedGeom = null
-            applyQualityCoverGeometry(gNew)
+            if (!landscapeSplit) applyQualityCoverGeometry(gNew)
             showSubtitleApplied = showSubNew
             pager.coverBinding.qualityTextContainer.visibility = if (showSubNew) View.VISIBLE else View.GONE
         }
@@ -534,11 +786,21 @@ class QualityUi(
             pager.coverBinding.lyricViewX.visibility = View.VISIBLE
             pager.coverBinding.lyricViewX.alpha = 1f
         } else {
-            qualityViews().forEach { if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f } }
+            qualityViews().forEach {
+                if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f }
+            }
         }
         cover.translationY = dy0
         cover.scaleX = s0
         cover.scaleY = s0
+        // 模糊连续过渡：0=老 UI，1=MD3；新→老与老→新走同一条曲线
+        val fromT = if (target) 0f else 1f
+        val toT = if (target) 1f else 0f
+        backdrop.setTransitionProgress(fromT)
+        binding.vwBg.alpha = 1f - fromT
+        topVeil?.alpha = fromT
+        bottomVeil?.alpha = fromT
+
         val a = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -548,6 +810,11 @@ class QualityUi(
                 cover.translationY = dy0 * inv
                 cover.scaleX = 1f + (s0 - 1f) * inv
                 cover.scaleY = cover.scaleX
+                val bgT = fromT + (toT - fromT) * t
+                backdrop.setTransitionProgress(bgT)
+                binding.vwBg.alpha = 1f - bgT
+                topVeil?.alpha = bgT
+                bottomVeil?.alpha = bgT
                 if (target) {
                     oldViews().forEach { it.alpha = inv }
                     pager.coverBinding.lyricViewX.alpha = inv
@@ -557,17 +824,17 @@ class QualityUi(
                     oldViews().forEach { it.alpha = t }
                     pager.coverBinding.lyricViewX.alpha = t
                 }
-                backdrop.setTransitionBlur(sin(PI * t).toFloat())
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    animating = false
                     resetCoverMotion(cover)
-                    backdrop.clearEffect()
                     setState(target)
                 }
                 override fun onAnimationCancel(animation: Animator) {
+                    animating = false
                     resetCoverMotion(cover)
-                    backdrop.clearEffect()
+                    backdrop.settle(quality)
                 }
             })
         }
@@ -590,9 +857,114 @@ class QualityUi(
         }
     }
 
+    private var coverPage: ConstraintLayout? = null
+
+    // ---------------- 横屏左封面 + 右全部字幕 ----------------
+
+    /** 横屏新 UI 启用左封面+右全部字幕；竖屏恢复两页 ViewPager。 */
+    fun syncOrientation() {
+        val split = binding.root.findViewById<ViewGroup>(R.id.quality_land_split)
+        val land = quality && activity.resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        if (land && split != null) {
+            if (!landscapeSplit) {
+                pager.setLandscapeSplit(true, split)
+                landscapeSplit = true
+                binding.playerPager.visibility = View.GONE
+                split.visibility = View.VISIBLE
+            }
+            applyLandscapeCoverGeometry()
+            split.post { applyLandscapeCoverGeometry() }
+        } else if (landscapeSplit) {
+            pager.setLandscapeSplit(false)
+            landscapeSplit = false
+            binding.playerPager.visibility = View.VISIBLE
+            split?.visibility = View.GONE
+        }
+    }
+
+    fun applyLandscapeSplit() = syncOrientation()
+
+    private fun applyLandscapeCoverGeometry() {
+        val page = pager.coverBinding.root
+        val w = page.width
+        val h = page.height
+        if (w <= 0 || h <= 0) return
+        val d = minOf(min(dp(260f), w - dp(32f)), h - dp(32f)).coerceAtLeast(dp(120f))
+        val cover = pager.coverBinding.ivCover
+        val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
+        val lp = ConstraintLayout.LayoutParams(src)
+        lp.width = d
+        lp.height = d
+        lp.startToStart = ConstraintSet.PARENT_ID
+        lp.endToEnd = ConstraintSet.PARENT_ID
+        lp.topToTop = ConstraintSet.PARENT_ID
+        lp.bottomToBottom = ConstraintSet.PARENT_ID
+        lp.leftToLeft = ConstraintSet.PARENT_ID
+        lp.rightToRight = ConstraintSet.PARENT_ID
+        lp.topMargin = 0
+        lp.bottomMargin = 0
+        lp.marginStart = 0
+        lp.marginEnd = 0
+        lp.verticalBias = 0.5f
+        cover.layoutParams = lp
+        pager.coverBinding.qualityTextContainer.visibility = View.GONE
+    }
+
+    // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
+
+    private val restoreBottom = Runnable {
+        if (!quality) return@Runnable
+        bottomHidden = false
+        animateBottomBar(visible = true)
+    }
+
+    fun onSubtitleUserScroll() {
+        if (!quality || animating) return
+        bottomHandler.removeCallbacks(restoreBottom)
+        if (!bottomHidden) {
+            bottomHidden = true
+            animateBottomBar(visible = false)
+        }
+        bottomHandler.postDelayed(restoreBottom, 650L)
+    }
+
+    private fun animateBottomBar(visible: Boolean) {
+        bottomHideAnimator?.cancel()
+        val v = binding.qualityBottom
+        val fromA = v.alpha
+        val fromY = v.translationY
+        val toA = if (visible) 1f else 0f
+        val toY = if (visible) 0f else v.height / 5f
+        bottomHideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (visible) 320L else 240L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                v.alpha = fromA + (toA - fromA) * t
+                v.translationY = fromY + (toY - fromY) * t
+                bottomVeil?.alpha = v.alpha
+            }
+            start()
+        }
+    }
+
+    /** 返回小圆形共享元素前调用：取消动画、归位封面与老 UI，保证转场采样到原矩形。 */
+    fun prepareForSharedReturn() {
+        animator?.cancel()
+        bottomHideAnimator?.cancel()
+        bottomHandler.removeCallbacks(restoreBottom)
+        animating = false
+        resetCoverMotion(pager.coverBinding.ivCover)
+        backdrop.clearEffect()
+        if (quality) setState(false)
+    }
+
     fun release() {
         seedJob?.cancel()
         animator?.cancel()
+        bottomHideAnimator?.cancel()
+        bottomHandler.removeCallbacks(restoreBottom)
         backdrop.clearEffect()
     }
 }

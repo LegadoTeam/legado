@@ -20,6 +20,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#90000000" />
+
+    <!-- MD3 背景层：模糊封面 + tint α0.38 + surface α0.52；老 UI 完全不动 -->
     <FrameLayout
         android:id="@+id/quality_backdrop"
         android:layout_width="match_parent"
@@ -42,7 +44,6 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
     </FrameLayout>
-
 
     <io.legado.app.ui.widget.TitleBar
         android:id="@+id/title_bar"
@@ -110,7 +111,6 @@
         app:layout_constraintTop_toBottomOf="@+id/tv_sub_title"
         tools:text="第 12 集 · 共 320 集"
         tools:visibility="visible" />
-
 
     <LinearLayout
         android:id="@+id/ll_player_progress"
@@ -241,9 +241,7 @@
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toTopOf="parent" />
 
-        
-
-</androidx.constraintlayout.widget.ConstraintLayout>
+        </androidx.constraintlayout.widget.ConstraintLayout>
 
         <io.legado.app.ui.widget.image.ImageButton
             android:id="@+id/iv_skip_next"
@@ -290,22 +288,7 @@
 
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/quality_chapter"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:gravity="center"
-        android:includeFontPadding="false"
-        android:maxLines="1"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:paddingBottom="6dp"
-        android:textSize="11sp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@+id/quality_bottom"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
+    <!-- 新 UI 底部容器：进度条 + 复用 tv_dur_time/tv_all_time + 两行按钮 -->
     <LinearLayout
         android:id="@+id/quality_bottom"
         android:layout_width="match_parent"
@@ -324,32 +307,13 @@
             android:layout_marginEnd="24dp" />
 
         <LinearLayout
+            android:id="@+id/quality_time_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="24dp"
-            android:paddingEnd="24dp">
-
-            <TextView
-                android:id="@+id/quality_time_cur"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:textSize="11sp" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <TextView
-                android:id="@+id/quality_time_total"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:textSize="11sp" />
-        </LinearLayout>
+            android:paddingEnd="24dp" />
 
         <LinearLayout
             android:id="@+id/quality_row1"
