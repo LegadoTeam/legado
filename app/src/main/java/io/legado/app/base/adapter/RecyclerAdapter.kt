@@ -39,6 +39,9 @@ abstract class RecyclerAdapter<ITEM, VB : ViewBinding>(protected val context: Co
 
     private var diffJob: Coroutine<*>? = null
 
+    internal val hasPendingDiff: Boolean
+        get() = diffJob?.isActive == true
+
     // A drag owns the displayed positions until its database move has completed.
     protected var listUpdatesPaused = false
         private set
