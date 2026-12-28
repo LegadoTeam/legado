@@ -16,6 +16,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
@@ -214,11 +215,19 @@ class ReadAloudControls(
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
         applyReadAloudControlStyle(
-            binding, background, foreground,
+            bar,
+            listOf(
+                binding.ivPauseAloud,
+                binding.ivCapsulePause,
+                binding.ivCapsuleStop,
+                binding.ivBackToSpeech,
+                binding.ivReadFromHere,
+            ),
+            listOf(binding.tvBackToSpeech, binding.tvReadFromHere),
+            binding.vBarDivider,
+            background, foreground,
             prefs.getInt(PreferKey.readAloudControlsOpacity, 90), 1.dpToPx(), AppConfig.isEInkMode,
         )
-        binding.ivCapsulePause.setColorFilter(foreground)
-        binding.ivCapsuleStop.setColorFilter(foreground)
         if (immersive != immersiveMode) {
             if (wasVisible) {
                 switchMode(immersive, showPause)
@@ -902,23 +911,23 @@ internal fun readAloudControlsVisible(
 
 /** Opacity belongs to the surface; labels, icons and the original outline remain legible. */
 internal fun applyReadAloudControlStyle(
-    binding: ViewReadAloudFloatBarBinding,
+    root: View,
+    icons: List<ImageView>,
+    labels: List<TextView>,
+    divider: View,
     background: Int,
     foreground: Int,
     opacityPercent: Int,
     strokeWidth: Int,
     eInk: Boolean,
 ) {
-    binding.root.alpha = 1f
-    binding.root.elevation = 0f
-    (binding.root.background.mutate() as GradientDrawable).apply {
+    root.alpha = 1f
+    root.elevation = 0f
+    (root.background.mutate() as GradientDrawable).apply {
         setColor(ColorUtils.withAlpha(background, opacityPercent.coerceIn(0, 100) / 100f))
         setStroke(strokeWidth, ColorUtils.withAlpha(foreground, if (eInk) 1f else .25f))
     }
-    binding.ivPauseAloud.setColorFilter(foreground)
-    binding.ivBackToSpeech.setColorFilter(foreground)
-    binding.ivReadFromHere.setColorFilter(foreground)
-    binding.tvBackToSpeech.setTextColor(foreground)
-    binding.tvReadFromHere.setTextColor(foreground)
-    binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
+    icons.forEach { it.setColorFilter(foreground) }
+    labels.forEach { it.setTextColor(foreground) }
+    divider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
 }
