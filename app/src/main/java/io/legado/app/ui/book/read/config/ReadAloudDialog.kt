@@ -14,6 +14,7 @@ import androidx.appcompat.widget.TooltipCompat
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.Status
 import io.legado.app.databinding.DialogReadAloudBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
@@ -346,7 +347,12 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     override fun observeLiveBus() {
-        observeEvent<Int>(EventBus.ALOUD_STATE) { upPlayState() }
+        observeEvent<Int>(EventBus.ALOUD_STATE) { state ->
+            if (state == Status.PLAY || state == Status.STOP) {
+                userToggledPlayback = true
+            }
+            upPlayState()
+        }
         observeEvent<Int>(EventBus.READ_ALOUD_DS) {
             binding.seekTimer.progress = it
             upStopText()
