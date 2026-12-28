@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -182,6 +184,15 @@ class ReadingLayoutTransitionTest {
                     }
                 }
                 visible
+            }
+            scenario.onActivity {
+                val options = styleRoot.findViewById<RadioGroup>(R.id.rg_page_anim)
+                for (i in 0 until options.childCount) {
+                    val button = options.getChildAt(i) as RadioButton
+                    if (button.visibility != View.VISIBLE) continue
+                    val label = checkNotNull(button.layout)
+                    assertEquals("Truncated page animation: " + button.text, 0, label.getEllipsisCount(0))
+                }
             }
             // Espresso waits for the focused dialog and calculates the current screen coordinates.
             // This remains a real touch, required by CircleImageView's circular hit area.
