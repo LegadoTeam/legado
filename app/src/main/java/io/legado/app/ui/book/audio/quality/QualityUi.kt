@@ -4,8 +4,11 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -13,7 +16,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.ImageView
@@ -36,6 +41,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.audio.AudioSubtitlePager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -108,12 +114,67 @@ class QualityUi(
     private var topVeil: View? = null
     private var bottomVeil: View? = null
     private var timeSpacer: View? = null
+    /** 字幕区点击防误触：手指移动超过 slop 则本次抬起不算点击。 */
+    private var textClickDragged = false
+    private var textDownX = 0f
+    private var textDownY = 0f
+    private val textTouchSlop = ViewConfiguration.get(activity).scaledTouchSlop
     private var landscapeSplit = false
 
     private data class CoverGeom(val size: Int, val top: Int)
 
     private val density get() = activity.resources.displayMetrics.density
     private fun dp(v: Float): Int = (v * density + 0.5f).toInt()
+
+    /** 第二排小图标：统一有效图形尺寸（dp）与容器边长（dp）。 */
+    private val iconTargetDp = 15f
+    private val iconBoxDp = 36f
+
+    /**
+     * 按矢量真实有效包围盒归一化：超采样渲染 → 扫描非透明像素的 tight 矩形 → 裁掉透明边 →
+     * 等比缩放到 [targetDp] → 按图形自身中心居中到 [boxDp] 方形透明位图。
+     * 只作用于新 UI 的临时位图，退出新 UI 时由 capture 快照还原原始矢量。
+     */
+    private fun normalizeIcon(src: Drawable?, targetDp: Float, boxDp: Float): Drawable? {
+        if (src == null) return null
+        val boxPx = dp(boxDp)
+        val iw = src.intrinsicWidth.coerceAtLeast(1)
+        val ih = src.intrinsicHeight.coerceAtLeast(1)
+        val ss = 4
+        val bw = iw * ss
+        val bh = ih * ss
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        src.setBounds(0, 0, bw, bh)
+        src.draw(canvas)
+        val pixels = IntArray(bw * bh)
+        bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+        var l = bw; var t = bh; var r = -1; var b = -1
+        for (y in 0 until bh) {
+            val row = y * bw
+            for (x in 0 until bw) {
+                if ((pixels[row + x] ushr 24) > 10) {
+                    if (x < l) l = x
+                    if (x > r) r = x
+                    if (y < t) t = y
+                    if (y > b) b = y
+                }
+            }
+        }
+        if (r < 0) return src // 全透明兜底：返回原图
+        val tw = r - l + 1
+        val th = b - t + 1
+        val tight = Bitmap.createBitmap(bmp, l, t, tw, th)
+        val targetPx = targetDp * density
+        val scale = targetPx / maxOf(tw, th)
+        val nw = (tw * scale).toInt().coerceAtLeast(1)
+        val nh = (th * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(tight, nw, nh, true)
+        val out = Bitmap.createBitmap(boxPx, boxPx, Bitmap.Config.ARGB_8888)
+        val oc = Canvas(out)
+        oc.drawBitmap(scaled, (boxPx - nw) / 2f, (boxPx - nh) / 2f, null)
+        return BitmapDrawable(activity.resources, out)
+    }
 
     fun init() {
         if (initialized) return
@@ -192,8 +253,25 @@ class QualityUi(
         // bodyMedium 16sp×1.4286≈22.9sp；TextView 默认行高约 1.2em，补差值
         cb.qualitySubCurrent.setLineSpacing(dp(5.1f).toFloat(), 1f)
         cb.qualitySubNext.setLineSpacing(dp(3.7f).toFloat(), 1f)
-        // 点击字幕区跳完整字幕页
-        cb.qualityTextContainer.setOnClickListener { pager.showSubtitleList() }
+        // 点击字幕区跳完整字幕页；拖动超过 slop 不触发点击，避免上下/左右拖拽被误判成点按
+        cb.qualityTextContainer.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    textDownX = ev.x
+                    textDownY = ev.y
+                    textClickDragged = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (abs(ev.x - textDownX) > textTouchSlop ||
+                        abs(ev.y - textDownY) > textTouchSlop
+                    ) textClickDragged = true
+                }
+            }
+            false
+        }
+        cb.qualityTextContainer.setOnClickListener {
+            if (!textClickDragged) pager.showSubtitleList()
+        }
     }
 
     /** 顶栏/底部的渐进模糊遮罩：对应 MD3 HazeProgressive.verticalGradient(1→0 / 0→1)。 */
@@ -266,6 +344,15 @@ class QualityUi(
 
     fun isQuality(): Boolean = quality
 
+    /** 播放模式切换后，新 UI 下把新模式矢量重新归一化；老 UI 由 Activity 直接 setImageResource。 */
+    fun refreshPlayModeIcon(resId: Int) {
+        if (!quality) return
+        val src = ContextCompat.getDrawable(activity, resId)
+        (binding.ivPlayMode as ImageView).setImageDrawable(
+            normalizeIcon(src, iconTargetDp, iconBoxDp)
+        )
+    }
+
     fun isLandscapeSplit(): Boolean = landscapeSplit
 
     fun setCover(path: String?, sourceOrigin: String?) {
@@ -315,11 +402,14 @@ class QualityUi(
     }
 
     private fun applyTimerStyle(c: QualityColors) {
-        binding.tvTimer.background = GradientDrawable().apply {
+        val pill = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8f).toFloat()
             setColor(c.surfaceContainer)
+            // 全圆头胶囊：给一个大于半高的固定半径，Canvas 绘制时自动收敛为高度一半。
+            // 不用 post 取 height/2：进入新 UI 时气泡常为 GONE，post 时高度为 0 会退回直角。
+            cornerRadius = dp(24f).toFloat()
         }
+        binding.tvTimer.background = pill
         binding.tvTimer.setTextColor(c.onSurface)
         binding.tvTimer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         binding.tvTimer.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -328,7 +418,7 @@ class QualityUi(
         binding.tvTimer.gravity = Gravity.CENTER_VERTICAL
         binding.tvTimer.compoundDrawablesRelative.getOrNull(0)?.setBounds(0, 0, dp(14f), dp(14f))
         val p = dp(8f)
-        binding.tvTimer.setPadding(p, dp(4f), p, dp(4f))
+        binding.tvTimer.setPadding(p, dp(3f), p, dp(3f))
     }
 
     private fun restoreTimerStyle() {
@@ -402,16 +492,19 @@ class QualityUi(
         val row2 = binding.qualityRow2
         val timeRow = binding.qualityTimeRow
 
-        // 时间/百分比直接复用老 TextView（解决拖动时不更新的问题）
-        val timeLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        )
-        moveTo(binding.tvDurTime, timeRow, timeLp)
-        // 当前时间在左、总时长/100% 在右（与 MD3 一致）
+        // 时间/百分比直接复用老 TextView（解决拖动时不更新的问题）；左右各占一等宽权重，
+        // 当前时间/百分比贴左、总时长/100% 贴右，中间 spacer 撑开，避免动态搬容器丢权重
+        val leftLp = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+        ).apply { gravity = Gravity.START }
+        val rightLp = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+        ).apply { gravity = Gravity.END }
+        moveTo(binding.tvDurTime, timeRow, leftLp)
         timeSpacer = Space(activity).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }.also { timeRow.addView(it) }
-        moveTo(binding.tvAllTime, timeRow, LinearLayout.LayoutParams(timeLp))
+        moveTo(binding.tvAllTime, timeRow, rightLp)
         // 在 capture 之后才改字号，保证切回老 UI 还原原字号
         listOf(binding.tvDurTime, binding.tvAllTime).forEach {
             it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -438,20 +531,33 @@ class QualityUi(
         // 第一行顺序固定为「上一章 / 播放 / 下一章」，播放键来自 XML 已在中间
         moveTo(binding.ivSkipPrevious, row1, bigLp, 0)
         moveTo(binding.ivSkipNext, row1, nextLp)
-        // 第二行：MD3 SmallAnimatedButton 规格（容器 36dp、有效图标 18dp）；
-        // 四个图标在 24dp viewport 内有效像素约 18/24，故统一 6dp padding → 24dp 图标框 → 18dp 有效像素
-        val iconPad = dp(6f)
-        listOf(binding.ivTimer, binding.ivChapter, binding.ivPlayMode).forEach { v ->
-            v.background = borderless()
-            v.setPadding(iconPad, iconPad, iconPad, iconPad)
+        // 第二排四个小图标按真实有效包围盒归一化：统一有效尺寸、按图形自身中心居中；
+        // 上一首/下一首属第一行大按钮，不在此列。
+        val timerSrc = ContextCompat.getDrawable(activity, R.drawable.ic_timer_black_24dp)
+        val chapterSrc = ContextCompat.getDrawable(activity, R.drawable.ic_chapter_list)
+        val speedSrc = ContextCompat.getDrawable(activity, R.drawable.ic_md3_speed)
+        (binding.ivTimer as ImageView).apply {
+            background = borderless()
+            setPadding(0, 0, 0, 0)
+            setImageDrawable(normalizeIcon(timerSrc, iconTargetDp, iconBoxDp))
         }
-        binding.tvSpeed.text = ""
-        binding.tvSpeed.background = ContextCompat.getDrawable(activity, R.drawable.ic_md3_speed)?.mutate()
-        binding.tvSpeed.backgroundTintList = ColorStateList.valueOf(vColor)
-        binding.tvSpeed.setPadding(iconPad, iconPad, iconPad, iconPad)
-        binding.tvSpeed.stateListAnimator = null
-        // 定时图标保持老资源，目录用 MD3 Tune（切换经典）图标，播放模式保持老图标
-        (binding.ivChapter as ImageView).setImageResource(R.drawable.ic_md3_tune)
+        (binding.ivChapter as ImageView).apply {
+            background = borderless()
+            setPadding(0, 0, 0, 0)
+            setImageDrawable(normalizeIcon(chapterSrc, iconTargetDp, iconBoxDp))
+        }
+        (binding.ivPlayMode as ImageView).apply {
+            background = borderless()
+            setPadding(0, 0, 0, 0)
+            setImageDrawable(normalizeIcon(drawable, iconTargetDp, iconBoxDp))
+        }
+        binding.tvSpeed.apply {
+            text = ""
+            background = normalizeIcon(speedSrc, iconTargetDp, iconBoxDp)
+            backgroundTintList = ColorStateList.valueOf(vColor)
+            setPadding(0, 0, 0, 0)
+            stateListAnimator = null
+        }
         // 第一行：MD3 SkipPrevious / SkipNext（上一章 / 下一章）
         listOf(binding.ivSkipPrevious, binding.ivSkipNext).forEach { v ->
             val pad = dp(12f)
@@ -553,6 +659,8 @@ class QualityUi(
     /** 只同步自建进度条，不拷贝任何老 TextView 的文本。 */
     fun syncFromOld() {
         val oldMax = binding.playerProgress.max
+        // 章节大小尚未回灌时老进度条 max=0，此时不覆盖新条，避免新条被清零成 0%
+        if (oldMax <= 0) return
         if (binding.qualityProgress.max != oldMax) binding.qualityProgress.max = oldMax
         binding.qualityProgress.progress = binding.playerProgress.progress
         binding.qualityProgress.bufferProgress = binding.playerProgress.secondaryProgress
@@ -677,13 +785,20 @@ class QualityUi(
     private fun applyTopBarColor(color: Int) {
         binding.titleBar.setTitleTextColor(color)
         val tb = binding.titleBar.toolbar
-        tb.navigationIcon?.let { orig ->
-            val d = DrawableCompat.wrap(orig.mutate())
+        // 首帧若导航/溢出图标尚未装配出来，先补一次原始副本，避免还原时把图标置空
+        if (origNavIcon == null) {
+            origNavIcon = tb.navigationIcon?.constantState?.newDrawable()
+        }
+        if (origOverflowIcon == null) {
+            origOverflowIcon = tb.overflowIcon?.constantState?.newDrawable()
+        }
+        origNavIcon?.let { src ->
+            val d = DrawableCompat.wrap(src.constantState?.newDrawable() ?: src.mutate())
             DrawableCompat.setTint(d, color)
             tb.navigationIcon = d
         }
-        tb.overflowIcon?.let { orig ->
-            val d = DrawableCompat.wrap(orig.mutate())
+        origOverflowIcon?.let { src ->
+            val d = DrawableCompat.wrap(src.constantState?.newDrawable() ?: src.mutate())
             DrawableCompat.setTint(d, color)
             tb.overflowIcon = d
         }
@@ -693,8 +808,8 @@ class QualityUi(
             if (!origMenuItemIcons.containsKey(item)) {
                 origMenuItemIcons[item] = item.icon?.constantState?.newDrawable()
             }
-            item.icon?.let { orig ->
-                val d = DrawableCompat.wrap(orig.mutate())
+            origMenuItemIcons[item]?.let { src ->
+                val d = DrawableCompat.wrap(src.constantState?.newDrawable() ?: src.mutate())
                 DrawableCompat.setTint(d, color)
                 item.icon = d
             }
@@ -719,9 +834,10 @@ class QualityUi(
     private fun restoreTopBarColor() {
         if (origTitleTextColor != -1) binding.titleBar.setTitleTextColor(origTitleTextColor)
         val tb = binding.titleBar.toolbar
-        tb.navigationIcon = origNavIcon
-        tb.overflowIcon = origOverflowIcon
-        origMenuItemIcons.forEach { (item, icon) -> item.icon = icon }
+        // 原始副本为空说明图标当时还没装配，不覆盖 toolbar，避免返回图标被置空
+        origNavIcon?.let { tb.navigationIcon = it }
+        origOverflowIcon?.let { tb.overflowIcon = it }
+        origMenuItemIcons.forEach { (item, icon) -> icon?.let { item.icon = it } }
         origMenuItemIcons.clear()
     }
 
@@ -1262,7 +1378,8 @@ class QualityUi(
         bottomHandler.removeCallbacks(restoreBottom)
         animating = false
         resetCoverMotion(pager.coverBinding.ivCover)
-        backdrop.clearEffect()
+        // 返回转场期间保留背景模糊，不摘掉 RenderEffect，避免模糊位图源瞬间露成清晰图
+        // （释放 effect 只在 release() 退出页面时做）
         // 共享元素只需把圆形封面归位到老 UI 几何；不切换整个界面、不重建 ViewPager，
         // 这样跨窗口共享元素动画与老 UI 完全一致，也不会出现瞬间变回老 UI 或透亮帧
         if (landscapeSplit) {

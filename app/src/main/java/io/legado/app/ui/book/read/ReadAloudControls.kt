@@ -167,6 +167,9 @@ class ReadAloudControls(
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         if (key == PreferKey.coverRotation) {
             capsuleRotation.sync()
+        } else if (key == PreferKey.qualityVisual) {
+            // 质感开关切换时立即重刷胶囊底色/描边/阴影，无需等下一次 update
+            applyCapsuleStyle()
         } else if (key?.startsWith("readAloudControls") == true) {
             if (key != PreferKey.readAloudControlsX && key != PreferKey.readAloudControlsY) reveal()
             else position()

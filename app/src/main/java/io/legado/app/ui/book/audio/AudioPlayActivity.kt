@@ -480,6 +480,7 @@ class AudioPlayActivity :
 
     private fun updatePlayModeIcon() {
         binding.ivPlayMode.setImageResource(playMode.iconRes)
+        if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(playMode.iconRes)
     }
 
     private fun upCover(path: String?) {
@@ -522,14 +523,19 @@ class AudioPlayActivity :
             }
             // 结果已过期：新的换章流程会自己收尾
             if (oldLyric != lyric) return@launch
+            // 过滤空行与字面量 "null"：解析缺失文本的条目不能同时进列表与 LyricViewX
+            val cleanedEntries = lyricEntries.orEmpty().filter {
+                val t = it.text.orEmpty().trim()
+                t.isNotEmpty() && !t.equals("null", true)
+            }
             // 本章没有时间轴：这时才退回封面页
-            if (lyricEntries.isNullOrEmpty()) {
+            if (cleanedEntries.isEmpty()) {
                 subtitlePager.setSubtitles(emptyList())
                 subtitlePager.endChapterSwitch()
                 return@launch
             }
-            lyricTimes = lyricEntries.map(LyricEntry::time)
-            subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))
+            lyricTimes = cleanedEntries.map(LyricEntry::time)
+            subtitlePager.setSubtitles(cleanedEntries.map(LyricEntry::text))
             subtitlePager.endChapterSwitch()
             if (!lyricOn) {
                 lyricOn = true
@@ -555,7 +561,7 @@ class AudioPlayActivity :
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadLyricWhenWide)
                 } else {
-                    lyricViewX.loadLyric(lyricEntries)
+                    lyricViewX.loadLyric(cleanedEntries)
                     if (!qualityUi.isQuality()) lyricViewX.visible()
                     upLyricP(AudioPlay.durChapterPos)
                 }
@@ -701,10 +707,8 @@ class AudioPlayActivity :
             binding.tvSubTitle.text = it
             val chapterSize = AudioPlay.simulatedChapterSize
             val chapterTitle = it.orEmpty()
-            qualityUi.setChapter(
-                if (chapterSize > 0) getString(R.string.quality_chapter_format, AudioPlay.durChapterIndex + 1, chapterTitle)
-                else chapterTitle
-            )
+            // 章节名原样展示，不再叠加「第 N 章」前缀；序号由 tvChapterIndex 单独承担
+            qualityUi.setChapter(chapterTitle)
             if (chapterSize > 0) {
                 binding.tvChapterIndex.text = getString(
                     R.string.audio_chapter_progress,

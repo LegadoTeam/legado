@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.audio
 
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.util.TypedValue
@@ -77,7 +78,6 @@ class AudioSubtitlePager(
         subtitleBinding.root.layoutParams = pageParams()
         pager.adapter = pagerAdapter
         pager.offscreenPageLimit = 1
-        pager.bindLyricView(coverBinding.lyricViewX)
         pager.setSwipeAllowed(false)
         pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
@@ -111,6 +111,19 @@ class AudioSubtitlePager(
             adapter = subtitleAdapter
             // 关闭 item 变更动画，选中高亮即时生效，避免与列表平滑滚动叠加造成割裂
             itemAnimator = null
+            // MD3 spacedBy 8dp：item 之间各留 4dp 纵向间距
+            addItemDecoration(object : RecyclerView.ItemDecoration() {
+                override fun getItemOffsets(
+                    outRect: Rect,
+                    view: View,
+                    parent: RecyclerView,
+                    state: RecyclerView.State,
+                ) {
+                    val gap = 4.dpToPx()
+                    outRect.top = gap
+                    outRect.bottom = gap
+                }
+            })
             doOnLayout { rv ->
                 // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
                 val bottomSpace = (rv.height * .62f).roundToInt()
@@ -135,7 +148,9 @@ class AudioSubtitlePager(
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    if (dy != 0) onSubtitleUserScroll?.invoke()
+                    // 只对用户滚动（拖拽中或刚松手）隐藏底栏；程序平滑归位触发的滚动不隐藏
+                    val recent = SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS
+                    if (dy != 0 && (userInteracting || recent)) onSubtitleUserScroll?.invoke()
                 }
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
@@ -371,8 +386,8 @@ class AudioSubtitlePager(
         recyclerView.smoothScrollBy(
             0,
             dy,
-            // 强调减速曲线：起步顺滑、收尾柔和不突兀
-            PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
+            // MD3 FastOutSlowInEasing(0.4, 0, 0.2, 1)：先快后慢、收尾平滑
+            PathInterpolator(0.4f, 0f, 0.2f, 1f),
             SCROLL_DURATION_MS,
         )
     }

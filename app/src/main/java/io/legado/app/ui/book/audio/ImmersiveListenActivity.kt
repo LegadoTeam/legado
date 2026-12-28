@@ -636,6 +636,7 @@ class ImmersiveListenActivity :
         binding.ivPlayMode.setOnClickListener {
             val res = ImmersiveListenState.nextPlayMode().iconRes
             binding.ivPlayMode.setImageResource(res)
+            if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(res)
         }
         binding.fabPlayStop.setOnClickListener { playButton() }
         binding.fabPlayStop.onLongClick {
@@ -767,11 +768,10 @@ class ImmersiveListenActivity :
         binding.ivSkipPrevious.isEnabled = ReadBook.durChapterIndex > 0
         binding.ivSkipNext.isEnabled = ReadBook.durChapterIndex < chapterSize - 1
         binding.ivPlayMode.setImageResource(ImmersiveListenState.playMode.iconRes)
+        if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(ImmersiveListenState.playMode.iconRes)
         val chapterTitle = ReadBook.curTextChapter?.chapter?.title ?: book.durChapterTitle
-        qualityUi.setChapter(
-            if (chapterSize > 0) getString(R.string.quality_chapter_format, ReadBook.durChapterIndex + 1, chapterTitle.orEmpty())
-            else chapterTitle.orEmpty()
-        )
+        // 章节名原样展示，不再叠加「第 N 章」前缀；序号由 tvChapterIndex 单独承担
+        qualityUi.setChapter(chapterTitle.orEmpty())
         refreshSubtitleAndProgress()
     }
 
@@ -943,6 +943,7 @@ class ImmersiveListenActivity :
             if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
         }
         binding.tvAllTime.text = "100%"
+        qualityUi.syncFromOld()
         if (key != subtitleKey) {
             subtitleKey = key
             lyricPositioned = false
