@@ -28,4 +28,7 @@ internal object AdaptivePanePolicy {
 
     fun shouldCloseDetailOnRootReturn(sameTask: Boolean, isDetail: Boolean, isEmbedded: Boolean) =
         sameTask && isDetail && isEmbedded
+
+    fun isEditor(name: String): Boolean =
+        name.endsWith("EditActivity")
 }

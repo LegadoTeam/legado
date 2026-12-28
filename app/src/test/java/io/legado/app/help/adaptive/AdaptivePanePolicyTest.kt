@@ -62,4 +62,11 @@ class AdaptivePanePolicyTest {
         assertFalse(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = false, isDetail = true, isEmbedded = true))
         assertFalse(AdaptivePanePolicy.shouldCloseDetailOnRootReturn(sameTask = true, isDetail = false, isEmbedded = true))
     }
+
+    @Test fun editorActivitiesArePrioritizedBeforeClosingOtherDetails() {
+        assertTrue(AdaptivePanePolicy.isEditor("io.legado.app.ui.book.info.edit.BookInfoEditActivity"))
+        assertTrue(AdaptivePanePolicy.isEditor("io.legado.app.ui.book.source.edit.BookSourceEditActivity"))
+        assertTrue(AdaptivePanePolicy.isEditor("io.legado.app.ui.rss.source.edit.RssSourceEditActivity"))
+        assertFalse(AdaptivePanePolicy.isEditor("io.legado.app.ui.config.ConfigActivity"))
+    }
 }

@@ -92,16 +92,33 @@ object AdaptiveUiController {
         }.getOrDefault(options)
     }
 
-    /** A top-level tab selection returns to the full-width root only for embedded split details. */
-    fun returnToRoot(activity: Activity) {
-        if (!enabled(activity) || activity.javaClass.name != AdaptivePanePolicy.MAIN_ACTIVITY) return
-        activities.toList().filter {
+    private var closingDetails = false
+
+    /**
+     * A top-level tab selection returns to the full-width root only for embedded split details.
+     * Returns false if an embedded editor is waiting for user confirmation before closing.
+     */
+    fun returnToRoot(activity: Activity): Boolean {
+        if (!enabled(activity) || activity.javaClass.name != AdaptivePanePolicy.MAIN_ACTIVITY) return true
+        if (closingDetails) return false
+        val details = activities.toList().filter {
             it !== activity && !it.isFinishing && !it.isDestroyed &&
                 AdaptivePanePolicy.shouldCloseDetailOnRootReturn(
                     sameTask = it.taskId == activity.taskId,
                     isDetail = AdaptivePanePolicy.isDetail(it.javaClass.name),
                     isEmbedded = embedded(it),
                 )
-        }.forEach { it.finish() }
+        }.sortedByDescending { AdaptivePanePolicy.isEditor(it.javaClass.name) }
+        if (details.isEmpty()) return true
+        closingDetails = true
+        try {
+            for (detail in details) {
+                detail.finish()
+                if (!detail.isFinishing) return false
+            }
+            return true
+        } finally {
+            closingDetails = false
+        }
     }
 }

@@ -1807,6 +1807,9 @@
     <string name="content_search_result_unavailable">无法在阅读正文中可靠定位此结果。请检查替换净化和标题设置后重新搜索。</string>
     <string name="read_aloud_drag_seek">听书时拖动播放定位条</string>
     <string name="read_aloud_drag_seek_summary">在正文任意位置上下滑动，播放条从当前朗读位置按滑动距离移动，越过顶部或底部可翻页；松手从目标段落朗读，原先暂停时保持暂停。点击正文打开菜单</string>
+    <string name="read_aloud_highlight_color">跟随朗读高亮颜色</string>
+    <string name="day_read_aloud_highlight_color">白天，跟随朗读高亮颜色</string>
+    <string name="night_read_aloud_highlight_color">夜间，跟随朗读高亮颜色</string>
     <string name="import_failed">导入失败</string>
     <string name="import_book_list_local">本地导入书单</string>
     <string name="import_book_list_network">网络导入书单</string>

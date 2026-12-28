@@ -1,5 +1,6 @@
 package io.legado.app.service
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,5 +78,25 @@ class ReadAloudFollowStateTest {
         assertTrue(state.finishPositionChange(token))
         assertFalse(state.followReadAloudPosition)
         assertFalse(state.shouldApplySpeechProgressToVisibleReader(true))
+    }
+
+    @Test
+    fun cancelledSlowPreparationReleasesOwnTokenWithoutClearingNewerSeek() {
+        val state = SpeechFollowState()
+        // Slow preparation cancelled by a chapter switch releases its own token so new progress is not blocked.
+        val slowToken = state.beginPositionChange()
+        assertTrue(state.finishPositionChange(slowToken))
+        assertEquals(null, state.pendingPosition)
+        state.restoreForNewSpeechSession()
+        assertTrue(state.shouldApplySpeechProgressToVisibleReader(true))
+
+        // Slow preparation replaced by a newer seek must not clear the newer seek's token.
+        val replaced = state.beginPositionChange()
+        val newer = state.beginPositionChange()
+        assertFalse(state.finishPositionChange(replaced))
+        assertEquals(newer, state.pendingPosition)
+        assertFalse(state.shouldApplySpeechProgressToVisibleReader(true))
+        assertTrue(state.finishPositionChange(newer))
+        assertEquals(null, state.pendingPosition)
     }
 }

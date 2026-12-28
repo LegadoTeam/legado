@@ -955,9 +955,12 @@ class ReadView(context: Context, attrs: AttributeSet) :
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP && isListeningNavigationLocked) {
                     if (aloudPagingDirection != 0 && AppConfig.readAloudSwipePages) {
-                        ReadAloud.detachReadAloudFollow()
-                        if (aloudPagingDirection > 0) pageDelegate?.nextPageByAnim(defaultAnimationSpeed)
-                        else pageDelegate?.prevPageByAnim(defaultAnimationSpeed)
+                        val delegate = pageDelegate
+                        if (aloudPagingDirection > 0 && delegate?.hasNext() == true) {
+                            delegate.nextPageByAnim(defaultAnimationSpeed)
+                        } else if (aloudPagingDirection < 0 && delegate?.hasPrev() == true) {
+                            delegate.prevPageByAnim(defaultAnimationSpeed)
+                        }
                     } else if (tap) {
                         if (AppConfig.readAloudSwipePages) onSingleTapUp() else callBack.showActionMenu()
                     }

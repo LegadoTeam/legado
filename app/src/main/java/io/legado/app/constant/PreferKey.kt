@@ -66,6 +66,8 @@ object PreferKey {
     const val readAloudFollowManualPage = "readAloudFollowManualPage"
     const val readAloudSwipePages = "readAloudSwipePages"
     const val readAloudDragSeek = "readAloudDragSeek"
+    const val readAloudHighlightColor = "readAloudHighlightColor"
+    const val readAloudHighlightColorNight = "readAloudHighlightColorNight"
     const val readAloudControlsRealtime = "readAloudControlsRealtime"
     const val readAloudControlsPause = "readAloudControlsPause"
     const val readAloudControlsImmersive = "readAloudControlsImmersive"

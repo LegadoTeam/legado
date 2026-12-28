@@ -213,6 +213,11 @@ class ThemeConfigFragment : PreferenceFragment(),
             PreferKey.bgImageN -> {
                 upPreferenceSummary(key, getPrefString(key))
             }
+
+            PreferKey.readAloudHighlightColor,
+            PreferKey.readAloudHighlightColorNight -> {
+                postEvent(EventBus.UP_CONFIG, arrayListOf(6))
+            }
         }
 
     }

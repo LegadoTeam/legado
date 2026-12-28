@@ -4,6 +4,7 @@ import android.content.Context.MODE_PRIVATE
 import android.content.SharedPreferences
 import android.os.Build
 import io.legado.app.BuildConfig
+import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -15,6 +16,7 @@ import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefLong
@@ -1010,14 +1012,33 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefString(PreferKey.readAloudStart, "sentence") != "page"
 
     val readAloudFollowManualPage
-        get() = appCtx.getPrefBoolean(PreferKey.readAloudFollowManualPage, false) &&
-            !(readAloudDragSeek && readAloudSwipePages)
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudFollowManualPage, false)
 
     val readAloudSwipePages
         get() = appCtx.getPrefBoolean(PreferKey.readAloudSwipePages, false)
 
     val readAloudDragSeek
-        get() = appCtx.getPrefBoolean(PreferKey.readAloudDragSeek, true)
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudDragSeek, false)
+
+    val readAloudHighlightColorDay: Int
+        get() = appCtx.getPrefInt(
+            PreferKey.readAloudHighlightColor,
+            appCtx.getCompatColor(R.color.read_aloud_highlight_day),
+        )
+
+    val readAloudHighlightColorNight: Int
+        get() = appCtx.getPrefInt(
+            PreferKey.readAloudHighlightColorNight,
+            appCtx.getCompatColor(R.color.read_aloud_highlight_night),
+        )
+
+    val readAloudHighlightColor: Int
+        get() = if (isNightTheme) readAloudHighlightColorNight else readAloudHighlightColorDay
+
+    val hasCustomReadAloudHighlightColor: Boolean
+        get() = appCtx.defaultSharedPreferences.contains(
+            if (isNightTheme) PreferKey.readAloudHighlightColorNight else PreferKey.readAloudHighlightColor
+        )
 
     val replaceEnableDefault get() = appCtx.getPrefBoolean(PreferKey.replaceEnableDefault, true)
 

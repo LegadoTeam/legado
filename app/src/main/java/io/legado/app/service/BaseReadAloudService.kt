@@ -758,9 +758,12 @@ abstract class BaseReadAloudService : BaseService(),
             }
         }.onError(Main) {
             if (it !is CancellationException && generation == readAloudGeneration.get()) {
-                finishPositionChange(transition)
-                postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
                 AppLog.put("启动朗读出错\n${it.localizedMessage}", it, true)
+            }
+        }
+        readAloudJob?.invokeOnCompletion {
+            if (finishPositionChange(transition)) {
+                postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
             }
         }
     }

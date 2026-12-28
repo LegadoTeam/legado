@@ -53,7 +53,7 @@ class BookInfoEditActivity :
         viewModel.saved.observe(this) { saved ->
             if (saved) {
                 setResult(RESULT_OK)
-                finish()
+                super.finish()
             }
         }
         if (viewModel.bookData.value == null) {
@@ -125,6 +125,41 @@ class BookInfoEditActivity :
     private fun upCover() {
         viewModel.book?.let {
             binding.ivCover.load(it, false)
+        }
+    }
+
+    private fun hasUnsavedChanges(): Boolean {
+        val oldBook = viewModel.book ?: return false
+        val name = binding.tieBookName.text?.toString() ?: ""
+        val author = binding.tieBookAuthor.text?.toString() ?: ""
+        val oldTypePosition = when {
+            oldBook.isVideo -> 4
+            oldBook.isImage -> 2
+            oldBook.isAudio -> 1
+            else -> 0
+        }
+        val oldCover = oldBook.customCoverUrl?.takeIf { it.isNotEmpty() } ?: oldBook.coverUrl.orEmpty()
+        val curCover = binding.tieCoverUrl.text?.toString().orEmpty()
+        val oldIntro = oldBook.getDisplayIntro().orEmpty()
+        val curIntro = binding.tieBookIntro.text?.toString().orEmpty()
+        return name != oldBook.name ||
+            author != oldBook.author ||
+            binding.spType.selectedItemPosition != oldTypePosition ||
+            curCover != oldCover ||
+            curIntro != oldIntro
+    }
+
+    override fun finish() {
+        if (hasUnsavedChanges()) {
+            alert(R.string.exit) {
+                setMessage(R.string.exit_no_save)
+                positiveButton(R.string.yes)
+                negativeButton(R.string.no) {
+                    super.finish()
+                }
+            }
+        } else {
+            super.finish()
         }
     }
 

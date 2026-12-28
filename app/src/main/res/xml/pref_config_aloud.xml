@@ -60,7 +60,7 @@
             app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="true"
+            android:defaultValue="false"
             android:key="readAloudDragSeek"
             android:summary="@string/read_aloud_drag_seek_summary"
             android:title="@string/read_aloud_drag_seek"
