@@ -1683,25 +1683,31 @@ class QualityUi(
         // 刚搬进左半时尚未测量，宽高为 0 时先返回，由 split/cover 的 doOnLayout 下一帧再触发，
         // 不在此挂 doOnLayout 自回调，避免布局遍历中重入。
         if (w <= 0 || h <= 0) return
-        val d = minOf(min(dp(260f), w - dp(32f)), h - dp(32f)).coerceAtLeast(dp(120f))
-        val cover = pager.coverBinding.ivCover
-        val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
-        val lp = ConstraintLayout.LayoutParams(src)
-        lp.width = d
-        lp.height = d
-        lp.startToStart = ConstraintSet.PARENT_ID
-        lp.endToEnd = ConstraintSet.PARENT_ID
-        lp.topToTop = ConstraintSet.PARENT_ID
-        lp.bottomToBottom = ConstraintSet.PARENT_ID
-        lp.leftToLeft = ConstraintSet.PARENT_ID
-        lp.rightToRight = ConstraintSet.PARENT_ID
-        lp.topMargin = 0
-        lp.bottomMargin = 0
-        lp.marginStart = 0
-        lp.marginEnd = 0
-        lp.verticalBias = 0.5f
-        cover.layoutParams = lp
-        pager.coverBinding.qualityTextContainer.visibility = View.GONE
+        if (geometryBusy) return
+        geometryBusy = true
+        try {
+            val d = minOf(min(dp(260f), w - dp(32f)), h - dp(32f)).coerceAtLeast(dp(120f))
+            val cover = pager.coverBinding.ivCover
+            val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
+            val lp = ConstraintLayout.LayoutParams(src)
+            lp.width = d
+            lp.height = d
+            lp.startToStart = ConstraintSet.PARENT_ID
+            lp.endToEnd = ConstraintSet.PARENT_ID
+            lp.topToTop = ConstraintSet.PARENT_ID
+            lp.bottomToBottom = ConstraintSet.PARENT_ID
+            lp.leftToLeft = ConstraintSet.PARENT_ID
+            lp.rightToRight = ConstraintSet.PARENT_ID
+            lp.topMargin = 0
+            lp.bottomMargin = 0
+            lp.marginStart = 0
+            lp.marginEnd = 0
+            lp.verticalBias = 0.5f
+            cover.layoutParams = lp
+            pager.coverBinding.qualityTextContainer.visibility = View.GONE
+        } finally {
+            geometryBusy = false
+        }
     }
 
     // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
