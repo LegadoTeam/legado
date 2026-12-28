@@ -118,19 +118,20 @@ class AudioSubtitlePager(
                     MotionEvent.ACTION_DOWN -> {
                         userInteracting = true
                         noteUserActivity()
-                        onSubtitleUserScroll?.invoke()
                     }
                     MotionEvent.ACTION_MOVE -> onSubtitleUserScroll?.invoke()
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         userInteracting = false
                         noteUserActivity()
                         scheduleAutoReturn()
-                        onSubtitleUserScroll?.invoke()
                     }
                 }
                 false
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    if (dy != 0) onSubtitleUserScroll?.invoke()
+                }
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
                         RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity()
@@ -163,6 +164,7 @@ class AudioSubtitlePager(
         if (lines == newLines && entryFlags == newEntryFlags) return
         lines = newLines
         entryFlags = if (newEntryFlags.size == newLines.size) newEntryFlags else emptyList()
+        shownIndex = -1
         subtitleAdapter.notifyDataSetChanged()
         // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
         // 导致复用同一预加载封面视图时发生重复 attach。

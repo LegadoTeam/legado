@@ -17,9 +17,29 @@ class QualitySeekBar @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : SeekBar(context, attrs) {
     var activeColor: Int = Color.BLACK
+        set(value) {
+            field = value
+            activePaint.color = value
+            invalidate()
+        }
     var inactiveColor: Int = 0x61000000
+        set(value) {
+            field = value
+            tickPaint.color = value
+            invalidate()
+        }
     private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = activeColor
+        strokeCap = Paint.Cap.BUTT
+        strokeWidth = 2f * density
+    }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = inactiveColor
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.5f * density
+    }
+    private val clipPath = Path()
 
     init {
         progressDrawable = ColorDrawable(Color.TRANSPARENT)
@@ -39,29 +59,21 @@ class QualitySeekBar @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val cy = h / 2f
-        val trackH = 2f * density
-        val radius = trackH / 2f
+        val radius = density
         val fraction = if (max > 0) (progress.toFloat() / max).coerceIn(0f, 1f) else 0f
         val progressX = w * fraction
-        val active = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = activeColor; strokeCap = Paint.Cap.BUTT; strokeWidth = trackH
-        }
-        val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = inactiveColor; strokeCap = Paint.Cap.ROUND; strokeWidth = 1.5f * density
-        }
         canvas.save()
-        val clip = Path().apply {
-            addRoundRect(RectF(0f, cy - radius, w, cy + radius), radius, radius, Path.Direction.CW)
-        }
-        canvas.clipPath(clip)
+        clipPath.reset()
+        clipPath.addRoundRect(RectF(0f, cy - radius, w, cy + radius), radius, radius, Path.Direction.CW)
+        canvas.clipPath(clipPath)
         var x = 0f
         val spacing = 4f * density
         val halfTick = 1f * density
         while (x <= w) {
-            canvas.drawLine(x, cy - halfTick, x, cy + halfTick, tick)
+            canvas.drawLine(x, cy - halfTick, x, cy + halfTick, tickPaint)
             x += spacing
         }
-        if (progressX > 0f) canvas.drawLine(0f, cy, progressX, cy, active)
+        if (progressX > 0f) canvas.drawLine(0f, cy, progressX, cy, activePaint)
         canvas.restore()
     }
 }

@@ -435,10 +435,8 @@ class AudioPlayActivity :
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
-        qualityUi.onSpeedClick = {
-            speedControlPopup.showAsDropDown(binding.tvSpeed, 0, (-100).dpToPx(), Gravity.TOP)
-        }
         qualityUi.onPlayClick = { playButton() }
+        qualityUi.onLongClickPlay = { AudioPlay.stop() }
         qualityUi.onSeekStart = { adjustProgress = true }
         qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = p.toDurationTime() }
         qualityUi.onSeekStop = { p ->

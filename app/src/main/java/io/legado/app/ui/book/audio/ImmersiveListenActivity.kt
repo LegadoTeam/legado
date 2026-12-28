@@ -439,7 +439,6 @@ class ImmersiveListenActivity :
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
-        qualityUi.onSpeedClick = { showSpeedMenu(binding.tvSpeed) }
         qualityUi.onPlayClick = { playButton() }
         qualityUi.onSeekStart = {
             adjustProgress = true
@@ -540,7 +539,6 @@ class ImmersiveListenActivity :
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     lyricViewX.removeCallbacks(hideDragPercent)
                     lyricViewX.postDelayed(hideDragPercent, 3000L)
-                    qualityUi.onSubtitleUserScroll()
                 }
             }
             false
@@ -737,7 +735,6 @@ class ImmersiveListenActivity :
             else R.drawable.ic_play_24dp
         )
         qualityUi.setPlaying(BaseReadAloudService.isPlay(), true)
-        if (BaseReadAloudService.isPlay()) qualityUi.setLoading(false)
     }
 
     private fun upBookInfo() {

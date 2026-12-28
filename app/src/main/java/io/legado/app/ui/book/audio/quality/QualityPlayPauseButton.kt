@@ -36,6 +36,11 @@ class QualityPlayPauseButton @JvmOverloads constructor(
     private var loadingAngle = 0f
     private val density = resources.displayMetrics.density
 
+    init {
+        // 取色完成前先用 fallback 色板，避免首帧白底黑图标
+        bindColors(QualityScheme.build(QualityScheme.FALLBACK_SEED, io.legado.app.help.config.AppConfig.isNightTheme))
+    }
+
     /** MD3 AnimatedPlayPauseButton 的加载态：56dp / 3dp 圆形进度，颜色随 contentColor。 */
     fun setLoading(value: Boolean) {
         if (loading == value) return
