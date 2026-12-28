@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -67,6 +68,7 @@ class QualityUi(
     private var colors: QualityColors? = null
     private var seedJob: Job? = null
     private var animator: ValueAnimator? = null
+    private var orientationCoverAnimator: ValueAnimator? = null
     private var bottomHideAnimator: ValueAnimator? = null
     private val bottomHandler = Handler(Looper.getMainLooper())
     private var coverPath: String? = null
@@ -115,8 +117,8 @@ class QualityUi(
         )
         val tb = binding.titleBar.toolbar
         origTitleTextColor = findTitleTextColor()
-        origNavIconTint = tb.navigationIcon?.tintList
-        origOverflowTint = tb.overflowIcon?.tintList
+        origNavIconTint = tb.navigationIcon?.let { DrawableCompat.getTintList(it) }
+        origOverflowTint = tb.overflowIcon?.let { DrawableCompat.getTintList(it) }
 
         binding.qualityPlay.setOnClickListener { onPlayClick?.invoke() }
         binding.qualityProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -383,7 +385,8 @@ class QualityUi(
 
     private fun applyChapterStyle(c: QualityColors?) {
         binding.tvSubTitle.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            // 比圆形未选中字幕（16sp）小 2 个字号
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(c?.onSurfaceVariant ?: 0xFF49454F.toInt())
             maxLines = 1
             gravity = Gravity.CENTER
@@ -777,6 +780,7 @@ class QualityUi(
 
     private fun animateTo(target: Boolean) {
         animator?.cancel()
+        orientationCoverAnimator?.cancel()
         val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
         val w = root?.width ?: 0
@@ -892,38 +896,81 @@ class QualityUi(
 
     // ---------------- 横屏左封面 + 右全部字幕 ----------------
 
-    /** 横屏新 UI 有字幕时左封面+右全部字幕；无字幕或竖屏保持单页圆形居中。 */
+    /** 横屏新 UI 有字幕时左封面+右全部字幕；无字幕或竖屏保持单页圆形居中，切换时圆形做位置/尺寸过渡。 */
     fun syncOrientation() {
         val split = binding.root.findViewById<ViewGroup>(R.id.quality_land_split)
         // 无字幕不切两栏，圆形直接按老 UI 规则全屏居中
         val land = quality && hasSubtitle && pager.hasSubtitleLines &&
             activity.resources.configuration.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        if (land && split != null) {
-            if (!landscapeSplit) {
-                // 先隐藏封面页，等左半宽度落定并算好圆形几何后再显示，消除首帧跳动
-                pager.coverBinding.root.visibility = View.INVISIBLE
-                pager.setLandscapeSplit(true, split)
-                landscapeSplit = true
-                binding.playerPager.visibility = View.GONE
-                split.visibility = View.VISIBLE
-                split.doOnLayout {
+        if (land && split != null && !landscapeSplit) {
+            val from = coverRectInParent()
+            pager.coverBinding.root.visibility = View.INVISIBLE
+            pager.setLandscapeSplit(true, split)
+            landscapeSplit = true
+            binding.playerPager.visibility = View.GONE
+            split.visibility = View.VISIBLE
+            split.doOnLayout {
+                if (!landscapeSplit) return@doOnLayout
+                applyLandscapeCoverGeometry()
+                pager.coverBinding.ivCover.doOnLayout {
                     if (!landscapeSplit) return@doOnLayout
-                    applyLandscapeCoverGeometry()
+                    animateCoverFromRect(from)
                     pager.coverBinding.root.visibility = View.VISIBLE
                 }
-            } else {
-                applyLandscapeCoverGeometry()
             }
+        } else if (land && split != null && landscapeSplit) {
+            applyLandscapeCoverGeometry()
         } else if (landscapeSplit) {
+            val from = coverRectInParent()
             pager.setLandscapeSplit(false)
             landscapeSplit = false
-            pager.coverBinding.root.visibility = View.VISIBLE
+            pager.coverBinding.root.visibility = View.INVISIBLE
             binding.playerPager.visibility = View.VISIBLE
             split?.visibility = View.GONE
             refreshQualityGeometry()
+            pager.coverBinding.ivCover.doOnLayout {
+                if (landscapeSplit || !quality) return@doOnLayout
+                animateCoverFromRect(from)
+                pager.coverBinding.root.visibility = View.VISIBLE
+            }
         } else if (quality && !hasSubtitle) {
             refreshQualityGeometry()
+        }
+    }
+
+    private fun coverRectInParent(): RectF {
+        val cover = pager.coverBinding.ivCover
+        return RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
+    }
+
+    /** 两个圆形位置/尺寸之间做 320ms 补间，首帧即落在起点，无跳变。 */
+    private fun animateCoverFromRect(from: RectF) {
+        val cover = pager.coverBinding.ivCover
+        val to = RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
+        val dx = from.centerX() - to.centerX()
+        val dy = from.centerY() - to.centerY()
+        val s = if (to.width() > 0f) from.width() / to.width() else 1f
+        orientationCoverAnimator?.cancel()
+        cover.translationX = dx
+        cover.translationY = dy
+        cover.scaleX = s
+        cover.scaleY = s
+        orientationCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val inv = 1f - (it.animatedValue as Float)
+                cover.translationX = dx * inv
+                cover.translationY = dy * inv
+                cover.scaleX = 1f + (s - 1f) * inv
+                cover.scaleY = cover.scaleX
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = resetCoverMotion(cover)
+                override fun onAnimationCancel(animation: Animator) = resetCoverMotion(cover)
+            })
+            start()
         }
     }
 
@@ -996,6 +1043,7 @@ class QualityUi(
     /** 返回小圆形共享元素前调用：取消动画、归位封面与老 UI，保证转场采样到原矩形。 */
     fun prepareForSharedReturn() {
         animator?.cancel()
+        orientationCoverAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
         animating = false
@@ -1007,6 +1055,7 @@ class QualityUi(
     fun release() {
         seedJob?.cancel()
         animator?.cancel()
+        orientationCoverAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
         backdrop.clearEffect()
