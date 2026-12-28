@@ -79,6 +79,9 @@ jobs:
             fi
           fi
           rm -f "$beta_error"
+          if [[ "$GITHUB_JOB" == publish ]]; then
+            printf '%s' "$beta_json" > "$RUNNER_TEMP/beta-before.json"
+          fi
           current_beta_code=$(jq -r '.assets[]?.name' <<<"$beta_json" \
             | sed -nE 's/.*[_\.-][vV][cC]([0-9]+)([_\.-][^?]*)?$/\1/p' \
             | sort -nr \
@@ -249,6 +252,7 @@ jobs:
     permissions:
       contents: write
     env:
+      GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.prepare.outputs.version }}
       VERSION_CODE: ${{ needs.prepare.outputs.versionCode }}
       RELEASE_LABEL: ${{ needs.prepare.outputs.label }}
@@ -288,6 +292,12 @@ jobs:
       # The same inline guard runs again after checkout and immediately before beta mutation.
       - *verify-beta-version-code
 
+      - name: Check existing Beta APKs
+        id: beta-apks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/beta_assets.py prepare
+
       - name: Update Beta Tag
         run: |
           git tag --force beta "$(git rev-parse HEAD)"
@@ -302,18 +312,21 @@ jobs:
           prerelease: true
           makeLatest: false
           allowUpdates: true
+          updateOnlyUnreleased: true
+          omitNameDuringUpdate: true
           omitBodyDuringUpdate: true
-          removeArtifacts: true
+          removeArtifacts: false
+          replacesArtifacts: false
           artifactErrorsFailBuild: true
-          artifacts: ${{ github.workspace }}/apk/*.apk
+          artifactContentType: application/vnd.android.package-archive
+          artifacts: ${{ steps.beta-apks.outputs.artifacts }}
 
-      - name: Update Beta Release Notes
+      - name: Verify Beta APKs and retire previous builds
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit beta \
-            --repo "$GITHUB_REPOSITORY" \
-            --notes-file "$GITHUB_WORKSPACE/release-notes.md"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/beta" |
+            python3 .github/scripts/beta_assets.py finish
 
   lanzou:
     needs: [prepare, publish]
