@@ -693,7 +693,10 @@ class AudioPlayActivity :
                 binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
             }
             qualityUi.setPlaying(it == Status.PLAY, true)
-            if (it == Status.PLAY) qualityUi.setLoading(false)
+            if (it == Status.PLAY) {
+                binding.progressLoading.gone()
+                qualityUi.setLoading(false)
+            }
             coverRotationController?.sync()
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
@@ -764,8 +767,10 @@ class AudioPlayActivity :
 
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
-            binding.progressLoading.visible(loading)
-            qualityUi.setLoading(loading && AudioPlay.status != Status.PLAY)
+            // 播放态即非加载态：缓存/预加载命中时上游可能不再发 upLoading(false)
+            val showLoading = loading && AudioPlay.status != Status.PLAY
+            binding.progressLoading.visible(showLoading)
+            qualityUi.setLoading(showLoading)
         }
     }
 }
