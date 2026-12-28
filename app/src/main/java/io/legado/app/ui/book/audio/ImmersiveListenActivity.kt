@@ -737,6 +737,7 @@ class ImmersiveListenActivity :
             else R.drawable.ic_play_24dp
         )
         qualityUi.setPlaying(BaseReadAloudService.isPlay(), true)
+        if (BaseReadAloudService.isPlay()) qualityUi.setLoading(false)
     }
 
     private fun upBookInfo() {

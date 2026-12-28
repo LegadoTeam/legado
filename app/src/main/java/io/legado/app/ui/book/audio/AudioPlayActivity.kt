@@ -693,6 +693,7 @@ class AudioPlayActivity :
                 binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
             }
             qualityUi.setPlaying(it == Status.PLAY, true)
+            if (it == Status.PLAY) qualityUi.setLoading(false)
             coverRotationController?.sync()
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
@@ -764,7 +765,7 @@ class AudioPlayActivity :
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
             binding.progressLoading.visible(loading)
-            qualityUi.setLoading(loading)
+            qualityUi.setLoading(loading && AudioPlay.status != Status.PLAY)
         }
     }
 }

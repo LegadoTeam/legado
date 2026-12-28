@@ -467,6 +467,8 @@ class QualityUi(
 
     fun setPlaying(playing: Boolean, animate: Boolean) {
         binding.qualityPlay.setPlaying(playing, animate)
+        // 播放态即取消加载圈，避免播放成功但 upLoading(false) 未送达时一直转圈
+        if (playing) binding.qualityPlay.setLoading(false)
     }
 
     fun setLoading(loading: Boolean) {
