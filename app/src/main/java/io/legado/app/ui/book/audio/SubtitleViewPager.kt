@@ -28,7 +28,7 @@ class SubtitleViewPager @JvmOverloads constructor(
     }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val horizontalThreshold = 36f * context.resources.displayMetrics.density
-    private val coverHorizontalThreshold = 28f * context.resources.displayMetrics.density
+    private val coverHorizontalThreshold = 24f * context.resources.displayMetrics.density
     private var swipeAllowed = false
     private var downX = 0f
     private var downY = 0f
@@ -109,10 +109,10 @@ class SubtitleViewPager @JvmOverloads constructor(
                     val absY = abs(dy)
                     // 歌词拖拽区严格竖向优先（保证老 UI 上下滑动不受影响）；
                     // 圆形/封面区放宽横向判定，让拖动条上方任意位置都能顺滑左右切页。
-                    val verticalRatio = if (downInLyricArea) 1.1f else 1.6f
-                    val horizontalRatio = if (downInLyricArea) 1.2f else 1f
+                    val verticalRatio = if (downInLyricArea) 1.1f else 2f
+                    val horizontalRatio = if (downInLyricArea) 1.2f else 0.8f
                     val hThreshold = if (downInLyricArea) horizontalThreshold else coverHorizontalThreshold
-                    if (absY > touchSlop && absY >= absX * verticalRatio) {
+                    if (absY > touchSlop * (if (downInLyricArea) 1f else 1.5f) && absY >= absX * verticalRatio) {
                         // 竖向为主：本手势不再考虑左右切页，交给子View滚动字幕
                         deciding = false
                     } else if (absX >= hThreshold && absX > absY * horizontalRatio) {

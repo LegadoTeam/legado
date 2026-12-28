@@ -271,8 +271,8 @@ class ImmersiveListenActivity :
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
-        // 共享元素采样前归位圆形封面几何，保证返回小圆形的动画与老 UI 完全一致
-        qualityUi.prepareForSharedReturn()
+        // 仅共享元素返回时做最小归位；无共享元素时保持新 UI 原样退出，与老 UI 动画一致
+        if (usedCoverTransition) qualityUi.prepareForSharedReturn()
         val coverBounds = coverBoundsOnScreen()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
         coverRotationController?.setSuspended(true)
@@ -440,6 +440,11 @@ class ImmersiveListenActivity :
         binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
         qualityUi.onPlayClick = { playButton() }
+        qualityUi.onLongClickPlay = {
+            clearPendingStart()
+            ReadAloud.stop(this)
+            finish()
+        }
         qualityUi.onSeekStart = {
             adjustProgress = true
             dragStartProgress = binding.qualityProgress.progress
@@ -452,7 +457,8 @@ class ImmersiveListenActivity :
                 val percent = if (anchor != null) paragraphPercent(anchor) else 0
                 val percentText = "$percent%"
                 if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
-                qualityUi.syncFromOld()
+                binding.playerProgress.progress = percent
+                binding.qualityProgress.progress = percent
             } else {
                 seekToParagraph(p)
             }
@@ -630,7 +636,6 @@ class ImmersiveListenActivity :
         binding.ivPlayMode.setOnClickListener {
             val res = ImmersiveListenState.nextPlayMode().iconRes
             binding.ivPlayMode.setImageResource(res)
-            qualityUi.setModeIcon(res)
         }
         binding.fabPlayStop.setOnClickListener { playButton() }
         binding.fabPlayStop.onLongClick {
@@ -762,7 +767,6 @@ class ImmersiveListenActivity :
         binding.ivSkipPrevious.isEnabled = ReadBook.durChapterIndex > 0
         binding.ivSkipNext.isEnabled = ReadBook.durChapterIndex < chapterSize - 1
         binding.ivPlayMode.setImageResource(ImmersiveListenState.playMode.iconRes)
-        qualityUi.setModeIcon(ImmersiveListenState.playMode.iconRes)
         val chapterTitle = ReadBook.curTextChapter?.chapter?.title ?: book.durChapterTitle
         qualityUi.setChapter(
             if (chapterSize > 0) getString(R.string.quality_chapter_format, ReadBook.durChapterIndex + 1, chapterTitle.orEmpty())

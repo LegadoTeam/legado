@@ -46,12 +46,12 @@
         app:layout_constraintStart_toStartOf="@+id/lyricViewX"
         app:layout_constraintTop_toTopOf="@+id/lyricViewX" />
 
-    <!-- 新 UI 两行字幕：固定满行高度，在圆形与章节名之间居中，内容从第一行起显示，避免行数变化跳动 -->
+    <!-- 新 UI 字幕：圆形下方剩余空间内整块垂直居中（对应 MD3 朗读页 weight(1f)+Arrangement.Center） -->
     <LinearLayout
         android:id="@+id/quality_text_container"
         android:layout_width="0dp"
-        android:layout_height="64dp"
-        android:gravity="top"
+        android:layout_height="0dp"
+        android:gravity="center_vertical"
         android:orientation="vertical"
         android:paddingStart="24dp"
         android:paddingEnd="24dp"
@@ -59,8 +59,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/iv_cover"
-        app:layout_constraintVertical_bias="0.5">
+        app:layout_constraintTop_toBottomOf="@+id/iv_cover">
 
         <TextView
             android:id="@+id/quality_sub_current"

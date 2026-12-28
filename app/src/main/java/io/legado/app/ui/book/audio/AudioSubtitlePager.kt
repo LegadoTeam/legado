@@ -45,6 +45,8 @@ class AudioSubtitlePager(
     var onPageChanged: ((Boolean) -> Unit)? = null
     /** 字幕上下滑动回调：新 UI 借此触发顶栏/底部渐进模糊与自动隐藏。 */
     var onSubtitleUserScroll: (() -> Unit)? = null
+    /** 页面滑动进度回调（用于让章节名跟随页面一起滑入） */
+    var onPageScrolled: ((Float) -> Unit)? = null
     private var landscapeSplit = false
     private var lines: List<String> = emptyList()
     private var entryFlags: List<Boolean> = emptyList()
@@ -78,6 +80,9 @@ class AudioSubtitlePager(
         pager.bindLyricView(coverBinding.lyricViewX)
         pager.setSwipeAllowed(false)
         pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+                onPageScrolled?.invoke(position + positionOffset)
+            }
             override fun onPageSelected(position: Int) {
                 val showingList = position == 1
                 if (showingList) {
@@ -161,9 +166,11 @@ class AudioSubtitlePager(
     }
 
     fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList()) {
-        if (lines == newLines && entryFlags == newEntryFlags) return
-        lines = newLines
-        entryFlags = if (newEntryFlags.size == newLines.size) newEntryFlags else emptyList()
+        val cleaned = newLines.map { s -> s.trim().takeUnless { it.isEmpty() || it.equals("null", true) } ?: "" }
+        val cleanedFlags = if (newEntryFlags.size == cleaned.size) newEntryFlags else emptyList()
+        if (lines == cleaned && entryFlags == cleanedFlags) return
+        lines = cleaned
+        entryFlags = cleanedFlags
         shownIndex = -1
         subtitleAdapter.notifyDataSetChanged()
         // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
@@ -193,9 +200,12 @@ class AudioSubtitlePager(
 
     fun notifyQualitySubtitle() {
         if (!qualityMode) return
-        val cur = lines.getOrNull(shownIndex)?.takeIf { it.isNotBlank() }
-        val next = lines.getOrNull(shownIndex + 1)?.takeIf { it.isNotBlank() }
-        onQualitySubtitle?.invoke(cur, next)
+        // 跳过章首入口行与空白行，避免章节名在圆形字幕区重复出现
+        val start = shownIndex.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+        val visible = (start until lines.size).mapNotNull { i ->
+            if (entryFlags.getOrNull(i) == true) null else lines[i].takeIf { it.isNotBlank() }
+        }
+        onQualitySubtitle?.invoke(visible.getOrNull(0), visible.getOrNull(1))
     }
 
     /**

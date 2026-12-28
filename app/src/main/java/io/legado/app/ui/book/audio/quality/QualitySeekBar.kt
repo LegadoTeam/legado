@@ -26,8 +26,18 @@ class QualitySeekBar @JvmOverloads constructor(
         set(value) {
             field = value
             tickPaint.color = value
+            bufferPaint.color = withAlpha(value, 0.42f)
             invalidate()
         }
+    /** 缓冲进度：浅灰细条，不突兀（与 MD3 刻度轨道同高）。 */
+    var bufferProgress: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    private fun withAlpha(argb: Int, factor: Float): Int =
+        (argb and 0x00FFFFFF) or ((((argb shr 24) and 0xFF) * factor).toInt().coerceIn(0, 255) shl 24)
     private val density = resources.displayMetrics.density
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = activeColor
@@ -38,6 +48,11 @@ class QualitySeekBar @JvmOverloads constructor(
         color = inactiveColor
         strokeCap = Paint.Cap.ROUND
         strokeWidth = 1.5f * density
+    }
+    private val bufferPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = withAlpha(inactiveColor, 0.42f)
+        strokeCap = Paint.Cap.BUTT
+        strokeWidth = 2f * density
     }
     private val clipPath = Path()
 
@@ -73,6 +88,8 @@ class QualitySeekBar @JvmOverloads constructor(
             canvas.drawLine(x, cy - halfTick, x, cy + halfTick, tickPaint)
             x += spacing
         }
+        val bufferX = if (max > 0) w * (bufferProgress.toFloat() / max).coerceIn(0f, 1f) else 0f
+        if (bufferX > 0f) canvas.drawLine(0f, cy, bufferX, cy, bufferPaint)
         if (progressX > 0f) canvas.drawLine(0f, cy, progressX, cy, activePaint)
         canvas.restore()
     }

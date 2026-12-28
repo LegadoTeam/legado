@@ -5,7 +5,6 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.View
 import android.widget.ImageView
-import com.bumptech.glide.load.resource.bitmap.CenterCrop
 import io.legado.app.help.glide.BlurTransformation
 import io.legado.app.model.BookCover
 
@@ -26,12 +25,12 @@ class QualityBackdrop(
     fun setCover(path: String?, sourceOrigin: String?) {
         val builder = BookCover.load(context, path, sourceOrigin = sourceOrigin)
         if (Build.VERSION.SDK_INT >= 31) {
-            // 与 MD3 CoverBlurBackdrop 完全一致：Size(512,512) + ContentScale.Crop + blur(48.dp)
-            builder.override(512, 512).transform(CenterCrop()).into(blurView)
+            // 与 MD3 CoverBlurBackdrop 一致：size(512,512) 保持原宽高比 + ContentScale.Crop + blur(48.dp)
+            builder.override(512, 512).into(blurView)
             applyBlur(MD3_BLUR_DP)
         } else {
-            // API<31 无 RenderEffect：192px 降采样 + stackBlur(25) 近似 48dp@3x 全屏等效模糊
-            builder.override(192, 192).transform(CenterCrop(), BlurTransformation(25)).into(blurView)
+            // API<31 无 RenderEffect：保持宽高比降采样 + stackBlur(25) 近似 48dp@3x 等效模糊
+            builder.override(192, 192).transform(BlurTransformation(25)).into(blurView)
         }
     }
 

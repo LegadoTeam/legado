@@ -5,14 +5,19 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
+import androidx.core.content.ContextCompat
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,6 +40,7 @@ import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.ui.book.audio.quality.QualityScheme
 import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
@@ -167,7 +173,42 @@ class ReadAloudControls(
         }
     }
 
+    /** 质感视效开启时：去掉胶囊描边，改用 MD3 surfaceContainer 底色 + 12dp 阴影；控件动画不变。 */
+    private fun applyCapsuleStyle() {
+        val quality = AppConfig.qualityVisual
+        if (quality) {
+            val surface = QualityScheme.build(
+                ThemeStore.accentColor(context),
+                AppConfig.isNightTheme,
+            ).surfaceContainer
+            bar.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 24.dpToPx().toFloat()
+                setColor(surface)
+            }
+            bar.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 24.dpToPx().toFloat())
+                }
+            }
+            bar.clipToOutline = false
+            ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
+            if (Build.VERSION.SDK_INT >= 28) {
+                val alpha = if (AppConfig.isNightTheme) 51 else 26
+                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
+                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
+            }
+            binding.ivCapsuleCover.borderWidth = 0
+        } else {
+            bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
+            bar.outlineProvider = null
+            ViewCompat.setElevation(bar, 0f)
+            binding.ivCapsuleCover.borderWidth = 2.dpToPx()
+        }
+    }
+
     fun update(menuVisible: Boolean) {
+        applyCapsuleStyle()
         this.menuVisible = menuVisible
         val following = ReadAloud.followReadAloudPosition
         val isRun = BaseReadAloudService.isRun
@@ -801,8 +842,8 @@ class ReadAloudControls(
         // 终点按「落点小控件的圆直径」算，再补回描边把图片挤掉的量：
         // 描边不叠加、照旧画在内侧（每边 inset 掉 borderWidth-1），
         // 补上之后 ghost 里的真实图片在落点正好等于小封面的图片直径，之后不再变
-        val borderPx = 2.dpToPx()
-        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f)
+        val borderPx = if (AppConfig.qualityVisual) 0 else 2.dpToPx()
+        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0)
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
         val ghost = CircleImageView(context).apply {
@@ -811,7 +852,7 @@ class ReadAloudControls(
             layout(0, 0, startSize.roundToInt(), startSize.roundToInt())
             x = startX
             y = startY
-            // 大封面的主题色描边：全程 2dp 可见，缩到后半程再平滑淡掉
+            // 质感视效下小胶囊无描边，共享元素 ghost 同步去描边；老 UI 保持主题色描边
             borderColor = ThemeStore.accentColor(context)
             borderWidth = borderPx
             contentRotation = angle
