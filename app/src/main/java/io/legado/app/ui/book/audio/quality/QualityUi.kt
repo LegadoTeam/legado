@@ -183,9 +183,10 @@ class QualityUi(
         cb.qualitySubNext.gravity = Gravity.START
         cb.qualitySubCurrent.maxLines = 3
         cb.qualitySubNext.maxLines = 3
-        // 行高约 1.5em（MD3 Typography.withLineHeightRatio）
-        cb.qualitySubCurrent.setLineSpacing(dp(5f).toFloat(), 1f)
-        cb.qualitySubNext.setLineSpacing(dp(5f).toFloat(), 1f)
+        // MD3 Typography.withLineHeightRatio：bodyLargeEmphasized 17sp×1.5≈25.5sp，
+        // bodyMedium 16sp×1.4286≈22.9sp；TextView 默认行高约 1.2em，补差值
+        cb.qualitySubCurrent.setLineSpacing(dp(5.1f).toFloat(), 1f)
+        cb.qualitySubNext.setLineSpacing(dp(3.7f).toFloat(), 1f)
         // 点击字幕区跳完整字幕页
         cb.qualityTextContainer.setOnClickListener { pager.showSubtitleList() }
     }
@@ -834,7 +835,7 @@ class QualityUi(
     private fun subtitleHeight(plan: SubtitlePlan): Int {
         if (!plan.show) return 0
         var h = plan.currentLines * dp(25.5f)
-        if (plan.nextLines > 0) h += dp(8f) + plan.nextLines * dp(24f)
+        if (plan.nextLines > 0) h += dp(8f) + plan.nextLines * dp(22.9f)
         return h
     }
 
