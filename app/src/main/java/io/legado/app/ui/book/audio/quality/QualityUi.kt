@@ -304,13 +304,18 @@ class QualityUi(
 
     private fun updateVeilColors() {
         val s = colors?.surface ?: 0xFF191C20.toInt()
+        // 多段梯度：靠屏幕边缘最深，靠近字幕一侧渐隐到透明，过渡更柔和（MD3 式渐进遮罩）
+        val topStops = floatArrayOf(0f, 0.45f, 0.78f, 1f)
+        val topAlphas = floatArrayOf(0.92f, 0.45f, 0.10f, 0f)
         topVeil?.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(withAlpha(s, 0.88f), withAlpha(s, 0f)),
+            topStops,
+            topAlphas.map { withAlpha(s, it) }.toIntArray(),
         )
         bottomVeil?.background = GradientDrawable(
             GradientDrawable.Orientation.BOTTOM_TOP,
-            intArrayOf(withAlpha(s, 0.9f), withAlpha(s, 0f)),
+            topStops,
+            topAlphas.map { withAlpha(s, it) }.toIntArray(),
         )
     }
 
