@@ -518,24 +518,24 @@ class AudioPlayActivity :
         }
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
-            val lyricEntries = withContext(Default) {
+            val parsed = withContext(Default) {
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
             // 结果已过期：新的换章流程会自己收尾
             if (oldLyric != lyric) return@launch
             // 过滤空行与字面量 "null"：解析缺失文本的条目不能同时进列表与 LyricViewX
-            val cleanedEntries = lyricEntries.orEmpty().filter {
+            val lyricEntries = parsed.orEmpty().filter {
                 val t = it.text.orEmpty().trim()
                 t.isNotEmpty() && !t.equals("null", true)
             }
             // 本章没有时间轴：这时才退回封面页
-            if (cleanedEntries.isEmpty()) {
+            if (lyricEntries.isNullOrEmpty()) {
                 subtitlePager.setSubtitles(emptyList())
                 subtitlePager.endChapterSwitch()
                 return@launch
             }
-            lyricTimes = cleanedEntries.map(LyricEntry::time)
-            subtitlePager.setSubtitles(cleanedEntries.map(LyricEntry::text))
+            lyricTimes = lyricEntries.map(LyricEntry::time)
+            subtitlePager.setSubtitles(lyricEntries.map(LyricEntry::text))
             subtitlePager.endChapterSwitch()
             if (!lyricOn) {
                 lyricOn = true
@@ -561,7 +561,7 @@ class AudioPlayActivity :
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadLyricWhenWide)
                 } else {
-                    lyricViewX.loadLyric(cleanedEntries)
+                    lyricViewX.loadLyric(lyricEntries)
                     if (!qualityUi.isQuality()) lyricViewX.visible()
                     upLyricP(AudioPlay.durChapterPos)
                 }

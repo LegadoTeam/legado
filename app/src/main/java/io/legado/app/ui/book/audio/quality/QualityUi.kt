@@ -24,7 +24,6 @@ import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
-import android.widget.Space
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
@@ -113,7 +112,6 @@ class QualityUi(
     private var showSubtitleApplied: Boolean? = null
     private var topVeil: View? = null
     private var bottomVeil: View? = null
-    private var timeSpacer: View? = null
     /** 字幕区点击防误触：手指移动超过 slop 则本次抬起不算点击。 */
     private var textClickDragged = false
     private var textDownX = 0f
@@ -494,18 +492,16 @@ class QualityUi(
         val row2 = binding.qualityRow2
         val timeRow = binding.qualityTimeRow
 
-        // 时间/百分比直接复用老 TextView（解决拖动时不更新的问题）；左右各占一等宽权重，
-        // 当前时间/百分比贴左、总时长/100% 贴右，中间 spacer 撑开，避免动态搬容器丢权重
+        // 时间/百分比直接复用老 TextView（解决拖动时不更新的问题）；
+        // 左侧当前时间/百分比占满剩余宽度并贴左，右侧总时长/100% 自然宽度被挤到最右
         val leftLp = LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
         ).apply { gravity = Gravity.START }
         val rightLp = LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
-        ).apply { gravity = Gravity.END }
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
         moveTo(binding.tvDurTime, timeRow, leftLp)
-        timeSpacer = Space(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        }.also { timeRow.addView(it) }
         moveTo(binding.tvAllTime, timeRow, rightLp)
         // 在 capture 之后才改字号，保证切回老 UI 还原原字号
         listOf(binding.tvDurTime, binding.tvAllTime).forEach {
@@ -607,8 +603,6 @@ class QualityUi(
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
         }
         saved.clear()
-        timeSpacer?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        timeSpacer = null
         // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
         origChildOrder.forEach { (parent, order) ->
             order.forEachIndexed { index, child ->
