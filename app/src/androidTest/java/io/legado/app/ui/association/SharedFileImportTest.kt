@@ -1171,11 +1171,28 @@ class SharedFileImportTest {
         instrumentation.waitForIdleSync()
     }
 
+    @Test fun importWaitRetriesWhenReadinessIsLostBeforeConfirmation() {
+        var checks = 0
+        await {
+            checks++
+            // The first ready state disappears. Only the next pair is stable.
+            checks == 1 || checks >= 3
+        }
+        assertTrue(checks >= 4)
+    }
+
     private fun await(condition: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 20000
-        while (!condition() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-        assertTrue("Shared import did not reach the expected database/reader state", condition())
-        instrumentation.waitForIdleSync()
+        val deadline = SystemClock.uptimeMillis() + 20_000
+        while (true) {
+            if (condition()) {
+                instrumentation.waitForIdleSync()
+                if (condition()) return
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw AssertionError("Shared import did not reach the expected database/reader state")
+            }
+            SystemClock.sleep(50)
+        }
     }
 
     private fun screenshot(name: String) {
