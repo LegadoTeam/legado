@@ -75,6 +75,7 @@ class AudioSubtitlePager(
         subtitleBinding.root.layoutParams = pageParams()
         pager.adapter = pagerAdapter
         pager.offscreenPageLimit = 1
+        pager.bindLyricView(coverBinding.lyricViewX)
         pager.setSwipeAllowed(false)
         pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {

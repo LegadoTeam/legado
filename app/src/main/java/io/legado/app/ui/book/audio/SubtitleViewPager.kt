@@ -1,9 +1,11 @@
 package io.legado.app.ui.book.audio
 
 import android.content.Context
+import android.graphics.Rect
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
@@ -26,11 +28,20 @@ class SubtitleViewPager @JvmOverloads constructor(
     }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val horizontalThreshold = 36f * context.resources.displayMetrics.density
+    private val coverHorizontalThreshold = 28f * context.resources.displayMetrics.density
     private var swipeAllowed = false
     private var downX = 0f
     private var downY = 0f
     private var deciding = true
     private var swipeConsumed = false
+    /** 触点是否落在 LyricViewX 内：只有该区老 UI 才有上下拖拽，需严格竖向优先。 */
+    private var downInLyricArea = false
+    private val lyricRect = Rect()
+    private var lyricView: View? = null
+
+    fun bindLyricView(view: View?) {
+        lyricView = view
+    }
 
     init {
         addView(viewPager)
@@ -82,6 +93,11 @@ class SubtitleViewPager @JvmOverloads constructor(
                 downY = event.y
                 deciding = true
                 swipeConsumed = false
+                // 拖动条上方整块区域都可左右滑；仅 LyricViewX 内需要保留老 UI 的上下拖拽
+                val lv = lyricView
+                downInLyricArea = lv != null && lv.visibility == View.VISIBLE &&
+                    lv.getGlobalVisibleRect(lyricRect) &&
+                    lyricRect.contains(event.rawX.toInt(), event.rawY.toInt())
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -91,10 +107,15 @@ class SubtitleViewPager @JvmOverloads constructor(
                     val dy = event.y - downY
                     val absX = abs(dx)
                     val absY = abs(dy)
-                    if (absY > touchSlop && absY >= absX * 1.1f) {
+                    // 歌词拖拽区严格竖向优先（保证老 UI 上下滑动不受影响）；
+                    // 圆形/封面区放宽横向判定，让拖动条上方任意位置都能顺滑左右切页。
+                    val verticalRatio = if (downInLyricArea) 1.1f else 1.6f
+                    val horizontalRatio = if (downInLyricArea) 1.2f else 1f
+                    val hThreshold = if (downInLyricArea) horizontalThreshold else coverHorizontalThreshold
+                    if (absY > touchSlop && absY >= absX * verticalRatio) {
                         // 竖向为主：本手势不再考虑左右切页，交给子View滚动字幕
                         deciding = false
-                    } else if (absX >= horizontalThreshold && absX > absY * 1.2f) {
+                    } else if (absX >= hThreshold && absX > absY * horizontalRatio) {
                         deciding = false
                         swipeConsumed = true
                         cancelChildTouch()
