@@ -520,19 +520,19 @@ class AudioPlayActivity :
         return t.takeIf { it.isNotEmpty() && !it.equals("null", true) }
     }
 
-    override fun upLyric(lyric: String?) {
+    override fun upLyric(rawLyric: String?) {
         // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
-        val normalized = normalizeLyric(lyric)
-        if (oldLyric == normalized) return
-        oldLyric = normalized
+        val lyric = normalizeLyric(rawLyric)
+        if (oldLyric == lyric) return
+        oldLyric = lyric
         lyricViewX.gone()
         // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
         // 新歌词只有元信息时解析结果为空，不能让旧字幕继续用旧时间跳转；
         // 也不能立刻清空列表，否则相邻两章都有字幕时会先闪一下封面页
         lyricTimes = emptyList()
         subtitlePager.beginChapterSwitch()
-        if (normalized.isNullOrBlank()) {
+        if (lyric.isNullOrBlank()) {
             subtitlePager.setSubtitles(emptyList())
             subtitlePager.endChapterSwitch()
             return
@@ -540,10 +540,10 @@ class AudioPlayActivity :
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
             val parsed = withContext(Default) {
-                LyricUtil.parseLrc(arrayOf(normalized, null))
+                LyricUtil.parseLrc(arrayOf(lyric, null))
             }
             // 结果已过期：新的换章流程会自己收尾
-            if (oldLyric != normalized) return@launch
+            if (oldLyric != lyric) return@launch
             // 过滤空行与字面量 "null"：解析缺失文本的条目不能同时进列表与 LyricViewX
             val lyricEntries = parsed.orEmpty().filter {
                 val t = it.text.orEmpty().trim()
@@ -577,7 +577,7 @@ class AudioPlayActivity :
             // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
             if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadLyricWhenWide(view: View) {
-                if (oldLyric != normalized) return
+                if (oldLyric != lyric) return
                 // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadLyricWhenWide)
