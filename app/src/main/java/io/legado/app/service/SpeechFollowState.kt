@@ -19,13 +19,21 @@ class SpeechFollowState {
     @Volatile
     var detachedDuringPending: Boolean = false
         private set
+    @Volatile
+    private var pendingWillFollow: Boolean = false
+
+    val isFollowingOrPendingFollow: Boolean
+        @Synchronized
+        get() = followReadAloudPosition ||
+            (pendingPosition != null && pendingWillFollow && !detachedDuringPending)
 
     @Synchronized
-    fun beginPositionChange(): Long {
+    fun beginPositionChange(willFollow: Boolean = false): Long {
         val token = ++revision
         pendingPosition = token
         followReadAloudPosition = false
         detachedDuringPending = false
+        pendingWillFollow = willFollow
         return token
     }
 
@@ -33,6 +41,7 @@ class SpeechFollowState {
     fun finishPositionChange(token: Long): Boolean {
         if (pendingPosition != token) return false
         pendingPosition = null
+        pendingWillFollow = false
         return true
     }
 
@@ -40,13 +49,17 @@ class SpeechFollowState {
     fun cancelPositionChanges() {
         pendingPosition = null
         detachedDuringPending = false
+        pendingWillFollow = false
         revision++
     }
 
     @Synchronized
     fun detachForManualNavigation() {
         followReadAloudPosition = false
-        if (pendingPosition != null) detachedDuringPending = true
+        if (pendingPosition != null) {
+            detachedDuringPending = true
+            pendingWillFollow = false
+        }
     }
 
     @Synchronized

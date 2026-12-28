@@ -36,7 +36,18 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     private val tapToResume get() = arguments?.getBoolean("tapToResume", false) == true
     private val fromTapMenu get() = arguments?.containsKey("tapToResume") == true
+    private var userToggledPlayback = false
     private var backCallback: android.window.OnBackInvokedCallback? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        userToggledPlayback = savedInstanceState?.getBoolean("userToggledPlayback", false) == true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("userToggledPlayback", userToggledPlayback)
+    }
 
     private fun handleListeningBack() {
         if (fromTapMenu && BaseReadAloudService.isRun) {
@@ -51,7 +62,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     override fun onCancel(dialog: DialogInterface) {
         // Only an outside tap cancels this dialog. Back is handled separately below.
-        if (tapToResume && BaseReadAloudService.isRun && BaseReadAloudService.pause) {
+        if (tapToResume && !userToggledPlayback && BaseReadAloudService.isRun && BaseReadAloudService.pause) {
             ReadAloud.resume(requireContext())
         }
         super.onCancel(dialog)
@@ -182,7 +193,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ReadAloud.stop(requireContext())
             dismissAllowingStateLoss()
         }
-        ivPlayPause.setOnClickListener { callBack?.onClickReadAloud() }
+        ivPlayPause.setOnClickListener {
+            userToggledPlayback = true
+            callBack?.onClickReadAloud()
+        }
         ivPlayPrev.setOnClickListener { ReadAloud.prevParagraph(requireContext()) }
         ivPlayNext.setOnClickListener { ReadAloud.nextParagraph(requireContext()) }
         llCatalog.setOnClickListener { callBack?.openChapterList() }

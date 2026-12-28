@@ -99,12 +99,12 @@ object ReadAloud {
         pageIndex: Int = ReadBook.durPageIndex,
         startPos: Int = 0,
         rewindToSentenceStart: Boolean = false,
-        restoreFollow: Boolean = play || followReadAloudPosition
+        restoreFollow: Boolean = play || BaseReadAloudService.isFollowingOrPendingFollow
     ) {
         if (!BaseReadAloudService.isRun) {
             restoreReadAloudFollow()
         }
-        val token = BaseReadAloudService.beginPositionChange()
+        val token = BaseReadAloudService.beginPositionChange(willFollow = restoreFollow)
         val intent = Intent(context, aloudClass)
         intent.putExtra("positionToken", token)
         intent.putExtra("restoreFollow", restoreFollow)

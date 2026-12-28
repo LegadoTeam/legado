@@ -1025,7 +1025,7 @@ object ReadBook : CoroutineScope by MainScope() {
             isReadAloudRunning = BaseReadAloudService.isRun,
             speechDrivenNavigation = syncReadAloudFollow,
             followManualPageTurns = AppConfig.readAloudFollowManualPage,
-            followingReadAloudPosition = ReadAloud.followReadAloudPosition
+            followingReadAloudPosition = BaseReadAloudService.isFollowingOrPendingFollow
         )
         if (BaseReadAloudService.isRun && !syncReadAloudFollow && !restartReadAloud) {
             ReadAloud.detachReadAloudFollow()

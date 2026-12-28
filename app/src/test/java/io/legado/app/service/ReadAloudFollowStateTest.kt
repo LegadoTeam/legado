@@ -99,4 +99,26 @@ class ReadAloudFollowStateTest {
         assertTrue(state.finishPositionChange(newer))
         assertEquals(null, state.pendingPosition)
     }
+
+    @Test
+    fun consecutiveFollowPageTurnsStayAttachedWhileManualDetachStillBreaksFollow() {
+        val state = SpeechFollowState()
+        val first = state.beginPositionChange(willFollow = true)
+        assertTrue(state.isFollowingOrPendingFollow)
+        // Second rapid page turn before first finishes sees pending follow and replaces the token.
+        val second = state.beginPositionChange(willFollow = true)
+        assertTrue(state.isFollowingOrPendingFollow)
+        assertFalse(state.finishPositionChange(first))
+        assertTrue(state.finishPositionChange(second))
+        state.restoreForNewSpeechSession()
+        assertTrue(state.followReadAloudPosition)
+
+        // Manual scroll detach during pending follow breaks pending follow as well.
+        val third = state.beginPositionChange(willFollow = true)
+        state.detachForManualNavigation()
+        assertFalse(state.isFollowingOrPendingFollow)
+        assertTrue(state.detachedDuringPending)
+        assertTrue(state.finishPositionChange(third))
+        assertFalse(state.followReadAloudPosition)
+    }
 }

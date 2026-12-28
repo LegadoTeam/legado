@@ -207,7 +207,10 @@ abstract class BaseReadAloudService : BaseService(),
 
         val isPositionChangePending get() = speechFollowState.pendingPosition != null
 
-        fun beginPositionChange(): Long = speechFollowState.beginPositionChange()
+        val isFollowingOrPendingFollow get() = speechFollowState.isFollowingOrPendingFollow
+
+        fun beginPositionChange(willFollow: Boolean = false): Long =
+            speechFollowState.beginPositionChange(willFollow)
 
         fun finishPositionChange(token: Long) = speechFollowState.finishPositionChange(token)
 
@@ -678,7 +681,7 @@ abstract class BaseReadAloudService : BaseService(),
         paragraphDetachedLoadStarted = false
         paragraphWaitingForChapter = false
         lastStartedParagraphProgress = null
-        val transition = if (positionToken != 0L) positionToken else beginPositionChange()
+        val transition = if (positionToken != 0L) positionToken else beginPositionChange(play || restoreFollow)
         val generation = readAloudGeneration.incrementAndGet()
         val toLast = this@BaseReadAloudService.toLast
         readAloudJob?.cancel()

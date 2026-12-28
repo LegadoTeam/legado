@@ -68,6 +68,8 @@ object PreferKey {
     const val readAloudDragSeek = "readAloudDragSeek"
     const val readAloudHighlightColor = "readAloudHighlightColor"
     const val readAloudHighlightColorNight = "readAloudHighlightColorNight"
+    const val readAloudHighlightColorCustom = "readAloudHighlightColorCustom"
+    const val readAloudHighlightColorNightCustom = "readAloudHighlightColorNightCustom"
     const val readAloudControlsRealtime = "readAloudControlsRealtime"
     const val readAloudControlsPause = "readAloudControlsPause"
     const val readAloudControlsImmersive = "readAloudControlsImmersive"

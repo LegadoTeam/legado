@@ -100,9 +100,7 @@ class BookInfoEditActivity :
             }
         }
         tvRefreshCover.setOnClickListener {
-            viewModel.book?.customCoverUrl = tieCoverUrl.text?.toString()
-            viewModel.book?.persistedCoverUrl = null
-            upCover()
+            upCover(tieCoverUrl.text?.toString().orEmpty())
         }
     }
 
@@ -122,10 +120,17 @@ class BookInfoEditActivity :
         upCover()
     }
 
-    private fun upCover() {
-        viewModel.book?.let {
-            binding.ivCover.load(it, false)
+    private fun upCover(previewCoverUrl: String? = null) {
+        val base = viewModel.book ?: return
+        val preview = if (previewCoverUrl != null) {
+            base.copy(
+                customCoverUrl = previewCoverUrl.takeIf { it.isNotEmpty() },
+                persistedCoverUrl = null,
+            )
+        } else {
+            base
         }
+        binding.ivCover.load(preview, false)
     }
 
     private fun hasUnsavedChanges(): Boolean {
@@ -202,10 +207,8 @@ class BookInfoEditActivity :
     }
 
     override fun coverChangeTo(coverUrl: String) {
-        viewModel.book?.customCoverUrl = coverUrl
-        viewModel.book?.persistedCoverUrl = null
         binding.tieCoverUrl.setText(coverUrl)
-        upCover()
+        upCover(coverUrl)
     }
 
     private fun coverChangeTo(uri: Uri) {

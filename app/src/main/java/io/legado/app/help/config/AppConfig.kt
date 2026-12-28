@@ -1036,8 +1036,10 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = if (isNightTheme) readAloudHighlightColorNight else readAloudHighlightColorDay
 
     val hasCustomReadAloudHighlightColor: Boolean
-        get() = appCtx.defaultSharedPreferences.contains(
-            if (isNightTheme) PreferKey.readAloudHighlightColorNight else PreferKey.readAloudHighlightColor
+        get() = appCtx.getPrefBoolean(
+            if (isNightTheme) PreferKey.readAloudHighlightColorNightCustom
+            else PreferKey.readAloudHighlightColorCustom,
+            false,
         )
 
     val replaceEnableDefault get() = appCtx.getPrefBoolean(PreferKey.replaceEnableDefault, true)
