@@ -1732,8 +1732,10 @@ class QualityUi(
         val fromY = v.translationY
         val toA = if (visible) 1f else 0f
         val toY = if (visible) 0f else v.height / 5f
-        val fromMargin = (binding.playerPager.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
-        val toMargin = if (visible) 0 else -v.height
+        // 不使用负 margin 手动拉长 pager：底栏淡出结束后真正 GONE 收起占位，
+        // pager 底部约束随 0 高底栏由 ConstraintLayout 自动撑满，空间让渡交给布局，
+        // 避免 rv 高度重算后锚点偏移导致顶部留白。
+        if (visible) v.visibility = View.VISIBLE
         bottomHideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (visible) 320L else 240L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -1742,11 +1744,15 @@ class QualityUi(
                 v.alpha = fromA + (toA - fromA) * t
                 v.translationY = fromY + (toY - fromY) * t
                 bottomVeil?.alpha = v.alpha
-                (binding.playerPager.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-                    lp.bottomMargin = (fromMargin + (toMargin - fromMargin) * t).toInt()
-                    binding.playerPager.layoutParams = lp
-                }
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!visible) v.visibility = View.GONE
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    v.visibility = if (visible) View.VISIBLE else View.GONE
+                }
+            })
             start()
         }
     }
