@@ -843,7 +843,7 @@ class ReadAloudControls(
         // 描边不叠加、照旧画在内侧（每边 inset 掉 borderWidth-1），
         // 补上之后 ghost 里的真实图片在落点正好等于小封面的图片直径，之后不再变
         val borderPx = if (AppConfig.qualityVisual) 0 else 2.dpToPx()
-        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0)
+        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0f)
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
         val ghost = CircleImageView(context).apply {

@@ -164,6 +164,11 @@ class QualityUi(
         pager.onPageChanged = { showingList ->
             showingSubtitleList = showingList
             applyChapterVisibility()
+            // 切回圆形页时立刻恢复底部栏，不等 650ms 延迟
+            if (!showingList && bottomHidden) {
+                bottomHandler.removeCallbacks(restoreBottom)
+                restoreBottom.run()
+            }
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         applyQualityMode(false)
@@ -1211,6 +1216,9 @@ class QualityUi(
 
     fun onSubtitleUserScroll() {
         if (!quality || animating) return
+        // 只有完整字幕页（或横屏左右分栏）的用户滚动才隐藏底部栏；
+        // 圆形页拖动进度条会触发字幕列表 scrollToActive，不能误隐藏进度条与按钮
+        if (!showingSubtitleList && !landscapeSplit) return
         bottomHandler.removeCallbacks(restoreBottom)
         if (!bottomHidden) {
             bottomHidden = true
