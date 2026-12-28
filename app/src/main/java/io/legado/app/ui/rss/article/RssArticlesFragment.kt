@@ -71,6 +71,7 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     override val isGridLayout: Boolean
         get() = activityViewModel.articleStyle == 2
     private var fullRefresh = true
+    private var refreshOnResume = false
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         viewModel.init(arguments)
@@ -234,12 +235,23 @@ class RssArticlesFragment() : VMBaseFragment<RssArticlesViewModel>(R.layout.frag
     override fun onResume() {
         super.onResume()
         isResumed = true
-        if (activityViewModel.rssSource != null) adapter.upResumed(isResumed)
+        if (activityViewModel.rssSource != null) {
+            adapter.upResumed(true)
+            if (refreshOnResume) {
+                refreshOnResume = false
+                // 重新收集当前列表和本地已读记录，不重新请求文章或重置分页。
+                initData()
+            }
+        }
     }
 
     override fun onPause() {
         isResumed = false
-        if (activityViewModel.rssSource != null) adapter.upResumed(isResumed)
+        if (activityViewModel.rssSource != null) {
+            // upResumed(false) 会取消还没提交的差异，数据库可能不再发出相同列表。
+            refreshOnResume = adapter.hasPendingDiff
+            adapter.upResumed(false)
+        }
         super.onPause()
     }
 
