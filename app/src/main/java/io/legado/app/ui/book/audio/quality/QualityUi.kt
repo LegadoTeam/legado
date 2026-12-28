@@ -67,6 +67,7 @@ class QualityUi(
     private var quality = false
     private var coverPage: ConstraintLayout? = null
     private var lastCoverKey = -1
+    private var hasSubtitle = false
 
     private val density get() = activity.resources.displayMetrics.density
     private fun dp(v: Float): Int = (v * density + 0.5f).toInt()
@@ -276,13 +277,21 @@ class QualityUi(
 
     fun setSubtitleLines(cur: String?, next: String?) {
         val cb = pager.coverBinding
+        val curBlank = cur.isNullOrBlank()
+        val nextBlank = next.isNullOrBlank()
+        hasSubtitle = !(curBlank && nextBlank)
         cb.qualitySubCurrent.text = cur.orEmpty()
-        if (next.isNullOrBlank()) {
+        cb.qualitySubCurrent.visibility = if (curBlank) View.GONE else View.VISIBLE
+        if (nextBlank) {
             cb.qualitySubNext.text = ""
             cb.qualitySubNext.visibility = View.GONE
         } else {
             cb.qualitySubNext.text = next
             cb.qualitySubNext.visibility = View.VISIBLE
+        }
+        if (quality) {
+            lastCoverKey = -1
+            applyCoverConstraints(true)
         }
     }
 
@@ -391,7 +400,7 @@ class QualityUi(
         val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
         coverPage = root
         val h = root.height
-        val showTexts = !qualityMode || h <= 0 || h >= dp(372f)
+        val showTexts = qualityMode && hasSubtitle && (h <= 0 || h >= dp(372f))
         val key = when {
             !qualityMode -> 0
             showTexts -> 2
@@ -399,7 +408,7 @@ class QualityUi(
         }
         if (key == lastCoverKey) return
         lastCoverKey = key
-        pager.coverBinding.qualityTextContainer.visibility = if (!qualityMode || showTexts) View.VISIBLE else View.GONE
+        pager.coverBinding.qualityTextContainer.visibility = if (showTexts) View.VISIBLE else View.GONE
         val set = ConstraintSet().apply { clone(root) }
         if (!qualityMode) {
             set.connect(R.id.iv_cover, ConstraintSet.BOTTOM, R.id.lyricViewX, ConstraintSet.TOP, 0)
