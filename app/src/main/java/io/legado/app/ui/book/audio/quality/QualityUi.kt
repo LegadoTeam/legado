@@ -61,6 +61,8 @@ class QualityUi(
     )
 
     private val saved = LinkedHashMap<View, SavedState>()
+    /** 记录老按钮父容器的完整子 View 顺序，退出时按快照重排，保证顺序零偏差。 */
+    private val origChildOrder = LinkedHashMap<ViewGroup, List<View>>()
     private var colors: QualityColors? = null
     private var seedJob: Job? = null
     private var animator: ValueAnimator? = null
@@ -307,7 +309,14 @@ class QualityUi(
     }
 
     private fun moveTo(v: View, target: ViewGroup, lp: ViewGroup.LayoutParams) {
-        if (!saved.containsKey(v)) saved[v] = capture(v)
+        if (!saved.containsKey(v)) {
+            (v.parent as? ViewGroup)?.let { parent ->
+                if (!origChildOrder.containsKey(parent)) {
+                    origChildOrder[parent] = (0 until parent.childCount).map { parent.getChildAt(it) }
+                }
+            }
+            saved[v] = capture(v)
+        }
         (v.parent as? ViewGroup)?.removeView(v)
         target.addView(v, lp)
     }
@@ -400,6 +409,20 @@ class QualityUi(
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
         }
         saved.clear()
+        // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
+        origChildOrder.forEach { (parent, order) ->
+            order.forEachIndexed { index, child ->
+                if (child.parent === parent) {
+                    if (parent.getChildAt(index) !== child) {
+                        parent.removeView(child)
+                        parent.addView(child, index.coerceAtMost(parent.childCount))
+                    }
+                } else {
+                    parent.addView(child, index.coerceAtMost(parent.childCount))
+                }
+            }
+        }
+        origChildOrder.clear()
         // 还原 tv_sub_title 老样式（文本由 Activity 的章节事件继续驱动）
         binding.tvSubTitle.apply {
             val st = savedSubTitle
