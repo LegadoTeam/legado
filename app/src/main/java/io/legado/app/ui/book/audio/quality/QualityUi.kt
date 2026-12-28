@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -18,6 +19,7 @@ import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.Space
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
@@ -25,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
+import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
@@ -49,7 +52,7 @@ class QualityUi(
         QualityBackdrop(activity, binding.qualityBgBlur, binding.qualityBgTint, binding.qualityBgSurface)
     }
     var onPlayClick: (() -> Unit)? = null
-    var onSpeedClick: (() -> Unit)? = null
+    var onLongClickPlay: (() -> Unit)? = null
     var onSeekStart: (() -> Unit)? = null
     var onSeekChanged: ((Int) -> Unit)? = null
     var onSeekStop: ((Int) -> Unit)? = null
@@ -59,6 +62,7 @@ class QualityUi(
         val bg: Drawable?, val bgTint: ColorStateList?,
         val drawable: Drawable?, val imageTint: ColorStateList?,
         val text: CharSequence?, val textColor: ColorStateList?, val textSize: Float,
+        val includeFontPadding: Boolean,
         val padding: IntArray,
     )
 
@@ -68,6 +72,7 @@ class QualityUi(
     private var colors: QualityColors? = null
     private var seedJob: Job? = null
     private var animator: ValueAnimator? = null
+    private var animCurrentT = 0f
     private var orientationCoverAnimator: ValueAnimator? = null
     private var bottomHideAnimator: ValueAnimator? = null
     private val bottomHandler = Handler(Looper.getMainLooper())
@@ -85,8 +90,9 @@ class QualityUi(
     private var origPagerLp: ViewGroup.LayoutParams? = null
     private var origSubTitleLp: ViewGroup.LayoutParams? = null
     private var origTitleTextColor: Int = -1
-    private var origNavIconTint: ColorStateList? = null
-    private var origOverflowTint: ColorStateList? = null
+    private var origNavIcon: Drawable? = null
+    private var origOverflowIcon: Drawable? = null
+    private val origMenuItemIcons = LinkedHashMap<MenuItem, Drawable?>()
     private var origTimerBg: Drawable? = null
     private var origTimerTextColors: ColorStateList? = null
     private var origTimerCompoundTint: ColorStateList? = null
@@ -95,6 +101,7 @@ class QualityUi(
     private var showSubtitleApplied: Boolean? = null
     private var topVeil: View? = null
     private var bottomVeil: View? = null
+    private var timeSpacer: View? = null
     private var landscapeSplit = false
 
     private data class CoverGeom(val size: Int, val top: Int)
@@ -117,10 +124,14 @@ class QualityUi(
         )
         val tb = binding.titleBar.toolbar
         origTitleTextColor = findTitleTextColor()
-        origNavIconTint = tb.navigationIcon?.let { DrawableCompat.getTintList(it) }
-        origOverflowTint = tb.overflowIcon?.let { DrawableCompat.getTintList(it) }
+        origNavIcon = tb.navigationIcon
+        origOverflowIcon = tb.overflowIcon
 
         binding.qualityPlay.setOnClickListener { onPlayClick?.invoke() }
+        binding.qualityPlay.setOnLongClickListener {
+            onLongClickPlay?.invoke()
+            true
+        }
         binding.qualityProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) onSeekChanged?.invoke(progress)
@@ -145,8 +156,6 @@ class QualityUi(
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
             view.includeFontPadding = false
         }
-        sp(binding.tvDurTime, 11f)
-        sp(binding.tvAllTime, 11f)
         sp(pager.coverBinding.qualitySubCurrent, 17f)
         sp(pager.coverBinding.qualitySubNext, 16f)
         pager.coverBinding.qualitySubCurrent.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -158,10 +167,12 @@ class QualityUi(
         val top = View(activity).apply {
             id = View.generateViewId()
             alpha = 0f
+            visibility = View.GONE
         }
         val bottom = View(activity).apply {
             id = View.generateViewId()
             alpha = 0f
+            visibility = View.GONE
         }
         root.addView(top, 2, ConstraintLayout.LayoutParams(0, dp(88f)).apply {
             startToStart = ConstraintSet.PARENT_ID
@@ -195,9 +206,18 @@ class QualityUi(
 
     fun applyQualityMode(animate: Boolean) {
         val target = AppConfig.qualityVisual
-        if (!animate || !initialized || animator?.isRunning == true) {
+        val durationScale = Settings.Global.getFloat(
+            activity.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        val running = animator?.isRunning == true
+        if (!animate || !initialized || durationScale <= 0f) {
             animator?.cancel()
             setState(target)
+        } else if (running) {
+            // 连点开关：从当前动画进度反向出发，不直接跳终态
+            animateTo(target, fromT = (1f - animCurrentT).coerceIn(0f, 1f))
         } else {
             animateTo(target)
         }
@@ -307,6 +327,7 @@ class QualityUi(
             text = tv?.text,
             textColor = tv?.textColors,
             textSize = tv?.textSize ?: 0f,
+            includeFontPadding = tv?.includeFontPadding ?: true,
             padding = intArrayOf(v.paddingLeft, v.paddingTop, v.paddingRight, v.paddingBottom),
         )
     }
@@ -337,9 +358,17 @@ class QualityUi(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         )
         moveTo(binding.tvDurTime, timeRow, timeLp)
+        // 当前时间在左、总时长/100% 在右（与 MD3 一致）
+        timeSpacer = Space(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }.also { timeRow.addView(it) }
         moveTo(binding.tvAllTime, timeRow, LinearLayout.LayoutParams(timeLp))
-        binding.tvDurTime.setTextColor(vColor)
-        binding.tvAllTime.setTextColor(vColor)
+        // 在 capture 之后才改字号，保证切回老 UI 还原原字号
+        listOf(binding.tvDurTime, binding.tvAllTime).forEach {
+            it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            it.includeFontPadding = false
+            it.setTextColor(vColor)
+        }
 
         val btnLp = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
             setMargins(dp(14f), 0, dp(14f), 0)
@@ -409,10 +438,13 @@ class QualityUi(
                 st.text?.let { v.text = it }
                 st.textColor?.let { v.setTextColor(it) }
                 if (st.textSize > 0f) v.setTextSize(TypedValue.COMPLEX_UNIT_PX, st.textSize)
+                v.includeFontPadding = st.includeFontPadding
             }
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
         }
         saved.clear()
+        timeSpacer?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        timeSpacer = null
         // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
         origChildOrder.forEach { (parent, order) ->
             order.forEachIndexed { index, child ->
@@ -567,6 +599,7 @@ class QualityUi(
         val menu = tb.menu
         for (i in 0 until menu.size()) {
             val item = menu.getItem(i)
+            if (!origMenuItemIcons.containsKey(item)) origMenuItemIcons[item] = item.icon
             item.icon?.let { orig ->
                 val d = DrawableCompat.wrap(orig.mutate())
                 DrawableCompat.setTint(d, color)
@@ -593,12 +626,10 @@ class QualityUi(
     private fun restoreTopBarColor() {
         if (origTitleTextColor != -1) binding.titleBar.setTitleTextColor(origTitleTextColor)
         val tb = binding.titleBar.toolbar
-        tb.navigationIcon?.let { d ->
-            origNavIconTint?.let { DrawableCompat.setTint(DrawableCompat.wrap(d.mutate()), it) }
-        }
-        tb.overflowIcon?.let { d ->
-            origOverflowTint?.let { DrawableCompat.setTint(DrawableCompat.wrap(d.mutate()), it) }
-        }
+        tb.navigationIcon = origNavIcon
+        tb.overflowIcon = origOverflowIcon
+        origMenuItemIcons.forEach { (item, icon) -> item.icon = icon }
+        origMenuItemIcons.clear()
     }
 
     private fun applyStatusBar(isQuality: Boolean) {
@@ -616,6 +647,8 @@ class QualityUi(
         binding.qualityBottom.translationY = 0f
         bottomVeil?.alpha = if (target) 1f else 0f
         topVeil?.alpha = if (target) 1f else 0f
+        bottomVeil?.visibility = if (target) View.VISIBLE else View.GONE
+        topVeil?.visibility = if (target) View.VISIBLE else View.GONE
 
         if (target) {
             saveSubTitleStyleIfNeeded()
@@ -778,7 +811,7 @@ class QualityUi(
         if (landscapeSplit) applyLandscapeCoverGeometry()
     }
 
-    private fun animateTo(target: Boolean) {
+    private fun animateTo(target: Boolean, startT: Float = 0f) {
         animator?.cancel()
         orientationCoverAnimator?.cancel()
         val root = pager.coverBinding.root as? ConstraintLayout
@@ -802,10 +835,9 @@ class QualityUi(
             newPageH = (h - delta).coerceAtLeast(1)
         }
         val gOld = oldGeom(oldPageH, hasSubtitle)
-        val gNew = qualityGeom(newPageH, oldPageH, hasSubtitle).first
+        val (gNew, showSubNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         val gFrom = if (quality) gNew else gOld
         val gTo = if (target) gNew else gOld
-        val showSubNew = qualityGeom(newPageH, oldPageH, hasSubtitle).second
 
         animating = true
         setState(target)
@@ -825,22 +857,20 @@ class QualityUi(
                 if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f }
             }
         }
-        cover.translationY = dy0
-        cover.scaleX = s0
-        cover.scaleY = s0
         // 模糊连续过渡：0=老 UI，1=MD3；新→老与老→新走同一条曲线
         val fromT = if (target) 0f else 1f
         val toT = if (target) 1f else 0f
-        backdrop.setTransitionProgress(fromT)
-        binding.vwBg.alpha = 1f - fromT
-        topVeil?.alpha = fromT
-        bottomVeil?.alpha = fromT
+        val t0 = startT.coerceIn(0f, 1f)
+        animCurrentT = t0
+        topVeil?.visibility = View.VISIBLE
+        bottomVeil?.visibility = View.VISIBLE
 
-        val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
+        val a = ValueAnimator.ofFloat(t0, 1f).apply {
+            duration = (320L * (1f - t0)).toLong().coerceAtLeast(60L)
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
             addUpdateListener { va ->
                 val t = va.animatedValue as Float
+                animCurrentT = t
                 val inv = 1f - t
                 cover.translationY = dy0 * inv
                 cover.scaleX = 1f + (s0 - 1f) * inv
