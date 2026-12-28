@@ -4,7 +4,6 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -67,8 +66,15 @@ class QualityUi(
     private var initialized = false
     private var quality = false
     private var coverPage: ConstraintLayout? = null
-    private var lastCoverKey = -1
     private var hasSubtitle = false
+    private var origCoverLp: ViewGroup.LayoutParams? = null
+    private var origPagerLp: ViewGroup.LayoutParams? = null
+    private var pagerBottomTarget = -1
+    private var appliedGeom: CoverGeom? = null
+    private var showSubtitleApplied: Boolean? = null
+
+    /** 圆形封面在封面页内的几何（像素）：直径与顶部偏移。 */
+    private data class CoverGeom(val size: Int, val top: Int)
 
     private val density get() = activity.resources.displayMetrics.density
     private fun dp(v: Float): Int = (v * density + 0.5f).toInt()
@@ -76,6 +82,8 @@ class QualityUi(
     fun init() {
         if (initialized) return
         initialized = true
+        origCoverLp = pager.coverBinding.ivCover.layoutParams
+        origPagerLp = binding.playerPager.layoutParams
         binding.qualityBgTint.alpha = 0.38f
         binding.qualityBgSurface.alpha = 0.52f
         binding.qualityPlay.setOnClickListener { onPlayClick?.invoke() }
@@ -274,6 +282,10 @@ class QualityUi(
     fun setChapter(text: String?) {
         binding.qualityChapter.text = text.orEmpty()
         binding.qualityChapter.visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
+        if (initialized) {
+            applyPagerBottom(quality)
+            if (quality) refreshQualityGeometry()
+        }
     }
 
     fun setSubtitleLines(cur: String?, next: String?) {
@@ -290,10 +302,7 @@ class QualityUi(
             cb.qualitySubNext.text = next
             cb.qualitySubNext.visibility = View.VISIBLE
         }
-        if (quality) {
-            lastCoverKey = -1
-            applyCoverConstraints(true)
-        }
+        if (quality) refreshQualityGeometry()
     }
 
     private fun oldViews(): List<View> = listOf(
@@ -350,73 +359,220 @@ class QualityUi(
             it.alpha = 1f
         }
         pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
-        lastCoverKey = -1
-        applyCoverConstraints(target)
+        applyPagerBottom(target)
+        if (target) {
+            refreshQualityGeometry()
+        } else {
+            restoreCoverLayout()
+        }
         pager.setQualityMode(target, colors)
         applyTopBarColor(if (target) (colors?.onSurface ?: 0xFF191C20.toInt()) else -1)
         applyStatusBar(target)
         syncFromOld()
     }
 
+    // ---------------- 几何：先算封面矩形，再做动画 ----------------
+
+    private fun measureHeight(v: View, width: Int): Int {
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        return v.measuredHeight
+    }
+
+    /** 老 UI 底部（字幕标题 + 章节行 + 进度条 + 一行按钮）的高度。 */
+    private fun measureOldBottomH(width: Int): Int =
+        measureHeight(binding.tvSubTitle, width) +
+            measureHeight(binding.tvChapterIndex, width) +
+            measureHeight(binding.llPlayerProgress, width) +
+            measureHeight(binding.llPlayMenu, width)
+
+    /** 新 UI 底部（章节行 + 进度条 + 两行按钮）的高度。 */
+    private fun measureNewBottomH(width: Int): Int {
+        val chapter = if (binding.qualityChapter.text.isNullOrBlank()) 0 else measureHeight(binding.qualityChapter, width)
+        return chapter + measureHeight(binding.qualityBottom, width)
+    }
+
+    /** 新底部比老底部高出多少（正数表示新 UI 占用的高度更多）。 */
+    private fun measureBottomDelta(width: Int): Int =
+        measureNewBottomH(width) - measureOldBottomH(width)
+
+    /** 老 UI 的圆形几何：有字幕贴顶，无字幕在页内垂直居中。 */
+    private fun oldGeom(pageOldH: Int, hasSub: Boolean): CoverGeom {
+        val d = minOf(dp(260f), pageOldH)
+        return if (hasSub) CoverGeom(d, 0) else CoverGeom(d, (pageOldH - d) / 2)
+    }
+
+    /**
+     * 新 UI 的圆形几何 + 是否显示两行字幕：
+     * 有字幕时圆形保持老 UI 的尺寸与位置；新字幕区 = 新页面高度 − 圆形直径（等于老歌词区 − 底部增高量）。
+     * 字幕区不够则先隐藏字幕，再让圆形在新页面内居中（按老 UI 规则缩小）。
+     */
+    private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, Boolean> {
+        if (hasSub) {
+            val dOld = minOf(dp(260f), pageOldH)
+            if (pageNewH - dOld >= dp(56f)) return CoverGeom(dOld, 0) to true
+        }
+        val d = minOf(dp(260f), pageNewH)
+        return CoverGeom(d, (pageNewH - d) / 2) to false
+    }
+
+    /** 只改 player_pager 的底部约束：老 UI 对齐老标题，新 UI 对齐章节行/底部按钮容器。 */
+    private fun applyPagerBottom(qualityMode: Boolean) {
+        val pv = binding.playerPager
+        val orig = origPagerLp ?: run {
+            origPagerLp = pv.layoutParams
+            pv.layoutParams
+        }
+        val target = when {
+            !qualityMode -> R.id.tv_sub_title
+            binding.qualityChapter.visibility == View.VISIBLE -> R.id.quality_chapter
+            else -> R.id.quality_bottom
+        }
+        if (target == pagerBottomTarget) return
+        if (!qualityMode) {
+            pv.layoutParams = orig
+        } else {
+            val src = orig as? ConstraintLayout.LayoutParams ?: return
+            val lp = ConstraintLayout.LayoutParams(src)
+            lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+            lp.bottomToTop = target
+            pv.layoutParams = lp
+        }
+        pagerBottomTarget = target
+    }
+
+    /** 新 UI 下把圆形封面锁到算出的几何（固定宽高与顶部偏移），不随字幕/按钮流式重排。 */
+    private fun applyQualityCoverGeometry(g: CoverGeom) {
+        if (appliedGeom == g) return
+        val cover = pager.coverBinding.ivCover
+        val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
+        val lp = ConstraintLayout.LayoutParams(src)
+        lp.width = dp(260f)
+        lp.height = g.size
+        lp.leftToLeft = ConstraintSet.PARENT_ID
+        lp.rightToRight = ConstraintSet.PARENT_ID
+        lp.topToTop = ConstraintSet.PARENT_ID
+        lp.topMargin = g.top
+        lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
+        lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+        lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+        lp.verticalBias = 0f
+        cover.layoutParams = lp
+        appliedGeom = g
+    }
+
+    private fun restoreCoverLayout() {
+        val cover = pager.coverBinding.ivCover
+        val orig = origCoverLp ?: return
+        if (cover.layoutParams !== orig) cover.layoutParams = orig
+        appliedGeom = null
+        showSubtitleApplied = null
+    }
+
+    /** 按当前封面页高度与当前状态，重算并应用新 UI 的封面几何与字幕区可见性。 */
+    private fun refreshQualityGeometry() {
+        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
+        coverPage = root
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return
+        if (!quality) {
+            pager.coverBinding.qualityTextContainer.visibility = View.GONE
+            return
+        }
+        val delta = measureBottomDelta(w)
+        val newPageH = h
+        val oldPageH = newPageH + delta
+        val (g, showSub) = qualityGeom(newPageH, oldPageH, hasSubtitle)
+        applyQualityCoverGeometry(g)
+        if (showSubtitleApplied != showSub) {
+            showSubtitleApplied = showSub
+            pager.coverBinding.qualityTextContainer.visibility = if (showSub) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun animateTo(target: Boolean) {
         animator?.cancel()
+        val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
-        val oldRect = Rect(cover.left, cover.top, cover.right, cover.bottom)
-        setState(target)
-        binding.root.post {
-            if (quality != target) return@post
-            val newRect = Rect(cover.left, cover.top, cover.right, cover.bottom)
-            if (newRect.width() <= 0 || newRect.height() <= 0) return@post
-            val dx0 = oldRect.exactCenterX() - newRect.exactCenterX()
-            val dy0 = oldRect.exactCenterY() - newRect.exactCenterY()
-            val s0 = oldRect.width().toFloat() / newRect.width()
-            if (target) {
-                oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
-                pager.coverBinding.lyricViewX.visibility = View.VISIBLE
-                pager.coverBinding.lyricViewX.alpha = 1f
-            } else {
-                qualityViews().forEach { if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f } }
-            }
-            cover.translationX = dx0
-            cover.translationY = dy0
-            cover.scaleX = s0
-            cover.scaleY = s0
-            val a = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 320L
-                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-                addUpdateListener { va ->
-                    val t = va.animatedValue as Float
-                    val inv = 1f - t
-                    cover.translationX = dx0 * inv
-                    cover.translationY = dy0 * inv
-                    cover.scaleX = 1f + (s0 - 1f) * inv
-                    cover.scaleY = cover.scaleX
-                    if (target) {
-                        oldViews().forEach { it.alpha = inv }
-                        pager.coverBinding.lyricViewX.alpha = inv
-                        qualityViews().forEach { it.alpha = t }
-                    } else {
-                        qualityViews().forEach { it.alpha = inv }
-                        oldViews().forEach { it.alpha = t }
-                        pager.coverBinding.lyricViewX.alpha = t
-                    }
-                    backdrop.setTransitionBlur(sin(PI * t).toFloat())
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        resetCoverMotion(cover)
-                        backdrop.clearEffect()
-                        setState(target)
-                    }
-                    override fun onAnimationCancel(animation: Animator) {
-                        resetCoverMotion(cover)
-                        backdrop.clearEffect()
-                    }
-                })
-            }
-            animator = a
-            a.start()
+        val w = root?.width ?: 0
+        val h = root?.height ?: 0
+        if (root == null || w <= 0 || h <= 0) {
+            setState(target)
+            return
         }
+        // 先把两边状态的封面几何都算出来，再切换状态，动画只在这两组矩形之间做
+        val delta = measureBottomDelta(w)
+        val oldPageH: Int
+        val newPageH: Int
+        if (quality) {
+            newPageH = h
+            oldPageH = h + delta
+        } else {
+            oldPageH = h
+            newPageH = (h - delta).coerceAtLeast(1)
+        }
+        val gOld = oldGeom(oldPageH, hasSubtitle)
+        val gNew = qualityGeom(newPageH, oldPageH, hasSubtitle).first
+        val gFrom = if (quality) gNew else gOld
+        val gTo = if (target) gNew else gOld
+        val showSubNew = qualityGeom(newPageH, oldPageH, hasSubtitle).second
+        setState(target)
+        if (target) {
+            // setState 时封面页高度还是旧值，这里直接落最终几何，动画以算好的目标矩形为基准
+            appliedGeom = null
+            applyQualityCoverGeometry(gNew)
+            showSubtitleApplied = showSubNew
+            pager.coverBinding.qualityTextContainer.visibility = if (showSubNew) View.VISIBLE else View.GONE
+        }
+        val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
+        val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        if (target) {
+            oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
+            pager.coverBinding.lyricViewX.visibility = View.VISIBLE
+            pager.coverBinding.lyricViewX.alpha = 1f
+        } else {
+            qualityViews().forEach { if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f } }
+        }
+        cover.translationY = dy0
+        cover.scaleX = s0
+        cover.scaleY = s0
+        val a = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { va ->
+                val t = va.animatedValue as Float
+                val inv = 1f - t
+                cover.translationY = dy0 * inv
+                cover.scaleX = 1f + (s0 - 1f) * inv
+                cover.scaleY = cover.scaleX
+                if (target) {
+                    oldViews().forEach { it.alpha = inv }
+                    pager.coverBinding.lyricViewX.alpha = inv
+                    qualityViews().forEach { it.alpha = t }
+                } else {
+                    qualityViews().forEach { it.alpha = inv }
+                    oldViews().forEach { it.alpha = t }
+                    pager.coverBinding.lyricViewX.alpha = t
+                }
+                backdrop.setTransitionBlur(sin(PI * t).toFloat())
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    resetCoverMotion(cover)
+                    backdrop.clearEffect()
+                    setState(target)
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    resetCoverMotion(cover)
+                    backdrop.clearEffect()
+                }
+            })
+        }
+        animator = a
+        a.start()
     }
 
     private fun resetCoverMotion(cover: View) {
@@ -430,33 +586,8 @@ class QualityUi(
         val root = pager.coverBinding.root as? ConstraintLayout ?: return
         coverPage = root
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (quality) applyCoverConstraints(true)
+            if (quality) refreshQualityGeometry()
         }
-    }
-
-    /** 新 UI 封面：优先显示圆形下方两行字幕；高度不足时先隐藏字幕，再让圆形按剩余高度收缩。状态不变时不重排，防重复布局。 */
-    private fun applyCoverConstraints(qualityMode: Boolean) {
-        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
-        coverPage = root
-        val h = root.height
-        val showTexts = qualityMode && hasSubtitle && (h <= 0 || h >= dp(372f))
-        val key = when {
-            !qualityMode -> 0
-            showTexts -> 2
-            else -> 1
-        }
-        if (key == lastCoverKey) return
-        lastCoverKey = key
-        pager.coverBinding.qualityTextContainer.visibility = if (showTexts) View.VISIBLE else View.GONE
-        val set = ConstraintSet().apply { clone(root) }
-        if (!qualityMode) {
-            set.connect(R.id.iv_cover, ConstraintSet.BOTTOM, R.id.lyricViewX, ConstraintSet.TOP, 0)
-        } else if (showTexts) {
-            set.connect(R.id.iv_cover, ConstraintSet.BOTTOM, R.id.quality_text_container, ConstraintSet.TOP, 0)
-        } else {
-            set.connect(R.id.iv_cover, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, 0)
-        }
-        set.applyTo(root)
     }
 
     fun release() {
