@@ -17,9 +17,12 @@ object PageAnim {
 
     const val ireaderPageAnim = 5
 
+    // 墨水屏:复用无动画瞬翻 + 自动翻页秒级倒计时条(与上游 ireader 原生特效区分)
+    const val eInkPageAnim = 6
+
     @Target(AnnotationTarget.VALUE_PARAMETER)
     @Retention(AnnotationRetention.SOURCE)
-    @IntDef(coverPageAnim, slidePageAnim, simulationPageAnim, scrollPageAnim, noAnim, ireaderPageAnim)
+    @IntDef(coverPageAnim, slidePageAnim, simulationPageAnim, scrollPageAnim, noAnim, ireaderPageAnim, eInkPageAnim)
     annotation class Anim
 
 }
