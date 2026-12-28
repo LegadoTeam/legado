@@ -290,7 +290,7 @@ class AudioPlayActivity :
                 AppConfig.qualityVisual = !item.isChecked
                 item.isChecked = AppConfig.qualityVisual
                 qualityUi.applyQualityMode(true)
-                if (!qualityUi.isQuality()) updateSpeed(AudioPlay.speed)
+                if (!qualityUi.isQuality()) updateSpeed(AudioPlay.book?.getPlaySpeed() ?: 1.0f)
                 binding.titleBar.post { qualityUi.refreshTopBarColor() }
             }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
