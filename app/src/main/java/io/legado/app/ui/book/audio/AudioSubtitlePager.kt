@@ -321,7 +321,13 @@ class AudioSubtitlePager(
             (subtitleBinding.root.parent as? ViewGroup)?.removeView(subtitleBinding.root)
             if (split != null) {
                 val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                split.addView(coverBinding.root, half)
+                val left = split.findViewById<LinearLayout>(R.id.quality_land_left)
+                if (left != null) {
+                    // 左半竖列：封面页占满上部，控件组由 QualityUi 塞到底部
+                    left.addView(coverBinding.root, half)
+                } else {
+                    split.addView(coverBinding.root, half)
+                }
                 split.addView(subtitleBinding.root, LinearLayout.LayoutParams(half))
             }
         } else {

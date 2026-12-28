@@ -3,6 +3,7 @@ package io.legado.app.ui.book.audio
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
@@ -267,13 +268,17 @@ class ImmersiveListenActivity :
         }
         finishingWithTransition = true
         val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
-        val onSubtitleList = subtitlePager.isShowingSubtitleList
+        // 横屏分栏时封面常驻左半、与字幕并排可见，即便停在字幕页也保留封面共享元素动画；
+        // 只有竖屏停在完整字幕页、封面在屏外时才丢弃返回动画。
+        val onSubtitleList = subtitlePager.isShowingSubtitleList && !qualityUi.isLandscapeSplit()
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
+        // 先取封面屏幕矩形，再做归位/拆栏：归位会把封面搬回竖屏老几何，
+        // 提前采样才能保留横屏左栏等当前真实落点，避免返回动画起点偏到竖屏位置。
+        val coverBounds = coverBoundsOnScreen()
         // 仅共享元素返回时做最小归位；无共享元素时保持新 UI 原样退出，与老 UI 动画一致
         if (usedCoverTransition) qualityUi.prepareForSharedReturn()
-        val coverBounds = coverBoundsOnScreen()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
         coverRotationController?.setSuspended(true)
         val returnAngle = coverRotationController?.currentAngle ?: 0f
@@ -352,6 +357,12 @@ class ImmersiveListenActivity :
         if (!BaseReadAloudService.isRun) {
             ReadAloud.play(this, play = true)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 已在 Manifest 拦 uiMode，日夜切换不重建页面；手动按新日夜重绘新皮肤与顶栏着色，保留封面/转场状态
+        qualityUi.onNightChanged()
     }
 
     override fun onResume() {
@@ -463,6 +474,13 @@ class ImmersiveListenActivity :
                 seekToParagraph(p)
             }
         }
+        qualityUi.progressProvider = {
+            val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+            // 锚点无效（字幕未加载/停止态）时返回 0 上限，对齐逻辑据此跳过，不把进度清 0
+            (if (anchor != null) paragraphPercent(anchor) else 0) to if (anchor != null) 100 else 0
+        }
+        qualityUi.onTimerRefresh = { upTimerText() }
+        qualityUi.playModeResId = ImmersiveListenState.playMode.iconRes
         qualityUi.init()
         coverRotationController = CoverRotationController(
             subtitlePager.coverBinding.ivCover,
@@ -804,6 +822,7 @@ class ImmersiveListenActivity :
     }
 
     private fun upTimerText() {
+        if (qualityUi.isTimerHiddenByList) return
         val chapter = BaseReadAloudService.chapterToStop
         val minute = BaseReadAloudService.timeMinute
         when {
@@ -819,6 +838,7 @@ class ImmersiveListenActivity :
 
             else -> binding.tvTimer.gone()
         }
+        qualityUi.onTimerAppearanceChanged()
     }
 
     /**
@@ -1132,6 +1152,8 @@ class ImmersiveListenActivity :
         menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
             it.isVisible = ReadBook.bookSource?.customButton == true
         }
+        // 菜单装配完成后补一次着色，避免首帧操作图标/更多未跟随新皮肤着色
+        binding.titleBar.post { qualityUi.refreshTopBarColor() }
         return super.onCompatCreateOptionsMenu(menu)
     }
 

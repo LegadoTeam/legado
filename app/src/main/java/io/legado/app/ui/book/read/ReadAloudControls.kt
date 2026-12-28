@@ -5,10 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -176,7 +174,7 @@ class ReadAloudControls(
         }
     }
 
-    /** 质感视效开启时：去掉胶囊描边，改用 MD3 surfaceContainer 底色 + 12dp 阴影；控件动画不变。 */
+    /** 质感视效开启时：胶囊整体改用 MD3 surfaceContainer 底色 + MD3 柔和阴影；封面外圈保持原样，不加边框。 */
     private fun applyCapsuleStyle() {
         val quality = AppConfig.qualityVisual
         if (quality) {
@@ -195,18 +193,11 @@ class ReadAloudControls(
                 }
             }
             bar.clipToOutline = false
-            ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
-            if (Build.VERSION.SDK_INT >= 28) {
-                val alpha = if (AppConfig.isNightTheme) 51 else 26
-                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
-                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
-            }
-            binding.ivCapsuleCover.borderWidth = 0
+            ViewCompat.setElevation(bar, 8.dpToPx().toFloat())
         } else {
             bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
             bar.outlineProvider = null
             ViewCompat.setElevation(bar, 0f)
-            binding.ivCapsuleCover.borderWidth = 2.dpToPx()
         }
     }
 
@@ -258,9 +249,18 @@ class ReadAloudControls(
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
         val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
+        val qualityBar = AppConfig.qualityVisual
+        val md3Surface = QualityScheme.build(
+            ThemeStore.accentColor(context),
+            AppConfig.isNightTheme,
+        ).surfaceContainer
         (bar.background.mutate() as GradientDrawable).apply {
-            setColor(ColorUtils.withAlpha(background, opacity))
-            setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
+            if (qualityBar) {
+                setColor(ColorUtils.withAlpha(md3Surface, opacity))
+            } else {
+                setColor(ColorUtils.withAlpha(background, opacity))
+                setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
+            }
         }
         binding.ivPauseAloud.setColorFilter(foreground)
         binding.ivCapsulePause.setColorFilter(foreground)

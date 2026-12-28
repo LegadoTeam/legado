@@ -2,6 +2,7 @@ package io.legado.app.ui.book.audio
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -203,6 +204,8 @@ class AudioPlayActivity :
         menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
             it.isVisible = viewModel.customBtnListData.value == true
         }
+        // 菜单装配完成后补一次着色，避免首帧操作图标/更多未跟随新皮肤着色
+        binding.titleBar.post { qualityUi.refreshTopBarColor() }
         return super.onCompatCreateOptionsMenu(menu)
     }
 
@@ -212,6 +215,12 @@ class AudioPlayActivity :
         qualityUi.onNightChanged()
         qualityUi.applyQualityMode(false)
         qualityUi.syncOrientation()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 已在 Manifest 拦 uiMode，日夜切换不重建页面；手动按新日夜重绘新皮肤与顶栏着色，保留封面/转场状态
+        qualityUi.onNightChanged()
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
@@ -443,6 +452,9 @@ class AudioPlayActivity :
             adjustProgress = false
             AudioPlay.adjustProgress(p)
         }
+        qualityUi.progressProvider = { AudioPlay.durChapterPos to AudioPlay.durAudioSize }
+        qualityUi.onTimerRefresh = { upTimerText() }
+        qualityUi.playModeResId = AudioPlay.playMode.iconRes
         qualityUi.init()
         coverRotationController = CoverRotationController(
             subtitlePager.coverBinding.ivCover,
@@ -502,16 +514,25 @@ class AudioPlayActivity :
         qualityUi.setCover(path, sourceOrigin)
     }
 
+    /** 归一化歌词入参：空白或缺席、以及字面量 "null"（忽略大小写）都按无歌词处理。 */
+    private fun normalizeLyric(raw: String?): String? {
+        val t = raw?.trim().orEmpty()
+        return t.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+    }
+
     override fun upLyric(lyric: String?) {
-        if (oldLyric == lyric) return
-        oldLyric = lyric
+        // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
+        // 不把 "null" 传给第三方歌词库，也不进字幕列表。
+        val normalized = normalizeLyric(lyric)
+        if (oldLyric == normalized) return
+        oldLyric = normalized
         lyricViewX.gone()
         // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
         // 新歌词只有元信息时解析结果为空，不能让旧字幕继续用旧时间跳转；
         // 也不能立刻清空列表，否则相邻两章都有字幕时会先闪一下封面页
         lyricTimes = emptyList()
         subtitlePager.beginChapterSwitch()
-        if (lyric.isNullOrBlank()) {
+        if (normalized.isNullOrBlank()) {
             subtitlePager.setSubtitles(emptyList())
             subtitlePager.endChapterSwitch()
             return
@@ -519,10 +540,10 @@ class AudioPlayActivity :
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
             val parsed = withContext(Default) {
-                LyricUtil.parseLrc(arrayOf(lyric, null))
+                LyricUtil.parseLrc(arrayOf(normalized, null))
             }
             // 结果已过期：新的换章流程会自己收尾
-            if (oldLyric != lyric) return@launch
+            if (oldLyric != normalized) return@launch
             // 过滤空行与字面量 "null"：解析缺失文本的条目不能同时进列表与 LyricViewX
             val lyricEntries = parsed.orEmpty().filter {
                 val t = it.text.orEmpty().trim()
@@ -556,7 +577,7 @@ class AudioPlayActivity :
             // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
             if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadLyricWhenWide(view: View) {
-                if (oldLyric != lyric) return
+                if (oldLyric != normalized) return
                 // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadLyricWhenWide)
@@ -742,6 +763,7 @@ class AudioPlayActivity :
     }
 
     private fun upTimerText() {
+        if (qualityUi.isTimerHiddenByList) return
         val chapter = AudioPlayService.chapterToStop
         val minute = AudioPlayService.timeMinute
         when {
@@ -757,6 +779,7 @@ class AudioPlayActivity :
 
             else -> binding.tvTimer.gone()
         }
+        qualityUi.onTimerAppearanceChanged()
     }
 
     override fun onSleepTimerMinute(minute: Int) {
