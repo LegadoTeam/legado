@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -359,32 +360,70 @@ class QualityUi(
 
     private fun animateTo(target: Boolean) {
         animator?.cancel()
-        val from = if (quality) 1f else 0f
-        val to = if (target) 1f else 0f
-        oldViews().forEach { it.visibility = View.VISIBLE }
-        qualityViews().forEach { it.visibility = View.VISIBLE }
-        pager.coverBinding.lyricViewX.visibility = View.VISIBLE
-        val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                val k = from + (to - from) * t
-                oldViews().forEach { v -> v.alpha = 1f - k }
-                qualityViews().forEach { v -> v.alpha = k }
-                pager.coverBinding.lyricViewX.alpha = 1f - k
-                backdrop.setTransitionBlur(sin(PI * t).toFloat())
+        val cover = pager.coverBinding.ivCover
+        val oldRect = Rect(cover.left, cover.top, cover.right, cover.bottom)
+        setState(target)
+        binding.root.post {
+            if (quality != target) return@post
+            val newRect = Rect(cover.left, cover.top, cover.right, cover.bottom)
+            if (newRect.width() <= 0 || newRect.height() <= 0) return@post
+            val dx0 = oldRect.exactCenterX() - newRect.exactCenterX()
+            val dy0 = oldRect.exactCenterY() - newRect.exactCenterY()
+            val s0 = oldRect.width().toFloat() / newRect.width()
+            if (target) {
+                oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
+                pager.coverBinding.lyricViewX.visibility = View.VISIBLE
+                pager.coverBinding.lyricViewX.alpha = 1f
+            } else {
+                qualityViews().forEach { if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f } }
             }
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (!cancelled) setState(target) else applyQualityMode(false)
+            cover.translationX = dx0
+            cover.translationY = dy0
+            cover.scaleX = s0
+            cover.scaleY = s0
+            val a = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 320L
+                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                addUpdateListener { va ->
+                    val t = va.animatedValue as Float
+                    val inv = 1f - t
+                    cover.translationX = dx0 * inv
+                    cover.translationY = dy0 * inv
+                    cover.scaleX = 1f + (s0 - 1f) * inv
+                    cover.scaleY = cover.scaleX
+                    if (target) {
+                        oldViews().forEach { it.alpha = inv }
+                        pager.coverBinding.lyricViewX.alpha = inv
+                        qualityViews().forEach { it.alpha = t }
+                    } else {
+                        qualityViews().forEach { it.alpha = inv }
+                        oldViews().forEach { it.alpha = t }
+                        pager.coverBinding.lyricViewX.alpha = t
+                    }
+                    backdrop.setTransitionBlur(sin(PI * t).toFloat())
                 }
-            })
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        resetCoverMotion(cover)
+                        backdrop.clearEffect()
+                        setState(target)
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        resetCoverMotion(cover)
+                        backdrop.clearEffect()
+                    }
+                })
+            }
+            animator = a
+            a.start()
         }
-        animator = a
-        a.start()
+    }
+
+    private fun resetCoverMotion(cover: View) {
+        cover.translationX = 0f
+        cover.translationY = 0f
+        cover.scaleX = 1f
+        cover.scaleY = 1f
     }
 
     private fun attachCoverSizing() {
