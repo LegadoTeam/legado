@@ -5,14 +5,12 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.View
 import android.widget.ImageView
-import com.bumptech.glide.request.RequestOptions
 import io.legado.app.help.glide.BlurTransformation
-import io.legado.app.help.glide.ImageLoader
-import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.model.BookCover
 
 /**
- * MD3 CoverBlurBackdrop 的原生实现：512×512 保持原宽高比解码（解码期不裁方，裁切留到绘制层
- * centerCrop），48dp 高斯模糊（API 31+ RenderEffect 与 Compose Modifier.blur 同源），
+ * MD3 CoverBlurBackdrop 的原生实现：
+ * 512×512 解码 + CenterCrop + 48dp 高斯模糊（API 31+ RenderEffect 与 Compose Modifier.blur 同源），
  * 再叠 tint α0.38 + surface α0.52。
  * 开关切换时模糊半径从老 UI 等效模糊连续收敛到 48dp，两个方向都连续。
  */
@@ -25,13 +23,9 @@ class QualityBackdrop(
     private val density get() = context.resources.displayMetrics.density
 
     fun setCover(path: String?, sourceOrigin: String?) {
-        // 不用 BookCover.load（带 centerCrop 解码裁方）：裸加载保持整张比例进框，铺满裁切交给 blurView 绘制层
-        val options = RequestOptions().apply {
-            sourceOrigin?.let { set(OkHttpModelLoader.sourceOriginOption, it) }
-        }
-        val builder = ImageLoader.load(context, path).apply(options)
+        val builder = BookCover.load(context, path, sourceOrigin = sourceOrigin)
         if (Build.VERSION.SDK_INT >= 31) {
-            // 与 MD3 CoverBlurBackdrop 一致：size(512,512) 保持宽高比 + 绘制层 Crop + blur(48.dp)
+            // 与 MD3 CoverBlurBackdrop 一致：size(512,512) 保持原宽高比 + ContentScale.Crop + blur(48.dp)
             builder.override(512, 512).into(blurView)
             applyBlur(MD3_BLUR_DP)
         } else {

@@ -3,52 +3,45 @@ package io.legado.app.ui.book.audio.quality
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.core.graphics.drawable.toBitmap
-import com.bumptech.glide.request.RequestOptions
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
-import io.legado.app.help.glide.ImageLoader
-import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.model.BookCover
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * 封面种子色提取：与 MD3 ImageSeedColorExtractor 一致——128 框等比解码（不裁方）→ ≤64px 双边等比缩 →
- * QuantizerCelebi(64) + Score，fallback #4285F4。
+ * 封面种子色提取：与背景底图走同一条 BookCover.load 链路（含 sourceOrigin、
+ * useDefaultCover 与默认/自建封面），128px → ≤64px → QuantizerCelebi(64) + Score，
+ * 与 MD3 ImageSeedColorExtractor 一致（fallback #4285F4）。
  */
 object QualitySeed {
     suspend fun extract(context: Context, path: String?, sourceOrigin: String? = null): Int =
         withContext(Dispatchers.IO) {
             runCatching {
-                val options = RequestOptions().apply {
-                    sourceOrigin?.let { set(OkHttpModelLoader.sourceOriginOption, it) }
-                }
-                val drawable = ImageLoader.load(context, path).apply(options)
+                val drawable = BookCover.load(context, path, sourceOrigin = sourceOrigin)
                     .submit()
                     .get(8, TimeUnit.SECONDS)
-                    ?: return@runCatching QualityScheme.FALLBACK_SEED
-                val bitmap = drawable.toBitmap()
-                var scaled128: Bitmap? = null
-                var scaled64: Bitmap? = null
+                val bitmap = drawable.toBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                var scaled: Bitmap? = null
                 try {
-                    scaled128 = scaleProportional(bitmap, 128)
-                    scaled64 = scaleProportional(scaled128, 64)
-                    val pixels = IntArray(scaled64.width * scaled64.height)
-                    scaled64.getPixels(pixels, 0, scaled64.width, 0, 0, scaled64.width, scaled64.height)
+                    val scaledBitmap = scaleDown(bitmap, 64)
+                    scaled = scaledBitmap
+                    val pixels = IntArray(scaledBitmap.width * scaledBitmap.height)
+                    scaledBitmap.getPixels(pixels, 0, scaledBitmap.width, 0, 0, scaledBitmap.width, scaledBitmap.height)
                     val quantized = QuantizerCelebi.quantize(pixels, 64)
                     Score.score(quantized, 1, QualityScheme.FALLBACK_SEED, true).first()
                 } finally {
-                    scaled64?.let { if (it !== scaled128) it.recycle() }
-                    scaled128?.let { if (it !== bitmap) it.recycle() }
+                    scaled?.let { if (it !== bitmap) it.recycle() }
                     bitmap.recycle()
                 }
             }.getOrElse { QualityScheme.FALLBACK_SEED }
         }
 
-    /** 双边等比缩放到 ≤ maxSize 框，保持宽高比、不裁方（对齐 MD3 minOf(max/w, max/h)）。 */
-    private fun scaleProportional(source: Bitmap, maxSize: Int): Bitmap {
-        val scale = minOf(1f, maxSize.toFloat() / source.width, maxSize.toFloat() / source.height)
-        if (scale >= 1f) return source
+    private fun scaleDown(source: Bitmap, maxSize: Int): Bitmap {
+        val maxSide = maxOf(source.width, source.height)
+        if (maxSide <= maxSize) return source
+        val scale = maxSize.toFloat() / maxSide
         return Bitmap.createScaledBitmap(
             source,
             (source.width * scale).toInt().coerceAtLeast(1),

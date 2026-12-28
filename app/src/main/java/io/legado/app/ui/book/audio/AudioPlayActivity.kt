@@ -453,6 +453,13 @@ class AudioPlayActivity :
             AudioPlay.adjustProgress(p)
         }
         qualityUi.progressProvider = { AudioPlay.durChapterPos to AudioPlay.durAudioSize }
+        qualityUi.onProgressRestored = {
+            // 切换皮肤对齐两条进度后回填左侧时间/右侧总时长，避免停在初始 0:00
+            if (AudioPlay.durAudioSize > 0) {
+                binding.tvAllTime.text = AudioPlay.durAudioSize.toDurationTime()
+                if (!adjustProgress) binding.tvDurTime.text = AudioPlay.durChapterPos.toDurationTime()
+            }
+        }
         qualityUi.onTimerRefresh = { upTimerText() }
         qualityUi.playModeResId = AudioPlay.playMode.iconRes
         qualityUi.init()
@@ -794,8 +801,13 @@ class AudioPlayActivity :
         runOnUiThread {
             // 播放态即非加载态：缓存/预加载命中时上游可能不再发 upLoading(false)
             val showLoading = loading && AudioPlay.status != Status.PLAY
-            binding.progressLoading.visible(showLoading)
-            qualityUi.setLoading(showLoading)
+            if (qualityUi.isQuality()) {
+                // 新 UI：加载圈画在自建播放键内，不再驱动老 fab 槽里的 spinner，避免隐藏父内仍占帧
+                qualityUi.setLoading(showLoading)
+            } else {
+                binding.progressLoading.visible(showLoading)
+                qualityUi.setLoading(showLoading)
+            }
         }
     }
 }

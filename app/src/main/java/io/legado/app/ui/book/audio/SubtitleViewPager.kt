@@ -14,6 +14,10 @@ import kotlin.math.abs
  * 封面与完整字幕的分页容器：只有明确的横向滑动才会切页，
  * 竖向滑动交给字幕列表处理，避免轻微横移打断上下滚动。
  * ViewPager2 为 final 类，故用容器代理其触摸手势与分页接口。
+ *
+ * 手势走标准 ViewGroup 拦截链路（onInterceptTouchEvent + onTouchEvent）：
+ * 先放行 DOWN，MOVE 阶段判定方向；横向达标才拦截并让子 View 收到 CANCEL，
+ * 避免子 View（字幕列表 / 歌词 View）已持有触摸后容器在 dispatch 层抢不回手势。
  */
 class SubtitleViewPager @JvmOverloads constructor(
     context: Context,
@@ -25,12 +29,14 @@ class SubtitleViewPager @JvmOverloads constructor(
         isUserInputEnabled = false
     }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    // 横向切页阈值固定 36dp（px 按密度换算），不按触摸 slop 浮动，避免轻扫/误滑口径改变
     private val horizontalThreshold = 36f * context.resources.displayMetrics.density
     private var swipeAllowed = false
     private var downX = 0f
     private var downY = 0f
     private var deciding = true
-    private var swipeConsumed = false
+    /** 本手势已被容器接管（拦截了子 View 的触摸），后续 MOVE/UP 由 onTouchEvent 处理。 */
+    private var intercepted = false
 
     init {
         addView(viewPager)
@@ -75,44 +81,71 @@ class SubtitleViewPager @JvmOverloads constructor(
         viewPager.isUserInputEnabled = false
     }
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
+    /** 判定本次移动是否以横向为主且达到切页阈值；达标返回 true。 */
+    private fun isHorizontalSwipe(e: MotionEvent): Boolean {
+        val dx = e.x - downX
+        val dy = e.y - downY
+        val absX = abs(dx)
+        val absY = abs(dy)
+        // 纵向为主：本手势不再考虑左右切页，交还给子 View 滚动字幕
+        if (absY > touchSlop && absY >= absX * 1.1f) {
+            deciding = false
+            return false
+        }
+        return absX >= horizontalThreshold && absX > absY * 1.2f
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (!swipeAllowed) return super.onInterceptTouchEvent(e)
+        when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
+                downX = e.x
+                downY = e.y
                 deciding = true
-                swipeConsumed = false
+                intercepted = false
             }
-
             MotionEvent.ACTION_MOVE -> {
-                if (swipeConsumed) return true
-                if (swipeAllowed && deciding) {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    val absX = abs(dx)
-                    val absY = abs(dy)
-                    if (absY > touchSlop && absY >= absX * 1.1f) {
-                        // 竖向为主：本手势不再考虑左右切页，交给子View滚动字幕
-                        deciding = false
-                    } else if (absX >= horizontalThreshold && absX > absY * 1.2f) {
-                        deciding = false
-                        swipeConsumed = true
-                        cancelChildTouch()
-                        val target = currentItem + if (dx < 0f) 1 else -1
-                        if (target in 0..1) setCurrentItem(target, true)
-                        return true
-                    }
-                }
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                deciding = false
-                if (swipeConsumed) {
-                    swipeConsumed = false
+                if (deciding && !intercepted && isHorizontalSwipe(e)) {
+                    intercepted = true
+                    deciding = false
+                    cancelChildTouch()
                     return true
                 }
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                deciding = false
+                intercepted = false
+            }
         }
-        return super.dispatchTouchEvent(event)
+        return super.onInterceptTouchEvent(e)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!swipeAllowed) return super.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                deciding = true
+                intercepted = false
+                // 子 View 不消费 DOWN 时（新 UI 封面页无可滚子 View），由容器持有后续手势，
+                // 否则 MOVE 不会再回到容器，封面页横向滑动无法切页。
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (deciding && isHorizontalSwipe(e)) {
+                    deciding = false
+                    cancelChildTouch()
+                    val target = currentItem + if (e.x - downX < 0f) 1 else -1
+                    if (target in 0..1) setCurrentItem(target, true)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                deciding = false
+                intercepted = false
+            }
+        }
+        return true
     }
 }

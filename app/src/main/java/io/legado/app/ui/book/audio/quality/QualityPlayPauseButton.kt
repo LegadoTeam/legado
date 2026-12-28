@@ -106,7 +106,7 @@ class QualityPlayPauseButton @JvmOverloads constructor(
         paint.color = containerColor
         canvas.drawPath(containerPath, paint)
 
-        val iconScale = minOf(w, h) / 48f
+        val iconScale = minOf(w, h) / 42f
         buildIcon(iconScale, progress)
         paint.color = contentColor
         canvas.save()
@@ -116,9 +116,11 @@ class QualityPlayPauseButton @JvmOverloads constructor(
         canvas.restore()
 
         if (loading) {
-            val r = 28f * density
+            // 圈半径随当前按钮尺寸自适应：48dp 紧凑行与 72dp 两行态都不超出按钮轮廓
+            val stroke = 3f * density
+            val r = (minOf(w, h) / 2f - stroke - 2f * density).coerceAtLeast(4f * density)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f * density
+            paint.strokeWidth = stroke
             paint.strokeCap = Paint.Cap.BUTT
             paint.color = contentColor
             canvas.drawArc(cx - r, cy - r, cx + r, cy + r, loadingAngle, 90f, false, paint)

@@ -301,7 +301,7 @@
         <io.legado.app.ui.book.audio.quality.QualitySeekBar
             android:id="@+id/quality_progress"
             android:layout_width="match_parent"
-            android:layout_height="18dp"
+            android:layout_height="24dp"
             android:layout_marginStart="24dp"
             android:layout_marginTop="8dp"
             android:layout_marginEnd="24dp" />
@@ -348,7 +348,7 @@
             android:layout_marginEnd="8dp"
             android:layout_marginTop="8dp"
             android:layout_marginBottom="8dp"
-            android:gravity="center_vertical"
+            android:gravity="center"
             android:orientation="horizontal"
             android:visibility="gone" />
     </LinearLayout>

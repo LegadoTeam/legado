@@ -477,6 +477,8 @@ class AudioSubtitlePager(
                     setTextColor(if (active) base else ((base and 0x00FFFFFF) or (0x80 shl 24)))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                     setPadding(12.dpToPx(), 12.dpToPx(), 12.dpToPx(), 12.dpToPx())
+                    // 行高取 M3 titleLarge 角色行高比 28/22≈1.273（覆盖 XML 固定 lineSpacingExtra）
+                    setLineSpacing(0f, 28f / 22f)
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 } else {
                     // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动

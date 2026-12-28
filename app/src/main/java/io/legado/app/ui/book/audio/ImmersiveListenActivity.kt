@@ -479,6 +479,13 @@ class ImmersiveListenActivity :
             // 锚点无效（字幕未加载/停止态）时返回 0 上限，对齐逻辑据此跳过，不把进度清 0
             (if (anchor != null) paragraphPercent(anchor) else 0) to if (anchor != null) 100 else 0
         }
+        qualityUi.onProgressRestored = {
+            // 切换皮肤对齐两条进度后，按当前锚点回填左侧百分比文本，避免停在初始 0%
+            val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+            val percent = if (anchor != null) paragraphPercent(anchor) else 0
+            val percentText = "$percent%"
+            if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
+        }
         qualityUi.onTimerRefresh = { upTimerText() }
         qualityUi.playModeResId = ImmersiveListenState.playMode.iconRes
         qualityUi.init()
