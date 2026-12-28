@@ -617,7 +617,7 @@ class QualityUi(
             // 退出横屏：清掉左栏上的导航栏 inset 监听与残留底部 padding，避免竖屏复用
             left?.let {
                 ViewCompat.setOnApplyWindowInsetsListener(it, null)
-                it.setPaddingBottom(0)
+                it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, 0)
             }
         }
     }
