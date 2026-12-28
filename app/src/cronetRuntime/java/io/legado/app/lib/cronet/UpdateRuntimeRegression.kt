@@ -10,7 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.chromium.net.CronetEngine
 
 internal fun verifyUpdateRequests(engine: CronetEngine): String {
-    val stable = "legado_app_3.26122500_universal.apk"
+    val stable = "legado_app_3.26122500_universal_release.apk"
     val beta = "legado_app_3.26122500_universal_release_vc39001.apk"
     fun release(file: String, preview: Boolean) = """
         {"tag_name":"${if (preview) "beta" else "3.26122500"}",
@@ -50,12 +50,13 @@ internal fun verifyUpdateRequests(engine: CronetEngine): String {
                 val releases = AppUpdateGitHub.getLatestRelease(client)
                 check(releases.single().name == stable)
                 val info = checkNotNull(selectUpdateRelease(
-                    releases, AppVariant.OFFICIAL, "3.26122400", abis
+                    releases, AppVariant.BETA_RELEASE, "3.26122400", abis
                 )).toUpdateInfo()
+                check(!info.isBeta && info.fileName == stable)
                 check(info.updateLog == "Notes" && info.size == 1234L)
                 check(info.downloadUrl == "https://cdn.mgz.la/app/$stable")
                 check(info.mirrorDownloadUrl == "https://cdn.gigu.edu.kg/app/$stable")
-                check(info.alternateMirrorDownloadUrl == "https://cdn.mgz.edu.kg/app/$stable")
+                check(info.alternateMirrorDownloadUrl == "https://cdn.cgu.edu.kg/app/$stable")
                 check(info.backupDownloadUrl == "https://example.invalid/$stable")
 
                 val builds = AppUpdateGitHub.getBetaRelease(client)
@@ -64,6 +65,8 @@ internal fun verifyUpdateRequests(engine: CronetEngine): String {
                 )).toUpdateInfo(isBeta = true)
                 check(preview.isBeta && preview.fileName == beta)
                 check(preview.downloadUrl == "https://example.invalid/$beta")
+                check(preview.mirrorDownloadUrl == null && preview.alternateMirrorDownloadUrl == null)
+                check(preview.backupDownloadUrl == null)
             }
         }
         return "updates=stable,beta"

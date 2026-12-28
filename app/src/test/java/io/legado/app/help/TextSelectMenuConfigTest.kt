@@ -16,7 +16,7 @@ class TextSelectMenuConfigTest {
             config.bar
         )
         assertEquals(
-            listOf("dict", "search", "browser", "share", "processText"),
+            listOf("dict", "externalDict", "search", "browser", "share", "processText"),
             config.more
         )
     }
@@ -56,8 +56,14 @@ class TextSelectMenuConfigTest {
             more = listOf("share", "search", "browser", "replace", "bookmark", "aloud", "processText")
         ).normalized()
 
-        assertEquals(listOf("copy", "dict"), config.bar)
-        assertEquals(listOf("highlight", "aloudFromHere"), config.more.takeLast(2))
+        val savedBar = listOf("copy", "dict")
+        val savedMore = listOf("share", "search", "browser", "replace", "bookmark", "aloud", "processText")
+        assertEquals(savedBar, config.bar)
+        assertEquals(savedMore, config.more.take(savedMore.size))
+        assertEquals(
+            listOf("highlight", "aloudFromHere", "externalDict"),
+            config.more.takeLast(3)
+        )
     }
 
     @Test
@@ -66,8 +72,23 @@ class TextSelectMenuConfigTest {
             listOf("highlight", "bookmark", "replace", "dict", "search", "browser", "share", "processText"))
         val migrated = TextSelectMenuConfig.fromJson(original.toJson()).normalized()
         assertEquals(original.bar, migrated.bar)
-        assertEquals(original.more + "aloudFromHere", migrated.more)
+        assertEquals(original.more + listOf("aloudFromHere", "externalDict"), migrated.more)
+        assertEquals(1, (migrated.bar + migrated.more).count { it == "externalDict" })
         assertEquals(migrated, TextSelectMenuConfig.fromJson(migrated.toJson()).normalized())
+    }
+
+    @Test
+    fun normalizedAppendsExternalDictOnlyOnce() {
+        val legacy = TextSelectMenuConfig(
+            bar = listOf("replace", "copy", "bookmark", "highlight", "aloud", "aloudFromHere"),
+            more = listOf("dict", "search", "browser", "share", "processText")
+        )
+        val normalized = legacy.normalized()
+
+        assertEquals(legacy.bar, normalized.bar)
+        assertEquals(legacy.more + "externalDict", normalized.more)
+        assertEquals(1, (normalized.bar + normalized.more).count { it == "externalDict" })
+        assertEquals(normalized, normalized.normalized())
     }
 
     @Test

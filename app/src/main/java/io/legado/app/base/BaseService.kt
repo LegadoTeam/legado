@@ -68,8 +68,10 @@ abstract class BaseService : LifecycleService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         LogUtils.d(simpleName, "onTaskRemoved")
         super.onTaskRemoved(rootIntent)
-        stopSelf()
+        if (stopOnTaskRemoved) stopSelf()
     }
+
+    protected open val stopOnTaskRemoved: Boolean get() = true
 
     override fun onBind(intent: Intent): IBinder? {
         super.onBind(intent)

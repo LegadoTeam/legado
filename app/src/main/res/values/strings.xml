@@ -1173,6 +1173,12 @@
     <string name="reset">Reset</string>
     <string name="null_url">Null url</string>
     <string name="dict">dict</string>
+    <string name="external_dict">Dictionary Apps</string>
+    <string name="external_dict_empty">No dictionary apps available</string>
+    <string name="external_dict_direct_launch">Open default dictionary directly</string>
+    <string name="external_dict_direct_launch_desc">When off, tapping Dictionary Apps shows the app list; when on, uses the default dictionary app directly</string>
+    <string name="external_dict_default_app">Default dictionary app</string>
+    <string name="external_dict_auto_default">Automatic (first available)</string>
     <string name="unknown_error">unknown error</string>
     <string name="export_no_chapter_name">No export chapter names</string>
     <string name="autobackup_fail">Autobackup failed\n%s</string>
@@ -1228,8 +1234,12 @@
     <string name="double_page_horizontal">Tablet/Landscape Dual Page</string>
     <string name="open_in_browser">open in browser</string>
     <string name="download_from_github">Download from GitHub</string>
-    <string name="download_from_backup_cdn">Download from cdn.gigu.edu.kg</string>
-    <string name="download_from_second_cdn">Download from cdn.mgz.edu.kg</string>
+    <string name="update_download_no_space">Not enough storage space</string>
+    <string name="update_download_exists">File already exists</string>
+    <string name="update_download_storage">Storage unavailable</string>
+    <string name="update_download_size">Incorrect APK size</string>
+    <string name="download_from_backup_cdn">GIGU CDN</string>
+    <string name="download_from_second_cdn">CGU CDN</string>
     <string name="ignore_this_version">Ignore this version</string>
     <string name="copy_url">copy url</string>
     <string name="full_screen">full screen</string>

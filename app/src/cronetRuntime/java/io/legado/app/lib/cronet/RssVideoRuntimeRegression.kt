@@ -37,6 +37,7 @@ internal object RssVideoRuntimeRegression {
         val workers = Executors.newCachedThreadPool()
         val requests = ConcurrentLinkedQueue<String>()
         val failures = ConcurrentLinkedQueue<Throwable>()
+        val playlistCookie = "rssPlaylist=${server.localPort}"
         val origin = "http://127.0.0.1:${server.localPort}/rss-video"
         val source = RssSource(sourceUrl = origin, sourceName = "RSS video runtime",
             header = """{"X-Rss-Runtime":"native-required"}""")
@@ -47,7 +48,7 @@ internal object RssVideoRuntimeRegression {
                     if (!server.isClosed) failures.add(error)
                     break
                 }
-                workers.submit {
+                workers.submit handle@{
                     socket.use {
                         try {
                             socket.soTimeout = 15_000
@@ -59,7 +60,33 @@ internal object RssVideoRuntimeRegression {
                                 if (line.isEmpty()) break
                                 headers[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
                             }
-                            if (request.split(' ')[1] != "/rss-video/seek.mp4") return@submit
+                            val path = request.split(' ')[1]
+                            val slow = path == "/rss-video/slow.mp4"
+                            if (!slow && path != "/rss-video/seek.mp4") {
+                                val reply = when (path) {
+                                    "/rss-video/repeat.mp4" ->
+                                        "302 Found\r\nLocation: $origin/slow.mp4" to ""
+                                    "/rss-video/start/entry.m3u8" ->
+                                        "302 Found\r\nLocation: $origin/stream/index.m3u8" to ""
+                                    "/rss-video/stream/index.m3u8" ->
+                                        ("200 OK\r\nContent-Type: application/vnd.apple.mpegurl" +
+                                            "\r\nSet-Cookie: $playlistCookie") to
+                                            "#EXTM3U\n#EXTINF:4,\nchunk.m4s\n#EXT-X-ENDLIST\n"
+                                    "/rss-video/stream/chunk.m4s" -> {
+                                        check(headers["cookie"].orEmpty().split(';').any { it.trim() == playlistCookie }) {
+                                            "Missing cookie from redirected playlist directory"
+                                        }
+                                        "200 OK\r\nContent-Type: application/octet-stream" to "via-proxy"
+                                    }
+                                    else -> return@handle
+                                }
+                                check(headers["x-rss-runtime"] == "native-required") { "Bypassed proxy: $path" }
+                                val (status, text) = reply
+                                socket.getOutputStream().write(("HTTP/1.1 $status\r\n" +
+                                    "Cache-Control: no-store\r\nConnection: close\r\n" +
+                                    "Content-Length: ${text.length}\r\n\r\n$text").toByteArray(Charsets.US_ASCII))
+                                return@handle
+                            }
                             requests.add("${headers["range"] ?: "full"}; proxy=${headers["x-rss-runtime"]}")
                             if (headers["x-rss-runtime"] != "native-required") {
                                 throw VideoProxyBypass(headers["user-agent"])
@@ -71,6 +98,8 @@ internal object RssVideoRuntimeRegression {
                             val start = bounds?.groupValues?.get(1)?.toLong() ?: 0L
                             val end = minOf(bounds?.groupValues?.get(2)?.toLongOrNull() ?: size - 1, size - 1)
                             check(start in 0..end)
+                            // The user can seek twice before the previous response reaches WebView.
+                            if (slow) SystemClock.sleep(1300)
                             val output = socket.getOutputStream()
                             output.write(("HTTP/1.1 ${if (range == null) "200 OK" else "206 Partial Content"}\r\n" +
                                 "Content-Type: video/mp4\r\nAccept-Ranges: bytes\r\n" +
@@ -149,8 +178,7 @@ internal object RssVideoRuntimeRegression {
                 check(SystemClock.uptimeMillis() < setupDeadline) { "Video metadata unavailable: $state" }
                 SystemClock.sleep(200)
             }
-            for (target in listOf(0, 40, 10, 50)) {
-                evaluate(instrumentation, web, "v.currentTime=$target;v.play();")
+            fun awaitPlayback(target: Int, advance: Double = 0.8) {
                 val deadline = SystemClock.uptimeMillis() + 20_000
                 var firstFrame: JSONObject? = null
                 while (true) {
@@ -166,7 +194,7 @@ internal object RssVideoRuntimeRegression {
                         state.optInt("width") == 320 && state.optInt("height") == 240 &&
                         state.optString("pixel").contains(',')) {
                         if (firstFrame == null) firstFrame = state
-                        if (time - firstFrame.optDouble("time") >= 0.8 &&
+                        if (time - firstFrame.optDouble("time") >= advance &&
                             state.optString("pixel") != firstFrame.optString("pixel")) break
                     }
                     check(SystemClock.uptimeMillis() < deadline) {
@@ -175,15 +203,57 @@ internal object RssVideoRuntimeRegression {
                     SystemClock.sleep(200)
                 }
             }
+            for (target in listOf(0, 40, 10, 50)) {
+                evaluate(instrumentation, web, "v.currentTime=$target;v.play();")
+                awaitPlayback(target)
+            }
             check(requests.mapNotNull { it.substringAfter("bytes=", "").substringBefore('-').toLongOrNull() }
                 .filter { it > 0 }.distinct().size >= 2) { "Seeks did not exercise distinct nonzero ranges: $requests" }
-            File(report, "rss-video-passed.txt").writeText("RSS_VIDEO_SEEK_PASSED targets=0,40,10,50; ranges=$requests")
+            evaluate(instrumentation, web, "v.src='$origin/repeat.mp4';v.play();")
+            awaitPlayback(0)
+            val seeks = listOf(23, 40, 12, 29, 5, 35, 16, 44, 22, 38, 11, 47)
+            for (target in seeks) {
+                evaluate(instrumentation, web, "v.currentTime=$target;v.play();")
+                SystemClock.sleep(450)
+            }
+            awaitPlayback(seeks.last(), advance = 4.5)
+            verifyPlaylistRouting(instrumentation, web, origin)
+            check(failures.isEmpty()) { "Playlist fixture failed: ${failures.firstOrNull()}" }
+            File(report, "rss-video-passed.txt").writeText(
+                "RSS_VIDEO_SEEK_PASSED targets=0,40,10,50; repeat=12,47; " +
+                    "hls=redirect,m4s,cookie; ranges=$requests"
+            )
             return "passed"
         } finally {
             activity?.let { screen -> instrumentation.runOnMainSync { screen.finish() } }
             appDb.rssSourceDao.delete(source)
             server.close()
             workers.shutdownNow()
+        }
+    }
+
+    // Exercise the fetch() path without Range or a media Accept header. This checks
+    // routing, not decoding: the second response carries a text marker.
+    private fun verifyPlaylistRouting(instrumentation: Instrumentation, web: WebView, origin: String) {
+        evaluate(instrumentation, web, """
+            v.pause();
+            fetch('$origin/start/entry.m3u8').then(function(r) {
+                return r.text().then(function(text) {
+                    return fetch(new URL(text.split('\n')[2], r.url).href);
+                });
+            }).then(function(r) { return r.text(); })
+              .then(function(text) { v.__hls = text; })
+              .catch(function(e) { v.__hls = String(e); });
+        """.trimIndent())
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (true) {
+            val state = evaluate(instrumentation, web, "return JSON.stringify({result:v.__hls});")
+            if (state.has("result")) {
+                check(state.getString("result") == "via-proxy") { "Unexpected HLS result: $state" }
+                return
+            }
+            check(SystemClock.uptimeMillis() < deadline) { "Timed out loading redirected playlist" }
+            SystemClock.sleep(100)
         }
     }
 

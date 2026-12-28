@@ -105,7 +105,7 @@ class UpdateDialog() : BaseDialogFragment(R.layout.dialog_update) {
                     R.id.menu_ignore_version -> {
                         LocalConfig.ignoreUpdateVersion = arguments?.getString("newVersion")
                         toastOnUi(R.string.ignore_this_version)
-                        dismiss()
+                        dismissWithMenu()
                     }
                 }
                 return@setOnMenuItemClickListener true
@@ -142,8 +142,26 @@ class UpdateDialog() : BaseDialogFragment(R.layout.dialog_update) {
     private fun startDownload(url: String?) {
         val name = arguments?.getString("name")
         if (url.isNullOrBlank() || name.isNullOrBlank()) return
-        Download.start(requireContext(), url, name, isAppUpdate = true)
+        // 手动选择的线路只下载该地址，默认入口才按顺序切换 CDN。
+        val mirrors = if (!isBetaUpdate && url == arguments?.getString("url")) {
+            listOfNotNull(
+                arguments?.getString("mirrorUrl"),
+                arguments?.getString("alternateMirrorUrl")
+            )
+        } else {
+            emptyList()
+        }
+        Download.start(
+            requireContext(), url, name, isAppUpdate = true,
+            mirrors = mirrors, expectedSize = arguments?.getLong("size") ?: 0L
+        )
         toastOnUi(R.string.download_start)
+        dismissWithMenu()
+    }
+
+    private fun dismissWithMenu() {
+        // 先移除菜单窗口，再关闭它依附的更新对话框。
+        binding.toolBar.dismissPopupMenus()
         dismiss()
     }
 

@@ -259,7 +259,8 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             val updates = verifyUpdateRequests(engine)
             RssImageRuntimeRegression.verify(this)
             val rssVideo = RssVideoRuntimeRegression.verify(this)
-            return "$version; $bookSource; $updates; rssVideo=$rssVideo; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
+            CronetRedirectCancellationRegression.verify()
+            return "$version; $bookSource; $updates; rssVideo=$rssVideo; redirectCancel=manual,timeout; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
                 "dnsAttempts=$dnsAttempts; uid=${android.os.Process.myUid()}; " +
                 "webDav=authenticated,encoded-paths,cronet-first,on-off-on; " +
                 "firstInstallFailures=$firstInstallFailures; " +

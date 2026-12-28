@@ -26,4 +26,5 @@
     <string name="system_speech_punctuation_auto">自動</string>
     <string name="system_speech_punctuation_sentence">按句末標點</string>
     <string name="system_speech_punctuation_comma">按逗號和句末標點</string>
+    <string name="system_speech_punctuation_paragraph">按自然段</string>
 </resources>

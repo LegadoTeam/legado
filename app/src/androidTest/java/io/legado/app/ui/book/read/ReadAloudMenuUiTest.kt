@@ -620,7 +620,12 @@ class ReadAloudMenuUiTest {
         }
     }
 
-    @Test fun systemSpeechPunctuationUsesTheSettingsChoiceAndKeepsTheCrossPageHighlight() {
+    private fun withCrossPageSystemSpeech(
+        first: String,
+        option: Int,
+        value: String,
+        verify: (TTSReadAloudService, RecordingSpeech, UtteranceProgressListener) -> Unit
+    ) {
         prefs.edit().remove(PreferKey.systemSpeechPunctuation)
             .putBoolean(PreferKey.readAloudByPage, false).commit()
         val dialog = ReadAloudConfigDialog()
@@ -644,19 +649,21 @@ class ReadAloudMenuUiTest {
             fragment.scrollToPreference(PreferKey.systemSpeechPunctuation)
             punctuation.performClick()
         }
-        onView(withText(R.string.system_speech_punctuation_sentence)).inRoot(isDialog())
-            .check(matches(isDisplayed()))
-        screenshot("system-speech-punctuation-options")
-        onView(withText(R.string.system_speech_punctuation_sentence)).inRoot(isDialog()).perform(click())
-        assertEquals("sentence", prefs.getString(PreferKey.systemSpeechPunctuation, null))
-        scenario!!.onActivity { punctuation.performClick() }
-        onView(withText(R.string.system_speech_punctuation_comma)).inRoot(isDialog()).perform(click())
-        assertEquals("comma", prefs.getString(PreferKey.systemSpeechPunctuation, null))
+        if (value == "comma") {
+            onView(withText(R.string.system_speech_punctuation_sentence)).inRoot(isDialog())
+                .check(matches(isDisplayed()))
+            screenshot("system-speech-punctuation-options")
+            onView(withText(R.string.system_speech_punctuation_sentence)).inRoot(isDialog()).perform(click())
+            assertEquals("sentence", prefs.getString(PreferKey.systemSpeechPunctuation, null))
+            scenario!!.onActivity { punctuation.performClick() }
+        }
+        onView(withText(option)).inRoot(isDialog()).perform(click())
+        assertEquals(value, prefs.getString(PreferKey.systemSpeechPunctuation, null))
+        if (value == "paragraph") screenshot("system-speech-paragraph-selected")
         scenario!!.onActivity { dialog.dismissNow() }
 
-        val crossing = "跨页朗读仍然需要保留整段高亮".repeat(160)
         val file = checkNotNull(textFile)
-        file.writeText("先读，接着读。$crossing，读完了。\n下一自然段。")
+        file.writeText("$first\n下一自然段。")
         val fixture = checkNotNull(book)
         appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
             title = "Playback controls", start = 0L, end = file.length()))
@@ -668,7 +675,7 @@ class ReadAloudMenuUiTest {
         await("the configured speech fixture spans multiple rendered pages") {
             ReadBook.curTextChapter?.let { chapter ->
                 chapter.isCompleted && chapter.pageSize > 1 && chapter.paragraphs.any {
-                    it.text.contains("先读，接着读。") && it.firstLine.textPage !== it.lastLine.textPage
+                    it.text.contains(first) && it.firstLine.textPage !== it.lastLine.textPage
                 }
             } == true
         }
@@ -680,11 +687,43 @@ class ReadAloudMenuUiTest {
                 field("textToSpeech").set(service, recorder)
                 field("ttsInitFinish").setBoolean(service, true)
                 val chapter = checkNotNull(ReadBook.curTextChapter)
-                val paragraph = chapter.paragraphs.first { it.text.contains("先读，接着读。") }
-                val position = paragraph.chapterPosition + paragraph.text.indexOf("先读")
+                val paragraph = chapter.paragraphs.first { it.text.contains(first) }
+                val position = paragraph.chapterPosition + paragraph.text.indexOf(first)
                 val page = chapter.getPageIndexByCharIndex(position)
                 ReadAloud.play(activity, pageIndex = page, startPos = position - chapter.getReadLength(page))
             }
+            verify(service, recorder, field("ttsUtteranceListener").get(service) as UtteranceProgressListener)
+        } finally {
+            scenario!!.onActivity { service.clearTTS() }
+            recorder.shutdown()
+        }
+    }
+
+    @Test fun systemSpeechParagraphKeepsMultiSentenceQuotesAndParenthesesAcrossPages() {
+        val crossing = "括号里的内容，跨页也不断句。".repeat(160)
+        val first = "“Sentence one. (First aside. $crossing Second aside.) Sentence two.”"
+        assertTrue(first.length < TextToSpeech.getMaxSpeechInputLength())
+        withCrossPageSystemSpeech(
+            first, R.string.system_speech_punctuation_paragraph, "paragraph"
+        ) { _, recorder, _ ->
+            await("both natural paragraphs reach the speech engine") {
+                recorder.calls.lastOrNull()?.text?.trimStart() == "下一自然段。"
+            }
+            val calls = synchronized(recorder.calls) { recorder.calls.toList() }
+            assertEquals(2, calls.size)
+            assertEquals(first, calls.first().text)
+            assertEquals("下一自然段。", calls.last().text.trimStart())
+            assertTrue(calls.all { it.last })
+            assertEquals(calls.first().position + first.length + 1, calls.last().position)
+        }
+    }
+
+    @Test fun systemSpeechPunctuationUsesTheSettingsChoiceAndKeepsTheCrossPageHighlight() {
+        val crossing = "跨页朗读仍然需要保留整段高亮".repeat(160)
+        val first = "先读，接着读。$crossing，读完了。"
+        withCrossPageSystemSpeech(
+            first, R.string.system_speech_punctuation_comma, "comma"
+        ) { service, recorder, listener ->
             await("the chosen punctuation creates four utterances in the first paragraph") {
                 recorder.calls.size >= 5
             }
@@ -692,7 +731,6 @@ class ReadAloudMenuUiTest {
             assertEquals(listOf("先读，", "接着读。", "$crossing，", "读完了。"),
                 calls.take(4).map { it.text })
             assertEquals(listOf(false, false, false, true), calls.take(4).map { it.last })
-            val listener = field("ttsUtteranceListener").get(service) as UtteranceProgressListener
             val utterance = calls[2]
             val chapter = checkNotNull(ReadBook.curTextChapter)
             val nextPage = chapter.getPageIndexByCharIndex(utterance.position) + 1
@@ -721,9 +759,6 @@ class ReadAloudMenuUiTest {
             val resumed = recorder.calls.first()
             assertEquals(utterance.position, resumed.position)
             assertEquals(utterance.text, resumed.text)
-        } finally {
-            scenario!!.onActivity { service.clearTTS() }
-            recorder.shutdown()
         }
     }
 

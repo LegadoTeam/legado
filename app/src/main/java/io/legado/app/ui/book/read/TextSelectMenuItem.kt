@@ -16,6 +16,7 @@ enum class TextSelectMenuItem(val key: String, val menuId: Int?, val titleRes: I
     Aloud(TextSelectMenuConfig.KEY_ALOUD, R.id.menu_aloud, R.string.read_aloud),
     AloudFromHere(TextSelectMenuConfig.KEY_ALOUD_FROM_HERE, R.id.menu_aloud_from_here, R.string.read_aloud_from_here),
     Dict(TextSelectMenuConfig.KEY_DICT, R.id.menu_dict, R.string.dict),
+    ExternalDict(TextSelectMenuConfig.KEY_EXTERNAL_DICT, R.id.menu_external_dict, R.string.external_dict),
     Search(TextSelectMenuConfig.KEY_SEARCH, R.id.menu_search_content, R.string.search_content),
     Browser(TextSelectMenuConfig.KEY_BROWSER, R.id.menu_browser, R.string.browser),
     Share(TextSelectMenuConfig.KEY_SHARE, R.id.menu_share_str, R.string.share),

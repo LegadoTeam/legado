@@ -1169,6 +1169,12 @@
     <string name="reset">重置</string>
     <string name="null_url">URL 为空</string>
     <string name="dict">字典</string>
+    <string name="external_dict">应用辞典</string>
+    <string name="external_dict_empty">未找到可用的外部辞典应用</string>
+    <string name="external_dict_direct_launch">直接打开默认辞典</string>
+    <string name="external_dict_direct_launch_desc">关闭时点击「应用辞典」弹出应用列表；开启时直接打开默认应用辞典</string>
+    <string name="external_dict_default_app">默认应用辞典</string>
+    <string name="external_dict_auto_default">自动（第一个可用）</string>
     <string name="unknown_error">未知错误</string>
     <string name="autobackup_fail">自动备份失败\n%s</string>
     <string name="end">结束</string>
@@ -1225,8 +1231,12 @@
     <string name="double_page_horizontal">平板/横屏双页</string>
     <string name="open_in_browser">浏览器打开</string>
     <string name="download_from_github">GitHub 直链下载</string>
-    <string name="download_from_backup_cdn">从 cdn.gigu.edu.kg 下载</string>
-    <string name="download_from_second_cdn">从 cdn.mgz.edu.kg 下载</string>
+    <string name="update_download_no_space">存储空间不足</string>
+    <string name="update_download_exists">文件已存在</string>
+    <string name="update_download_storage">存储不可用</string>
+    <string name="update_download_size">安装包大小不符</string>
+    <string name="download_from_backup_cdn">GIGU CDN</string>
+    <string name="download_from_second_cdn">CGU CDN</string>
     <string name="ignore_this_version">忽略此版本</string>
     <string name="copy_url">拷贝 URL</string>
     <string name="full_screen">全屏</string>
