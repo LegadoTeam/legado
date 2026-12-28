@@ -1057,7 +1057,7 @@ class ImmersiveListenActivity :
                     })
                 }
             }
-            lyricViewX.invisible()
+            if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadWhenWide(view: View) {
                 if (subtitleKey != key) return
                 if (view.width <= 32.dpToPx()) {

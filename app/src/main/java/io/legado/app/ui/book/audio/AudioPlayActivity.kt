@@ -548,7 +548,7 @@ class AudioPlayActivity :
                 }
             }
             // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
-            lyricViewX.invisible()
+            if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadLyricWhenWide(view: View) {
                 if (oldLyric != lyric) return
                 // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.

@@ -74,6 +74,7 @@ class QualityUi(
     private var animator: ValueAnimator? = null
     private var animCurrentT = 0f
     private var orientationCoverAnimator: ValueAnimator? = null
+    private var subtitleChangeAnimator: ValueAnimator? = null
     private var bottomHideAnimator: ValueAnimator? = null
     private val bottomHandler = Handler(Looper.getMainLooper())
     private var coverPath: String? = null
@@ -431,18 +432,17 @@ class QualityUi(
         // 第一行顺序固定为「上一章 / 播放 / 下一章」，播放键来自 XML 已在中间
         moveTo(binding.ivSkipPrevious, row1, bigLp, 0)
         moveTo(binding.ivSkipNext, row1, nextLp)
-        // 第二行：统一 36dp 容器，按有效像素校准 padding，使各图标视觉尺寸一致
+        // 第二行：MD3 SmallAnimatedButton 规格（容器 36dp、有效图标 18dp）；
+        // 四个图标在 24dp viewport 内有效像素约 18/24，故统一 6dp padding → 24dp 图标框 → 18dp 有效像素
+        val iconPad = dp(6f)
         listOf(binding.ivTimer, binding.ivChapter, binding.ivPlayMode).forEach { v ->
             v.background = borderless()
+            v.setPadding(iconPad, iconPad, iconPad, iconPad)
         }
-        (binding.ivTimer as ImageView).setPadding(dp(7f), dp(7f), dp(7f), dp(7f))
-        (binding.ivChapter as ImageView).setPadding(dp(9f), dp(9f), dp(9f), dp(9f))
-        (binding.ivPlayMode as ImageView).setPadding(dp(9f), dp(9f), dp(9f), dp(9f))
         binding.tvSpeed.text = ""
         binding.tvSpeed.background = ContextCompat.getDrawable(activity, R.drawable.ic_md3_speed)?.mutate()
         binding.tvSpeed.backgroundTintList = ColorStateList.valueOf(vColor)
-        val padS = dp(11f)
-        binding.tvSpeed.setPadding(padS, padS, padS, padS)
+        binding.tvSpeed.setPadding(iconPad, iconPad, iconPad, iconPad)
         binding.tvSpeed.stateListAnimator = null
         // 定时图标保持老资源，目录用 MD3 Tune（切换经典）图标，播放模式保持老图标
         (binding.ivChapter as ImageView).setImageResource(R.drawable.ic_md3_tune)
@@ -604,15 +604,58 @@ class QualityUi(
     }
 
     fun setSubtitleLines(cur: String?, next: String?) {
+        // 换章中间态字幕会短暂清空，此时不重算几何，避免圆形上下闪
+        if (pager.isChapterSwitching) return
         val cb = pager.coverBinding
         val curBlank = cur.isNullOrBlank()
         val nextBlank = next.isNullOrBlank()
-        hasSubtitle = !(curBlank && nextBlank)
+        val newHasSub = !(curBlank && nextBlank)
+        val changed = newHasSub != hasSubtitle
+        hasSubtitle = newHasSub
         cb.qualitySubCurrent.text = cur.orEmpty()
         cb.qualitySubNext.text = next.orEmpty()
         if (quality && !animating) {
-            refreshQualityGeometry()
-            syncOrientation()
+            if (changed) animateCoverForSubtitleChange() else {
+                refreshQualityGeometry()
+                syncOrientation()
+            }
+        }
+    }
+
+    /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
+    private fun animateCoverForSubtitleChange() {
+        val root = coverPage ?: return
+        val w = root.width
+        val h = root.height
+        if (w <= 0 || h <= 0) return
+        val delta = measureBottomDelta(w)
+        val newPageH = h
+        val oldPageH = newPageH + delta
+        val (gFrom, _) = qualityGeom(newPageH, oldPageH, !hasSubtitle)
+        val (gTo, planTo) = qualityGeom(newPageH, oldPageH, hasSubtitle)
+        val cover = pager.coverBinding.ivCover
+        val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
+        val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        if (!landscapeSplit) applyQualityCoverGeometry(gTo)
+        applySubtitlePlan(planTo)
+        subtitleChangeAnimator?.cancel()
+        cover.translationY = dy0
+        cover.scaleX = s0
+        cover.scaleY = s0
+        subtitleChangeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val inv = 1f - (it.animatedValue as Float)
+                cover.translationY = dy0 * inv
+                cover.scaleX = 1f + (s0 - 1f) * inv
+                cover.scaleY = cover.scaleX
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = resetCoverMotion(cover)
+                override fun onAnimationCancel(animation: Animator) = resetCoverMotion(cover)
+            })
+            start()
         }
     }
 
@@ -911,6 +954,7 @@ class QualityUi(
     ) {
         animator?.cancel()
         orientationCoverAnimator?.cancel()
+        subtitleChangeAnimator?.cancel()
         val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
         val w = root?.width ?: 0
@@ -1022,7 +1066,8 @@ class QualityUi(
                 override fun onAnimationCancel(animation: Animator) {
                     animating = false
                     resetCoverMotion(cover)
-                    backdrop.settle(quality)
+                    // 动画被中断时归位可见性，避免新旧两套视图同时 VISIBLE 暴露老 UI
+                    setState(quality)
                 }
             })
         }
@@ -1203,6 +1248,7 @@ class QualityUi(
     fun prepareForSharedReturn() {
         animator?.cancel()
         orientationCoverAnimator?.cancel()
+        subtitleChangeAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
         animating = false
@@ -1223,6 +1269,7 @@ class QualityUi(
         seedJob?.cancel()
         animator?.cancel()
         orientationCoverAnimator?.cancel()
+        subtitleChangeAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
         backdrop.clearEffect()

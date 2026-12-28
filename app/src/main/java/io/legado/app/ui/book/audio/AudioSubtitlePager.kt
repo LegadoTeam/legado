@@ -323,6 +323,7 @@ class AudioSubtitlePager(
         get() = lines.isNotEmpty() && pager.currentItem == 1
 
     val hasSubtitleLines: Boolean get() = lines.isNotEmpty()
+    val isChapterSwitching: Boolean get() = chapterSwitching
 
     private fun noteUserActivity() {
         lastUserTouchAt = SystemClock.uptimeMillis()
