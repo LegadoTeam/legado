@@ -310,6 +310,8 @@ class AudioSubtitlePager(
     val isShowingSubtitleList: Boolean
         get() = lines.isNotEmpty() && pager.currentItem == 1
 
+    val hasSubtitleLines: Boolean get() = lines.isNotEmpty()
+
     private fun noteUserActivity() {
         lastUserTouchAt = SystemClock.uptimeMillis()
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)

@@ -23,6 +23,7 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnLayout
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
@@ -532,7 +533,10 @@ class QualityUi(
             cb.qualitySubNext.text = next
             cb.qualitySubNext.visibility = View.VISIBLE
         }
-        if (quality && !animating) refreshQualityGeometry()
+        if (quality && !animating) {
+            refreshQualityGeometry()
+            syncOrientation()
+        }
     }
 
     /** 老背景层保留 iv_bg；新背景层 quality_backdrop 盖在上面，动画期间连续过渡。 */
@@ -652,8 +656,8 @@ class QualityUi(
 
     private fun rootWidth(): Int = (binding.root as ConstraintLayout).width
 
-    private fun measureHeight(v: View, width: Int): Int {
-        if (v.visibility == View.GONE) return 0
+    private fun measureHeight(v: View, width: Int, force: Boolean = false): Int {
+        if (!force && v.visibility == View.GONE) return 0
         v.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -663,14 +667,14 @@ class QualityUi(
 
     /** 老 UI 底部高度：必须在按钮仍在老容器里时测量并缓存，绝不测空容器。 */
     private fun measureOldBottomH(width: Int): Int =
-        measureHeight(binding.tvSubTitle, width) +
-            measureHeight(binding.tvChapterIndex, width) +
-            measureHeight(binding.llPlayerProgress, width) +
-            measureHeight(binding.llPlayMenu, width)
+        measureHeight(binding.tvSubTitle, width, true) +
+            measureHeight(binding.tvChapterIndex, width, true) +
+            measureHeight(binding.llPlayerProgress, width, true) +
+            measureHeight(binding.llPlayMenu, width, true)
 
-    /** 新 UI 底部高度：章节行 + 进度条/时间/两行按钮。 */
+    /** 新 UI 底部高度：章节行 + 进度条/时间/两行按钮（force 保证切换前 GONE 时也能测准）。 */
     private fun measureNewBottomH(width: Int): Int =
-        measureHeight(binding.tvSubTitle, width) + measureHeight(binding.qualityBottom, width)
+        measureHeight(binding.tvSubTitle, width, true) + measureHeight(binding.qualityBottom, width, true)
 
     private fun measureBottomDelta(width: Int): Int =
         measureNewBottomH(width) - (if (cachedOldBottomH >= 0) cachedOldBottomH else measureOldBottomH(width))
@@ -681,17 +685,19 @@ class QualityUi(
     }
 
     /**
-     * 无字幕/空间不足阈值：只要缩小圆形不超过 20dp 就能放下两行字幕，就缩圆而不是隐藏字幕；
-     * 缺口超过阈值才按老 UI 规则隐藏字幕并让圆居中。
+     * 先缩圆再让字幕区吸收：按钮增高 delta 优先由圆形缩小承担（最多 20dp），
+     * 这样 delta≤20dp 时字幕区高度与老 UI 完全一致；剩余 delta 才由字幕区吸收，
+     * 字幕区仍不足 64dp 才隐藏两行字幕并按老 UI 规则让圆居中。
      */
     private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, Boolean> {
         val subMinH = dp(64f)
         val shrinkMax = dp(20f)
         if (hasSub) {
             val dOld = min(dp(260f), pageOldH)
-            val need = subMinH - (pageNewH - dOld)
-            if (need <= 0) return CoverGeom(dOld, 0) to true
-            if (need <= shrinkMax) return CoverGeom(dOld - need, 0) to true
+            val delta = measureBottomDelta(rootWidth()).coerceAtLeast(0)
+            val shrink = minOf(delta, shrinkMax)
+            val d = dOld - shrink
+            if (pageNewH - d >= subMinH) return CoverGeom(d, 0) to true
         }
         val d = min(dp(260f), pageNewH)
         return CoverGeom(d, (pageNewH - d) / 2) to false
@@ -886,25 +892,38 @@ class QualityUi(
 
     // ---------------- 横屏左封面 + 右全部字幕 ----------------
 
-    /** 横屏新 UI 启用左封面+右全部字幕；竖屏恢复两页 ViewPager。 */
+    /** 横屏新 UI 有字幕时左封面+右全部字幕；无字幕或竖屏保持单页圆形居中。 */
     fun syncOrientation() {
         val split = binding.root.findViewById<ViewGroup>(R.id.quality_land_split)
-        val land = quality && activity.resources.configuration.orientation ==
+        // 无字幕不切两栏，圆形直接按老 UI 规则全屏居中
+        val land = quality && hasSubtitle && pager.hasSubtitleLines &&
+            activity.resources.configuration.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
         if (land && split != null) {
             if (!landscapeSplit) {
+                // 先隐藏封面页，等左半宽度落定并算好圆形几何后再显示，消除首帧跳动
+                pager.coverBinding.root.visibility = View.INVISIBLE
                 pager.setLandscapeSplit(true, split)
                 landscapeSplit = true
                 binding.playerPager.visibility = View.GONE
                 split.visibility = View.VISIBLE
+                split.doOnLayout {
+                    if (!landscapeSplit) return@doOnLayout
+                    applyLandscapeCoverGeometry()
+                    pager.coverBinding.root.visibility = View.VISIBLE
+                }
+            } else {
+                applyLandscapeCoverGeometry()
             }
-            applyLandscapeCoverGeometry()
-            split.post { applyLandscapeCoverGeometry() }
         } else if (landscapeSplit) {
             pager.setLandscapeSplit(false)
             landscapeSplit = false
+            pager.coverBinding.root.visibility = View.VISIBLE
             binding.playerPager.visibility = View.VISIBLE
             split?.visibility = View.GONE
+            refreshQualityGeometry()
+        } else if (quality && !hasSubtitle) {
+            refreshQualityGeometry()
         }
     }
 
