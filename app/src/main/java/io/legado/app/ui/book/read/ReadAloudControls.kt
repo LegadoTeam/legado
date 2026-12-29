@@ -506,15 +506,18 @@ class ReadAloudControls(
         barWidth = target
         applyBarSize(target, barHeight)
         capsule.updateLayoutParams<FrameLayout.LayoutParams> { this.width = target }
-        // 收起成单封面时整体居中；展开带两个按钮时靠左、垂直居中
+        // 收起成单封面时整体居中；展开带两个按钮时靠左、垂直居中。
+        // 显隐与重力切换推迟到接近收圆的端点（progress < SETTLE_PROGRESS）：动画中途按钮宽度、
+        // 透明度、外框宽度连续插值，不在半程做离散重排，避免外框描边中途跳一下；终态仍 GONE 不占位。
         val collapse = 1f - progress
-        capsule.gravity = if (collapse > .5f) android.view.Gravity.CENTER
+        val settled = progress < SETTLE_PROGRESS
+        capsule.gravity = if (settled) android.view.Gravity.CENTER
             else android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
         val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
         val gap = (capsuleGap * progress).roundToInt()
-        // 收起态两个按钮 GONE 不占位，整组只剩封面，gravity=CENTER 才能把封面真正水平居中；
-        // 展开半程后再 VISIBLE，宽度/alpha/marginStart 仍按 progress 插值，不另起动画。
-        val showButtons = collapse <= .5f
+        // 收起终点两个按钮才 GONE 不占位，整组只剩封面，gravity=CENTER 把封面水平居中；
+        // 其余帧宽度/alpha/marginStart 仍按 progress 插值，不另起动画。
+        val showButtons = !settled
         binding.ivCapsulePause.visibility = if (showButtons) View.VISIBLE else View.GONE
         binding.ivCapsuleStop.visibility = if (showButtons) View.VISIBLE else View.GONE
         // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
@@ -965,6 +968,8 @@ private const val BAR_LEGACY_SHRINK = .74f
 private const val BAR_LEGACY_DIVISOR = 6f
 /** 最小宽度：再窄的话按比例算出的高度放不下胶囊里 20dp 的封面与按钮。 */
 private const val MIN_BAR_WIDTH = 120
+/** 胶囊收起/展开接近终点的进度阈值：低于该值才切换按钮显隐与居中重力，避免半程离散重排导致描边跳变。 */
+private const val SETTLE_PROGRESS = 0.12f
 /** 默认宽度 196dp，不把长条一路撑到 288dp。 */
 private const val DEFAULT_BAR_WIDTH = 196
 

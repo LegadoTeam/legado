@@ -534,10 +534,19 @@ class AudioPlayActivity :
         qualityUi.setCover(path, sourceOrigin)
     }
 
-    /** 归一化歌词入参：空白或缺席、以及字面量 "null"（忽略大小写）都按无歌词处理。 */
+    /** 判断一行/整段歌词是否为缺失占位：空白、或引号括号标点包裹的英文占位词（null/nil/none/undefined，忽略大小写）。 */
+    private fun isBlankLyricText(raw: String?): Boolean {
+        val t = raw.orEmpty().trim().trim(
+            '"', '\'', '“', '”', '‘', '’', '「', '」', ' ', '　',
+            '[', ']', '(', ')', '.', ',', '，', '。', '-', '—', ':', '：',
+        )
+        if (t.isEmpty()) return true
+        return t.lowercase() in setOf("null", "nil", "none", "undefined")
+    }
+
+    /** 归一化歌词入参：空白或缺席、以及英文占位词（null/nil/none/undefined，忽略大小写、忽略包裹标点）都按无歌词处理。 */
     private fun normalizeLyric(raw: String?): String? {
-        val t = raw?.trim().orEmpty()
-        return t.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        return raw?.takeUnless { isBlankLyricText(it) }
     }
 
     override fun upLyric(rawLyric: String?) {
@@ -564,11 +573,8 @@ class AudioPlayActivity :
             }
             // 结果已过期：新的换章流程会自己收尾
             if (oldLyric != lyric) return@launch
-            // 过滤空行与字面量 "null"：解析缺失文本的条目不能同时进列表与 LyricViewX
-            val lyricEntries = parsed.orEmpty().filter {
-                val t = it.text.orEmpty().trim()
-                t.isNotEmpty() && !t.equals("null", true)
-            }
+            // 过滤空行与缺失占位（null/nil/none/undefined）：解析出的无效条目不能同时进列表与 LyricViewX
+            val lyricEntries = parsed.orEmpty().filter { !isBlankLyricText(it.text) }
             // 本章没有时间轴：这时才退回封面页
             if (lyricEntries.isNullOrEmpty()) {
                 subtitlePager.setSubtitles(emptyList())
