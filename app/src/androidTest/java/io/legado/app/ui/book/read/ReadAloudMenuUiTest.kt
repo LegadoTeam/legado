@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.Observer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -36,6 +37,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.R
 import io.legado.app.constant.BookType
+import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
@@ -72,6 +74,7 @@ import io.legado.app.ui.book.read.config.ReadAloudConfigDialog
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextHtmlColumn
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
@@ -84,6 +87,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
+import io.legado.app.utils.eventObservable
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,24 +163,39 @@ class ReadAloudMenuUiTest {
         appDb.bookDao.insert(fixture)
         appDb.bookChapterDao.insert(BookChapter(bookUrl = fixture.bookUrl, url = "aloud-menu-chapter",
             title = "Playback controls", start = 0L, end = file.length()))
-        scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
-            .putExtra("bookUrl", fixture.bookUrl))
-        scenario!!.onActivity { activity ->
-            activity.supportFragmentManager.fragments.filterIsInstance<ClickActionConfigDialog>()
-                .forEach { it.view?.findViewById<View>(R.id.iv_close)?.performClick() }
+        // 排版完成后，阅读器还会同步一次朗读状态。等这一章同步完再操作播放控件。
+        val events = eventObservable<TextChapter>(EventBus.TEXT_CHAPTER_READY)
+        var readyChapter: TextChapter? = null
+        val observer = Observer<TextChapter> {
+            if (it.chapter.bookUrl == fixture.bookUrl) readyChapter = it
         }
-        await("reader content") {
-            ReadBook.book?.bookUrl == fixture.bookUrl && ReadBook.curTextChapter?.isCompleted == true &&
-                !it.findViewById<ReadView>(R.id.read_view).curPage.textPage.isMsgPage && it.bottomDialog == 0
+        instrumentation.runOnMainSync { events.observeForever(observer) }
+        try {
+            scenario = ActivityScenario.launch(Intent(context, ReadBookActivity::class.java)
+                .putExtra("bookUrl", fixture.bookUrl))
+            scenario!!.onActivity { activity ->
+                activity.supportFragmentManager.fragments.filterIsInstance<ClickActionConfigDialog>()
+                    .forEach { it.view?.findViewById<View>(R.id.iv_close)?.performClick() }
+            }
+            await("reader content") {
+                ReadBook.book?.bookUrl == fixture.bookUrl && readyChapter != null &&
+                    ReadBook.curTextChapter === readyChapter && readyChapter?.isCompleted == true &&
+                    !it.findViewById<ReadView>(R.id.read_view).curPage.textPage.isMsgPage && it.bottomDialog == 0
+            }
+        } finally {
+            instrumentation.runOnMainSync { events.removeObserver(observer) }
         }
     }
 
     @After fun tearDown() {
-        if (serviceStarted) {
-            context.stopService(Intent(context, TTSReadAloudService::class.java))
-            await("test service destroyed") { readAloudService() == null && !BaseReadAloudService.isRun }
-            if (!wasBatteryExempt) shell("dumpsys deviceidle whitelist -${context.packageName}")
+        // 模拟播放的用例也可能间接启动真实服务，先等它销毁再恢复静态标记。
+        if (serviceStarted || !savedRunning) {
+            val stopped = context.stopService(Intent(context, TTSReadAloudService::class.java))
+            if (serviceStarted || stopped) {
+                await("test service destroyed") { readAloudService() == null && !BaseReadAloudService.isRun }
+            }
         }
+        if (serviceStarted && !wasBatteryExempt) shell("dumpsys deviceidle whitelist -${context.packageName}")
         instrumentation.runOnMainSync {
             playbackFlag("isRun", savedRunning)
             playbackFlag("pause", savedPaused)
