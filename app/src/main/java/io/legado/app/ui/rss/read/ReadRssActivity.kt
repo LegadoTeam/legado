@@ -613,6 +613,8 @@ class ReadRssActivity :
     }
 
     inner class CustomWebViewClient : WebViewClient() {
+        @Volatile
+        private var videoSeeks = RssVideoSeekHistory()
 
         override fun shouldOverrideUrlLoading(
             view: WebView, request: WebResourceRequest
@@ -626,6 +628,7 @@ class ReadRssActivity :
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            videoSeeks = RssVideoSeekHistory()
             currentPageUrl = url
             if (needClearHistory) {
                 needClearHistory = false
@@ -702,12 +705,16 @@ class ReadRssActivity :
                     preloadUrl = nameUrl,
                 )
             ) {
-                return runBlocking(IO) { getProxiedResource(request) }
+                val seek = videoSeeks.record(url, request.method, request.requestHeaders)
+                return runBlocking(IO) { getProxiedResource(request, seek) }
             }
             return super.shouldInterceptRequest(view, request)
         }
 
-        private suspend fun getProxiedResource(request: WebResourceRequest): WebResourceResponse {
+        private suspend fun getProxiedResource(
+            request: WebResourceRequest,
+            seek: RssVideoSeekHistory.Seek?
+        ): WebResourceResponse {
             val url = request.url.toString()
             val sameOrigin = isSameOrigin(url)
             val sourceCookie = if (sameOrigin) {
@@ -753,7 +760,7 @@ class ReadRssActivity :
             return WebResourceResponse(
                 RssWebResourceProxy.mimeType(contentType) ?: "application/octet-stream",
                 RssWebResourceProxy.encoding(contentType) ?: "utf-8",
-                RssProxyResponseInputStream(response, body).also { it.releaseIfUnused(lifecycleScope) },
+                RssProxyResponseInputStream(response, body).also { it.releaseIfUnused(lifecycleScope, seek = seek) },
             ).also { webResponse ->
                 webResponse.setStatusCodeAndReasonPhrase(
                     response.code,

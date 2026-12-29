@@ -130,6 +130,50 @@ internal object RssWebResourceProxy {
         headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 }
 
+// Keep only the two most recent open MP4 ranges for this page. Record them before
+// dispatching to IO, since redirects and slow headers can reorder the responses.
+internal class RssVideoSeekHistory {
+    class Seek(val url: String, val offset: Long) {
+        @Volatile
+        var followed = false
+
+        @Volatile
+        var superseded = false
+    }
+
+    private var previous: Seek? = null
+    private var latest: Seek? = null
+
+    @Synchronized
+    fun record(url: String, method: String, headers: Map<String, String>?): Seek? {
+        if (method != "GET" || headers == null) return null
+        val range = headers.entries.firstOrNull { it.key.equals("Range", true) }?.value
+            ?: return null
+        val offset = OPEN_RANGE.matchEntire(range.trim())?.groupValues?.get(1)?.toLongOrNull()
+            ?: return null
+        if (!url.substringBefore('?').substringBefore('#').trimEnd('/').endsWith(".mp4", true)) {
+            return null
+        }
+        val dest = headers.entries.firstOrNull { it.key.equals("Sec-Fetch-Dest", true) }?.value
+        if (dest != null && !dest.equals("video", true)) return null
+
+        val last = latest
+        if (last != null && last.url == url && last.offset != offset) {
+            last.followed = true
+            // Retries and a jump back to the original offset don't count as a third seek.
+            previous?.takeIf { it.offset != offset }?.superseded = true
+            previous = last
+        } else {
+            previous = null
+        }
+        return Seek(url, offset).also { latest = it }
+    }
+
+    private companion object {
+        val OPEN_RANGE = Regex("bytes=(\\d+)-", RegexOption.IGNORE_CASE)
+    }
+}
+
 internal class RssProxyResponseInputStream(
     private val response: Response,
     body: ResponseBody,
@@ -145,7 +189,11 @@ internal class RssProxyResponseInputStream(
     // If the user seeks again before the headers arrive, WebView may discard the
     // entire response without ever reading or closing it. Start the grace period
     // after headers, and never time out a stream WebView has already taken.
-    fun releaseIfUnused(scope: CoroutineScope, graceMillis: Long = 4_000) {
+    fun releaseIfUnused(
+        scope: CoroutineScope,
+        graceMillis: Long = 4_000,
+        seek: RssVideoSeekHistory.Seek? = null,
+    ) {
         val request = response.request
         if (rangeStart == null || request.method != "GET" ||
             request.header("Range")?.trim()?.endsWith('-') != true
@@ -155,9 +203,17 @@ internal class RssProxyResponseInputStream(
             request.url.encodedPath.trimEnd('/').endsWith(".mp4", ignoreCase = true)
         if (!video) return
 
+        // Only shorten the wait if another seek was already pending when headers
+        // arrived. Keep the full grace period for startup and any single jump.
+        val pending = seek?.takeIf { it.followed && it.offset == rangeStart && rangeStart > 0 }
         cleanup = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             try {
-                delay(graceMillis)
+                if (pending != null && graceMillis > SEEK_GRACE_MILLIS) {
+                    delay(SEEK_GRACE_MILLIS)
+                    if (!pending.superseded) delay(graceMillis - SEEK_GRACE_MILLIS)
+                } else {
+                    delay(graceMillis)
+                }
             } finally {
                 if (state.compareAndSet(State.WAITING, State.CLOSED)) {
                     runCatching { closeResponse() }
@@ -245,6 +301,7 @@ internal class RssProxyResponseInputStream(
     }
 
     private companion object {
+        const val SEEK_GRACE_MILLIS = 1_500L
         val REQUEST_RANGE = Regex("bytes=(\\d+)-(\\d*)", RegexOption.IGNORE_CASE)
         val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
     }
