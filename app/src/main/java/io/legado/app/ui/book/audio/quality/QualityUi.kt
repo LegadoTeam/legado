@@ -1657,6 +1657,8 @@ class QualityUi(
         lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
         lp.verticalWeight = 0f
         cover.layoutParams = lp
+        // 约束链已被钉死的固定坐标 LP 覆盖，几何缓存作废；撤钉重挂链时 apply 必须强制写回锚点与权重，不能被相等早退挡掉
+        appliedGeom = null
         pinnedEnter = true
     }
 
