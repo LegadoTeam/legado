@@ -83,7 +83,6 @@ class ReadAloudControls(
     private var capsuleButtonSize = 0
     private var capsuleGap = 0
     private var capsuleCoverSize = 0
-    private var capsulePad = 0
     private var capsuleOpacity = 1f
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
@@ -200,14 +199,17 @@ class ReadAloudControls(
             bar.clipToOutline = false
             ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
             if (Build.VERSION.SDK_INT >= 28) {
-                val alpha = if (AppConfig.isNightTheme) 51 else 26
-                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
-                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
+                // 系统/MD3 默认口径：阴影色给不透明黑，spot/ambient 透明度由系统按 elevation
+                // 与主题 spotShadowAlpha/ambientShadowAlpha 自动计算（默认 spot≈19%、ambient≈4%）。
+                bar.setOutlineSpotShadowColor(Color.BLACK)
+                bar.setOutlineAmbientShadowColor(Color.BLACK)
             }
+            binding.ivCapsuleCover.borderWidth = 0
         } else {
             bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
             bar.outlineProvider = null
             ViewCompat.setElevation(bar, 0f)
+            binding.ivCapsuleCover.borderWidth = 2.dpToPx()
         }
     }
 
@@ -410,10 +412,9 @@ class ReadAloudControls(
             val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
             val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
-            capsulePad = pad
             capsuleCoverSize = cover
-            // 收起态外框是边长 = 高度的正方形，封面四周留对称缝，外圈为正圆
-            capsuleCollapsedWidth = height
+            // 收起态外框宽 = 封面直径 + 左右对称缝，封面靠 padding 天然居中，外圈为正圆
+            capsuleCollapsedWidth = cover + pad * 2
             capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
             capsuleButtonSize = button
             capsuleGap = gap
@@ -529,10 +530,6 @@ class ReadAloudControls(
         }
         // capsuleExpanded: 1=展开, 0=收起；collapse 反过来 1=收起, 0=展开
         val collapse = 1f - progress
-        // 收起态封面水平居中：展开贴左，收起按对称缝居中，两圆保持同心
-        binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
-            marginStart = (capsulePad * collapse).roundToInt()
-        }
         // 质感开启：收起过程封面等比放大到与外圈等大，外圈底色渐透；质感关闭：封面不放大、底色保留
         val quality = AppConfig.qualityVisual
         val coverScale = if (quality && capsuleCoverSize > 0) {

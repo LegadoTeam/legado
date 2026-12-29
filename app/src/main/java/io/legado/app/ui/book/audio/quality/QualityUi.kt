@@ -281,9 +281,8 @@ class QualityUi(
         addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
         pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
-        pager.onPageScrolled = { offset ->
-            binding.tvSubTitle.translationX = if (quality) -offset * binding.tvSubTitle.width else 0f
-        }
+        // 章名已搬进封面页，随封面页整体滑动，无需手动做 translationX 跟随
+        pager.onPageScrolled = { _ -> }
         pager.onPageChanged = { showingList ->
             showingSubtitleList = showingList
             applyChapterVisibility()
@@ -644,6 +643,7 @@ class QualityUi(
         applyChapterStyle(c)
         colors?.let { applyTimerStyle(it) }
         placeTimerInCover()
+        placeChapterInCover()
     }
 
     /** 新皮肤：定时气泡进封面页顶部（靠左、距顶 10dp），随封面页一起滑动；pager 顶部改贴标题栏。退出时按保存快照还原父容器与约束。 */
@@ -672,6 +672,20 @@ class QualityUi(
             pv.layoutParams = lp
         }
         refreshTimerBar()
+    }
+
+    /** 新皮肤：章名进封面页底部通栏，随封面页一起滑动；退出时按保存快照还原主链。横竖屏一致。 */
+    private fun placeChapterInCover() {
+        val coverRoot = pager.coverBinding.root as? ConstraintLayout ?: return
+        val chapterLp = ConstraintLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            startToStart = ConstraintSet.PARENT_ID
+            endToEnd = ConstraintSet.PARENT_ID
+            bottomToBottom = ConstraintSet.PARENT_ID
+        }
+        moveTo(binding.tvSubTitle, coverRoot, chapterLp)
     }
 
     /** 按气泡当前可见性与文本实测高度；不可见时占位清零，供几何避让计算。 */
@@ -816,31 +830,15 @@ class QualityUi(
 
     private fun applyChapterVisibility() {
         if (!quality) return
-        // 完整字幕页隐藏章名；封面页空标题用空格占位，保留一行高度，不 GONE 收起导致高度跳动
-        val visible = !showingSubtitleList
-        binding.tvSubTitle.visibility = if (visible) View.VISIBLE else View.GONE
-        if (visible && chapterText.isNullOrBlank()) binding.tvSubTitle.text = " "
-        applySubTitleLayout()
+        // 章名已进封面页：字幕页 root 不含章名，封面页恒显；空标题用空格占位保留一行高度，不 GONE 收起
+        binding.tvSubTitle.visibility = View.VISIBLE
+        if (chapterText.isNullOrBlank()) binding.tvSubTitle.text = " "
     }
 
     private fun applySubTitleLayout() {
+        if (quality) return // 章名已进封面页，约束由 placeChapterInCover 与几何函数维护，不再套主链 LP
         val orig = origSubTitleLp as? ConstraintLayout.LayoutParams ?: return
-        val showChapter = binding.tvSubTitle.visibility == View.VISIBLE
-        val lp = ConstraintLayout.LayoutParams(orig)
-        if (quality) {
-            lp.width = ConstraintLayout.LayoutParams.MATCH_PARENT
-            lp.startToStart = ConstraintSet.PARENT_ID
-            lp.endToStart = ConstraintLayout.LayoutParams.UNSET
-            lp.startToEnd = ConstraintLayout.LayoutParams.UNSET
-            lp.endToEnd = ConstraintSet.PARENT_ID
-            lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
-            lp.bottomToTop = if (showChapter) R.id.quality_bottom else ConstraintLayout.LayoutParams.UNSET
-            lp.bottomToBottom = if (showChapter) ConstraintLayout.LayoutParams.UNSET else R.id.quality_bottom
-            lp.horizontalWeight = 0f
-        }
-        if (binding.tvSubTitle.layoutParams !== lp && (quality || binding.tvSubTitle.layoutParams !== orig)) {
-            binding.tvSubTitle.layoutParams = if (quality) lp else orig
-        }
+        if (binding.tvSubTitle.layoutParams !== orig) binding.tvSubTitle.layoutParams = orig
     }
 
     private fun restoreSubTitleLayout() {
@@ -1114,9 +1112,9 @@ class QualityUi(
             measureHeight(binding.llPlayerProgress, width, true) +
             measureHeight(binding.llPlayMenu, width, true)
 
-    /** 新 UI 底部高度：章节行 + 进度条/时间/两行按钮（force 保证切换前 GONE 时也能测准）。 */
+    /** 新 UI 底部高度：进度条/时间/两行按钮（章名已进封面页，不计入主链底部高度）。 */
     private fun measureNewBottomH(width: Int): Int =
-        measureHeight(binding.tvSubTitle, width, true) + measureHeight(binding.qualityBottom, width, true)
+        measureHeight(binding.qualityBottom, width, true)
 
     private fun measureBottomDelta(width: Int): Int =
         measureNewBottomH(width) - (if (cachedOldBottomH >= 0) cachedOldBottomH else measureOldBottomH(width))
@@ -1201,8 +1199,7 @@ class QualityUi(
         }
         val target = when {
             !qualityMode -> R.id.tv_sub_title
-            binding.tvSubTitle.visibility == View.VISIBLE -> R.id.tv_sub_title
-            else -> R.id.quality_bottom
+            else -> R.id.quality_bottom // 章名已进封面页，主链 pager 底边直挂底部栏，翻页不再切边界
         }
         if (target == pagerBottomTarget) return
         if (!qualityMode) {
@@ -1241,17 +1238,17 @@ class QualityUi(
         lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
         when {
             g.landscapeSplit -> {
-                // 横屏有字幕：圆落左区，左区内垂直居中
+                // 横屏有字幕：圆落左区，左区内垂直居中；底边挂章名顶，章名在底部通栏
                 lp.startToStart = ConstraintSet.PARENT_ID
                 lp.endToStart = container.id
-                lp.bottomToBottom = ConstraintSet.PARENT_ID
+                lp.bottomToTop = binding.tvSubTitle.id
                 lp.verticalBias = 0.5f
             }
             g.visible -> {
-                // 竖屏有字幕：水平居中，圆在约束链分配的区间内垂直居中，不贴顶
+                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶（相对约束分空间），不挂 parent 底挤占字幕
                 lp.leftToLeft = ConstraintSet.PARENT_ID
                 lp.rightToRight = ConstraintSet.PARENT_ID
-                lp.bottomToBottom = ConstraintSet.PARENT_ID
+                lp.bottomToTop = container.id
                 lp.verticalBias = 0.5f
             }
             else -> {
@@ -1274,12 +1271,13 @@ class QualityUi(
             clp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
             when {
                 g.landscapeSplit -> {
-                    // 右区：贴圆右侧、占剩余宽；空间够垂直居中，紧张时置顶保证首行可见
+                    // 右区：贴圆右侧、占剩余宽；底边挂章名顶；空间够垂直居中，紧张时置顶保证首行可见
                     clp.width = 0
                     clp.startToEnd = cover.id
                     clp.endToEnd = ConstraintSet.PARENT_ID
                     clp.topToTop = ConstraintSet.PARENT_ID
-                    clp.bottomToBottom = if (g.topAlign) ConstraintLayout.LayoutParams.UNSET else ConstraintSet.PARENT_ID
+                    clp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+                    clp.bottomToTop = if (g.topAlign) ConstraintLayout.LayoutParams.UNSET else binding.tvSubTitle.id
                     clp.topMargin = 0
                     clp.bottomMargin = 0
                 }
@@ -1289,7 +1287,7 @@ class QualityUi(
                     clp.startToStart = ConstraintSet.PARENT_ID
                     clp.endToEnd = ConstraintSet.PARENT_ID
                     clp.topToBottom = cover.id
-                    clp.bottomToBottom = ConstraintSet.PARENT_ID
+                    clp.bottomToTop = binding.tvSubTitle.id
                     clp.topMargin = g.gapCoverSub
                     clp.bottomMargin = g.gapSubChapter
                 }
@@ -1299,6 +1297,17 @@ class QualityUi(
                 }
             }
             container.layoutParams = clp
+        }
+
+        // 章名：封面页底部通栏；竖屏有字幕时挂字幕容器底，横屏/无字幕贴底
+        (binding.tvSubTitle.layoutParams as? ConstraintLayout.LayoutParams)?.let { chp ->
+            chp.startToStart = ConstraintSet.PARENT_ID
+            chp.endToEnd = ConstraintSet.PARENT_ID
+            chp.bottomToBottom = ConstraintSet.PARENT_ID
+            chp.topToTop = ConstraintLayout.LayoutParams.UNSET
+            chp.topToBottom = if (g.visible && !g.landscapeSplit) container.id else ConstraintLayout.LayoutParams.UNSET
+            chp.bottomMargin = 0
+            binding.tvSubTitle.layoutParams = chp
         }
         appliedGeom = g
     }
