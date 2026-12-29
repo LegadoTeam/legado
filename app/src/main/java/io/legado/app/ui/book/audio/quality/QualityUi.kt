@@ -1435,7 +1435,7 @@ class QualityUi(
             visible = gTo.visible, landscapeSplit = gTo.landscapeSplit, topAlign = gTo.topAlign) else gTo
         val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
         val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
-        LogUtils.d(geomLogTag) { "coverAnim gFromReal top=${gFromReal.top} size=${gFromReal.size} gToReal top=${gToReal.top} size=${gToReal.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0" }
+        LogUtils.d(geomLogTag) { "coverAnim gFromReal top=${gFromReal.top} size=${gFromReal.size} gToReal top=${gToReal.top} size=${gToReal.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
         subtitleChangeAnimator?.cancel()
         cover.translationY = dy0
         cover.scaleX = s0
@@ -1528,8 +1528,9 @@ class QualityUi(
         }
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         val gToRaw = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
-        LogUtils.d(geomLogTag) { "geom hAfter=$hAfter delta=$deltaAfter newPageH=$newPageH oldPageH=$oldPageH gNew top=${gNew.top} size=${gNew.size} bottomH=${binding.qualityBottom.height}" }
+        LogUtils.d(geomLogTag) { "geom hAfter=$hAfter delta=$deltaAfter newPageH=$newPageH oldPageH=$oldPageH gNew top=${gNew.top} size=${gNew.size} plan=${planNew.currentLines}+${planNew.nextLines} bottomH=${binding.qualityBottom.height}" }
         applySubtitlePlan(planNew)
+        if (target) LogUtils.d(geomLogTag) { "planApplied ${geomAnchorDebug()}" }
         if (target) {
             applyQualityCoverGeometry(gNew)
             // 约束链落地位置与公式坐标不一致：强制解算一次，取引擎真实落点作为终点
@@ -1548,7 +1549,7 @@ class QualityUi(
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        LogUtils.d(geomLogTag) { "gTo top=${gTo.top} size=${gTo.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin" }
+        LogUtils.d(geomLogTag) { "gTo top=${gTo.top} size=${gTo.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin | ${geomAnchorDebug()}" }
         val fromOffsetY = startOffsetY ?: dy0
         val fromScale = startScale ?: s0
         if (target) {
@@ -1697,6 +1698,19 @@ class QualityUi(
         }
         settleHandler.post(settleRunnable!!)
         settleHandler.postDelayed(settleRunnable!!, 300L)
+    }
+
+    /** 临时排查：输出封面约束锚点（字幕容器/气泡）可见性、实测位置与 cover LP 约束，定位圆贴顶退化。 */
+    private fun geomAnchorDebug(): String {
+        val cb = pager.coverBinding
+        val container = cb.qualityTextContainer
+        val timer = binding.tvTimer
+        val cover = cb.ivCover
+        val lp = cover.layoutParams as? ConstraintLayout.LayoutParams
+        fun vis(v: View) = when (v.visibility) { View.VISIBLE -> "V"; View.INVISIBLE -> "I"; else -> "G" }
+        val lpStr = if (lp == null) "lp=null" else
+            "topToBottom=${lp.topToBottom}(timer=${timer.id}) bottomToTop=${lp.bottomToTop}(container=${container.id}) weight=${lp.verticalWeight} bias=${lp.verticalBias}"
+        return "anchor $lpStr | container ${vis(container)} top=${container.top} h=${container.height} | timer ${vis(timer)} top=${timer.top} h=${timer.height}"
     }
 
     /**
