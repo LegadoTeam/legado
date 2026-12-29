@@ -9,7 +9,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
-import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
@@ -48,7 +47,6 @@ class AudioSubtitlePager(
     var onSubtitleUserScroll: (() -> Unit)? = null
     /** 页面滑动进度回调（用于让章节名跟随页面一起滑入） */
     var onPageScrolled: ((Float) -> Unit)? = null
-    private var landscapeSplit = false
     private var lines: List<String> = emptyList()
     private var entryFlags: List<Boolean> = emptyList()
     private var activeIndex = -1
@@ -309,36 +307,6 @@ class AudioSubtitlePager(
         pager.setCurrentItem(0, true)
     }
 
-    /** 横屏新 UI：把封面页与完整字幕页并排放入左/右两半，禁用左右滑动。 */
-    fun setLandscapeSplit(enabled: Boolean, split: ViewGroup? = null) {
-        if (landscapeSplit == enabled) return
-        landscapeSplit = enabled
-        if (enabled) {
-            pager.adapter = null
-            pager.setSwipeAllowed(false)
-            subtitleBinding.tvSubtitleListTitle.visibility = View.GONE
-            (coverBinding.root.parent as? ViewGroup)?.removeView(coverBinding.root)
-            (subtitleBinding.root.parent as? ViewGroup)?.removeView(subtitleBinding.root)
-            if (split != null) {
-                val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                val left = split.findViewById<LinearLayout>(R.id.quality_land_left)
-                if (left != null) {
-                    // 左半竖列：封面页占满上部，控件组由 QualityUi 塞到底部
-                    left.addView(coverBinding.root, half)
-                } else {
-                    split.addView(coverBinding.root, half)
-                }
-                split.addView(subtitleBinding.root, LinearLayout.LayoutParams(half))
-            }
-        } else {
-            (coverBinding.root.parent as? ViewGroup)?.removeView(coverBinding.root)
-            (subtitleBinding.root.parent as? ViewGroup)?.removeView(subtitleBinding.root)
-            pager.adapter = pagerAdapter
-            pager.setCurrentItem(0, false)
-            pager.setSwipeAllowed(lines.isNotEmpty())
-            subtitleBinding.tvSubtitleListTitle.visibility = if (qualityMode) View.GONE else View.VISIBLE
-        }
-    }
 
     val isShowingSubtitleList: Boolean
         get() = lines.isNotEmpty() && pager.currentItem == 1

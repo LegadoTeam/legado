@@ -268,14 +268,13 @@ class ImmersiveListenActivity :
         }
         finishingWithTransition = true
         val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
-        // 横屏分栏时封面常驻左半、与字幕并排可见，即便停在字幕页也保留封面共享元素动画；
-        // 只有竖屏停在完整字幕页、封面在屏外时才丢弃返回动画。
-        val onSubtitleList = subtitlePager.isShowingSubtitleList && !qualityUi.isLandscapeSplit()
+        // 停在完整字幕页时封面在屏外，丢弃返回动画；停在封面页时保留原生共享元素返回动画。
+        val onSubtitleList = subtitlePager.isShowingSubtitleList
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
-        // 先取封面屏幕矩形，再做归位/拆栏：归位会把封面搬回竖屏老几何，
-        // 提前采样才能保留横屏左栏等当前真实落点，避免返回动画起点偏到竖屏位置。
+        // 先取封面屏幕矩形，再做归位：归位会把封面搬回老 UI 几何，
+        // 提前采样才能保留当前真实落点，避免返回动画起点偏到原位。
         val coverBounds = coverBoundsOnScreen()
         // 仅共享元素返回时做最小归位；无共享元素时保持新 UI 原样退出，与老 UI 动画一致
         if (usedCoverTransition) qualityUi.prepareForSharedReturn()
@@ -446,10 +445,18 @@ class ImmersiveListenActivity :
                 )
             )
         }
+        binding.tvTimer.setOnClickListener {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    BaseReadAloudService.timeMinute,
+                    BaseReadAloudService.chapterToStop,
+                )
+            )
+        }
         initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
         qualityUi.onPlayClick = { playButton() }
         qualityUi.onLongClickPlay = {
             clearPendingStart()
@@ -504,10 +511,6 @@ class ImmersiveListenActivity :
     }
 
     private fun showSpeedMenu(anchor: View = binding.tvSpeed) {
-        if (AppConfig.ttsFlowSys) {
-            toastOnUi(R.string.immersive_speed_follow_sys)
-            return
-        }
         speedControlPopup.showAsDropDown(anchor, 0, (-100).dpToPx(), Gravity.TOP)
     }
 
@@ -779,7 +782,10 @@ class ImmersiveListenActivity :
     private fun upChapterInfo() {
         val book = ReadBook.book ?: return
         val chapterSize = ReadBook.simulatedChapterSize
-        binding.tvSubTitle.text = ReadBook.curTextChapter?.chapter?.title ?: book.durChapterTitle
+        val chapterTitle = ReadBook.curTextChapter?.chapter?.title
+            ?: book.durChapterTitle
+            ?: getString(R.string.data_loading)
+        binding.tvSubTitle.text = chapterTitle
         if (chapterSize > 0) {
             binding.tvChapterIndex.text = getString(
                 R.string.immersive_chapter_progress,
@@ -794,9 +800,8 @@ class ImmersiveListenActivity :
         binding.ivSkipNext.isEnabled = ReadBook.durChapterIndex < chapterSize - 1
         binding.ivPlayMode.setImageResource(ImmersiveListenState.playMode.iconRes)
         if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(ImmersiveListenState.playMode.iconRes)
-        val chapterTitle = ReadBook.curTextChapter?.chapter?.title ?: book.durChapterTitle
         // 章节名原样展示，不再叠加「第 N 章」前缀；序号由 tvChapterIndex 单独承担
-        qualityUi.setChapter(chapterTitle.orEmpty())
+        qualityUi.setChapter(chapterTitle)
         refreshSubtitleAndProgress()
     }
 

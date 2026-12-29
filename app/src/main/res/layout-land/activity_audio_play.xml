@@ -79,25 +79,6 @@
         app:layout_constraintBottom_toTopOf="@+id/tv_sub_title"
         app:layout_constraintTop_toBottomOf="@id/tv_timer" />
 
-    <!-- 横屏新 UI：左半封面+控件竖列，右半全部字幕；封面页/字幕页运行时由 pager 塞入。 -->
-    <LinearLayout
-        android:id="@+id/quality_land_split"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:orientation="horizontal"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@+id/tv_sub_title"
-        app:layout_constraintTop_toBottomOf="@id/tv_timer">
-
-        <!-- 左半竖列：圆（占满上部）+ 进度条/时间/一行按钮（底部）；运行时装配。 -->
-        <LinearLayout
-            android:id="@+id/quality_land_left"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:orientation="vertical" />
-    </LinearLayout>
-
     <TextView
         android:id="@+id/tv_sub_title"
         android:layout_width="0dp"
@@ -320,9 +301,9 @@
             android:id="@+id/quality_progress"
             android:layout_width="match_parent"
             android:layout_height="24dp"
-            android:layout_marginStart="16dp"
+            android:layout_marginStart="24dp"
             android:layout_marginTop="8dp"
-            android:layout_marginEnd="16dp" />
+            android:layout_marginEnd="24dp" />
 
         <LinearLayout
             android:id="@+id/quality_time_row"
@@ -330,14 +311,14 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp" />
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp" />
 
         <LinearLayout
             android:id="@+id/quality_row1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="16dp"
             android:gravity="center"
             android:orientation="horizontal">
 
@@ -352,22 +333,9 @@
             android:id="@+id/quality_row2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="8dp"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="16dp"
             android:gravity="center"
             android:orientation="horizontal" />
-
-        <!-- 紧凑一行：横屏或封面字幕全藏时，七个按钮单排；两行态隐藏。 -->
-        <LinearLayout
-            android:id="@+id/quality_row_compact"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="8dp"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:visibility="gone" />
     </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>

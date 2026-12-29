@@ -38,7 +38,6 @@ import io.legado.app.model.BookCover
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.ui.book.audio.quality.QualityScheme
 import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
@@ -80,6 +79,9 @@ class ReadAloudControls(
     private var capsuleExpandedWidth = 0
     private var capsuleButtonSize = 0
     private var capsuleGap = 0
+    private var capsuleCoverSize = 0
+    private var capsulePad = 0
+    private var capsuleOpacity = 1f
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: ValueAnimator? = null
@@ -174,14 +176,15 @@ class ReadAloudControls(
         }
     }
 
-    /** 质感视效开启时：胶囊整体改用 MD3 surfaceContainer 底色 + MD3 柔和阴影；封面外圈保持原样，不加边框。 */
+    /** 胶囊定死的中性容器底色：不随封面、不随用户强调色派生，只按日夜切换。 */
+    private val capsuleSurface: Int
+        get() = if (AppConfig.isNightTheme) 0xFF1B2020.toInt() else 0xFFF2F2F7.toInt()
+
+    /** 质感视效开启时：胶囊整体用定死的中性底色 + MD3 柔和阴影；封面外圈保持原样，不加边框。 */
     private fun applyCapsuleStyle() {
         val quality = AppConfig.qualityVisual
         if (quality) {
-            val surface = QualityScheme.build(
-                ThemeStore.accentColor(context),
-                AppConfig.isNightTheme,
-            ).surfaceContainer
+            val surface = capsuleSurface
             bar.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24.dpToPx().toFloat()
@@ -249,14 +252,12 @@ class ReadAloudControls(
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
         val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
+        capsuleOpacity = opacity
         val qualityBar = AppConfig.qualityVisual
-        val md3Surface = QualityScheme.build(
-            ThemeStore.accentColor(context),
-            AppConfig.isNightTheme,
-        ).surfaceContainer
         (bar.background.mutate() as GradientDrawable).apply {
             if (qualityBar) {
-                setColor(ColorUtils.withAlpha(md3Surface, opacity))
+                // 底色用不透明定死色，透明度交给收起动画按进度控制
+                setColor(capsuleSurface)
             } else {
                 setColor(ColorUtils.withAlpha(background, opacity))
                 setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
@@ -400,25 +401,29 @@ class ReadAloudControls(
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
-            val padding = scaled(4f)
-            val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
+            val pad = scaled(3f)
+            val cover = (height - pad * 2).coerceAtLeast(20.dpToPx())
             val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
-            capsuleCollapsedWidth = cover + padding * 2
-            capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
+            capsulePad = pad
+            capsuleCoverSize = cover
+            // 收起态外框是边长 = 高度的正方形，封面四周留对称缝，外圈为正圆
+            capsuleCollapsedWidth = height
+            capsuleExpandedWidth = cover + gap + button * 2 + gap
             capsuleButtonSize = button
             capsuleGap = gap
             capsule.updateLayoutParams<FrameLayout.LayoutParams> {
                 this.width = capsuleExpandedWidth
                 this.height = height
             }
-            capsule.setPadding(padding, 0, padding, 0)
+            capsule.setPadding(0, 0, 0, 0)
             binding.ivCapsuleCover.apply {
                 minimumWidth = 0
                 minimumHeight = 0
                 updateLayoutParams<LinearLayout.LayoutParams> {
                     this.width = cover
                     this.height = cover
+                    marginStart = 0
                 }
             }
             barHeight = height
@@ -493,6 +498,8 @@ class ReadAloudControls(
     private fun applyCapsuleExpansion() {
         if (!immersiveMode) return
         val progress = capsuleExpanded
+        // capsuleExpanded: 1=展开, 0=收起；collapse 反过来 1=收起, 0=展开
+        val collapse = 1f - progress
         val target = capsuleCollapsedWidth +
             ((capsuleExpandedWidth - capsuleCollapsedWidth) * progress).roundToInt()
         barWidth = target
@@ -516,6 +523,22 @@ class ReadAloudControls(
                 this.height = capsuleButtonSize
                 marginStart = gap
             }
+        }
+        // 收起态封面水平居中：展开贴左，收起按对称缝居中，两圆保持同心
+        binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
+            marginStart = (capsulePad * collapse).roundToInt()
+        }
+        // 质感开启：收起过程封面等比放大到与外圈等大，外圈底色渐透；质感关闭：封面不放大、底色保留
+        val quality = AppConfig.qualityVisual
+        val coverScale = if (quality && capsuleCoverSize > 0) {
+            1f + (barHeight.toFloat() / capsuleCoverSize - 1f) * collapse
+        } else 1f
+        binding.ivCapsuleCover.scaleX = coverScale
+        binding.ivCapsuleCover.scaleY = coverScale
+        if (quality) {
+            // 底色已是不透明定死色：仅质感开启时按收起进度压 drawable alpha；老分支颜色透明度由 setColor 承担，不重复叠
+            val bgAlpha = (progress * capsuleOpacity * 255).roundToInt()
+            (bar.background as? GradientDrawable)?.alpha = bgAlpha.coerceIn(0, 255)
         }
     }
 

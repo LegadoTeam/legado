@@ -338,18 +338,5 @@
             android:layout_marginBottom="16dp"
             android:gravity="center"
             android:orientation="horizontal" />
-
-        <!-- 紧凑一行：横屏或封面字幕全藏时，七个按钮单排；两行态隐藏。 -->
-        <LinearLayout
-            android:id="@+id/quality_row_compact"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginBottom="8dp"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:visibility="gone" />
     </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>

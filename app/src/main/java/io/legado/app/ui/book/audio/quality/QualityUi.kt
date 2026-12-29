@@ -4,9 +4,9 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -28,10 +28,8 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.doOnLayout
 import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
-import androidx.core.view.ViewCompat
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.Theme
@@ -39,11 +37,11 @@ import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.getToolbarTextColor
 import io.legado.app.ui.book.audio.AudioSubtitlePager
-import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.spToPx
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -87,7 +85,6 @@ class QualityUi(
     private var seedJob: Job? = null
     private var animator: ValueAnimator? = null
     private var animCurrentT = 0f
-    private var orientationCoverAnimator: ValueAnimator? = null
     private var subtitleChangeAnimator: ValueAnimator? = null
     private var subtitleTextAnimator: ValueAnimator? = null
     private var lastSubCur: String? = null
@@ -102,6 +99,7 @@ class QualityUi(
     private var quality = false
     private var animating = false
     private var bottomHidden = false
+    /** 歌词列表是否非空（有无字幕）；不看当前两句文本是否空行。空间挤掉字幕由 plan.show 单独判定。 */
     private var hasSubtitle = false
     private var chapterText: String? = null
     private var showingSubtitleList = false
@@ -112,8 +110,6 @@ class QualityUi(
     private var origCoverLp: ViewGroup.LayoutParams? = null
     private var origPagerLp: ViewGroup.LayoutParams? = null
     private var origSubTitleLp: ViewGroup.LayoutParams? = null
-    private var origSubParent: ViewGroup? = null
-    private var origSubIndex: Int = -1
     private var origTitleTextColor: Int = -1
     private var origSubTitleTextColor: Int = -1
     private var origNavIcon: Drawable? = null
@@ -132,9 +128,6 @@ class QualityUi(
     private var showSubtitleApplied: Boolean? = null
     private var topVeil: View? = null
     private var bottomVeil: View? = null
-    private var landscapeSplit = false
-    /** 紧凑一行：横屏或封面字幕全藏时，七个按钮单排；false 为竖屏两行。 */
-    private var compactControls = false
     /** 几何重排重入保护：布局回调/动画回调并发进入时直接跳过，避免同步递归栈溢出。 */
     private var geometryBusy = false
     /** 定时气泡实测高度（px）；为 0 表示气泡未占位。 */
@@ -143,11 +136,14 @@ class QualityUi(
     /** 气泡外缘与圆形外圈的纵向最小间距（px）；气泡居左、圆居中，横向已错开，纵向只留 6dp。 */
     private val timerGap get() = dp(6f)
 
-    /** 封面圆最大/最小直径（px）。 */
+    /** 封面圆最大直径（px）；宽度固定 260dp，高度随空间约束，圆按 min(宽,高) 裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
-    private val minCoverD get() = dp(120f)
     /** g1 顶边↔圆、g2 圆↔字幕、g3 字幕↔章名 的最小间隙（px），富余三段联动均分。 */
     private val minGap get() = dp(16f)
+
+    /** 是否横屏；几何与排布按此分叉，旋转后由布局回调 post 重算。 */
+    private val isLandscape: Boolean
+        get() = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     private data class CoverGeom(
         val size: Int,
@@ -155,6 +151,9 @@ class QualityUi(
         val gapTop: Int = 0,        // g1 顶边↔圆
         val gapCoverSub: Int = 0,   // g2 圆↔字幕
         val gapSubChapter: Int = 0, // g3 字幕↔章名
+        val visible: Boolean = false,   // 字幕块是否可见
+        val landscapeSplit: Boolean = false, // 横屏且字幕可见：圆左区、字幕右区
+        val topAlign: Boolean = false,  // 横屏字幕紧张：块置顶，避免第一行被居中挤出可视区
     )
 
     private val density get() = activity.resources.displayMetrics.density
@@ -311,22 +310,26 @@ class QualityUi(
     }
 
     private fun initTypography() {
-        fun sp(view: TextView, size: Float) {
-            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
-            view.includeFontPadding = false
-        }
-        // MD3 ReadAloudPlayerScreen.CoverPage: bodyLargeEmphasized(17sp Medium) + bodyMedium(16sp)
         val cb = pager.coverBinding
-        sp(cb.qualitySubCurrent, 17f)
-        sp(cb.qualitySubNext, 16f)
-        cb.qualitySubCurrent.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        cb.qualitySubCurrent.gravity = Gravity.START
-        cb.qualitySubNext.gravity = Gravity.START
-        cb.qualitySubCurrent.maxLines = 3
-        cb.qualitySubNext.maxLines = 3
-        // 行高取 M3 角色行高比：bodyLarge 24/16=1.5、bodyMedium 20/14≈1.429（行高比按 M3 角色，不除以自身字号）
-        cb.qualitySubCurrent.setLineSpacing(0f, 24f / 16f)
-        cb.qualitySubNext.setLineSpacing(0f, 20f / 14f)
+        // MD3 ReadAloudPlayerScreen.CoverPage: current=bodyLargeEmphasized(Medium), next=bodyMedium(Regular)。
+        // 行高取 M3 角色固定行高（em 相对字号）：bodyLarge 24/16=1.5、bodyMedium 20/14≈1.429。
+        // 字号在 17/16 基础上各低一档：current 16sp、next 15sp，先上真机看观感。
+        configureSubtitle(cb.qualitySubCurrent, 16f, 24f / 16f,
+            Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        configureSubtitle(cb.qualitySubNext, 15f, 20f / 14f, Typeface.DEFAULT)
+    }
+
+    /** 固定行高绝对值对齐 Compose：行高=字号×角色比；不用倍率乘 FontMetrics 自然行高，避免中文自然行高偏大将行盒二次撑松。 */
+    private fun configureSubtitle(v: TextView, fontSizeSp: Float, lineHeightRatio: Float, tf: Typeface) {
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
+        v.includeFontPadding = false
+        v.typeface = tf
+        v.gravity = Gravity.START
+        v.maxLines = 3
+        val fm = v.paint.fontMetrics
+        val natural = fm.descent - fm.ascent
+        val target = (fontSizeSp * lineHeightRatio).spToPx()
+        v.setLineSpacing(target - natural, 1f)
     }
 
     private fun withAlpha(argb: Int, alpha: Float): Int =
@@ -410,8 +413,6 @@ class QualityUi(
             normalizeIcon(src, iconTargetDp * 0.95f, iconBoxDp, resId != R.drawable.ic_play_mode_random)
         )
     }
-
-    fun isLandscapeSplit(): Boolean = landscapeSplit
 
     fun setCover(path: String?, sourceOrigin: String?) {
         coverPath = path
@@ -543,114 +544,34 @@ class QualityUi(
     }
 
     /**
-     * 按紧凑状态把七个按钮归位：
-     * 紧凑态（横屏 / 封面字幕全藏）单排进 quality_row_compact，顺序 定时·倍速·上一章·播放·下一章·模式·目录；
-     * 两行态回到 row1（上一章/播放/下一章）+ row2（定时/倍速/模式/目录）。
+     * 按钮归位到两行：row1（上一章/播放/下一章）+ row2（定时/倍速/模式/目录）。
      * 按钮固定 36/48dp 正方形，弹簧 spacer 只占间隙，按钮本身不吃权重。
      */
     private fun layoutControls() {
-        val compact = compactControls
         val row1 = binding.qualityRow1
         val row2 = binding.qualityRow2
-        val compactRow = binding.qualityRowCompact
-        if (compact) {
-            row1.visibility = View.GONE
-            row2.visibility = View.GONE
-            compactRow.visibility = View.VISIBLE
-            compactRow.removeAllViews()
-            // 紧凑一行：小按钮 42dp、播放键 54dp；按钮组居中，相邻用固定小间距（不再用弹簧把按钮顶到两端）
-            val smallLp = LinearLayout.LayoutParams(dp(42f), dp(42f))
-            val playLp = LinearLayout.LayoutParams(dp(54f), dp(54f))
-            val gapLp = LinearLayout.LayoutParams(dp(10f), dp(1f))
-            val order = listOf(
-                binding.ivTimer, binding.tvSpeed, binding.ivSkipPrevious,
-                binding.qualityPlay, binding.ivSkipNext, binding.ivPlayMode, binding.ivChapter,
-            )
-            order.forEachIndexed { i, v ->
-                if (i > 0) compactRow.addView(View(activity), gapLp)
-                val lp = if (v === binding.qualityPlay) playLp else smallLp
-                if (v === binding.qualityPlay) {
-                    reparent(v, compactRow, LinearLayout.LayoutParams(lp))
-                } else {
-                    moveTo(v, compactRow, LinearLayout.LayoutParams(lp))
-                }
-            }
-        } else {
-            compactRow.visibility = View.GONE
-            row1.visibility = View.VISIBLE
-            row2.visibility = View.VISIBLE
-            val bigLp = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply {
-                setMargins(dp(24f), 0, dp(24f), 0)
-                gravity = Gravity.CENTER
-            }
-            // row1 顺序：上一章 / 播放 / 下一章；播放键为新 UI 自建视图，不走老快照
-            reparent(binding.qualityPlay, row1, LinearLayout.LayoutParams(dp(72f), dp(72f)))
-            moveTo(binding.ivSkipPrevious, row1, bigLp, 0)
-            moveTo(binding.ivSkipNext, row1, LinearLayout.LayoutParams(bigLp))
-            val btnLp = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
-                setMargins(dp(14f), 0, dp(14f), 0)
-            }
-            listOf(binding.ivTimer, binding.tvSpeed, binding.ivPlayMode, binding.ivChapter).forEach {
-                moveTo(it, row2, LinearLayout.LayoutParams(btnLp))
-            }
-            // 老按钮已离开紧凑行，清掉残留弹簧占位
-            compactRow.removeAllViews()
+        row1.visibility = View.VISIBLE
+        row2.visibility = View.VISIBLE
+        val bigLp = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply {
+            setMargins(dp(24f), 0, dp(24f), 0)
+            gravity = Gravity.CENTER
+        }
+        // row1 顺序：上一章 / 播放 / 下一章；播放键为新 UI 自建视图，不走老快照
+        reparent(binding.qualityPlay, row1, LinearLayout.LayoutParams(dp(72f), dp(72f)))
+        moveTo(binding.ivSkipPrevious, row1, bigLp, 0)
+        moveTo(binding.ivSkipNext, row1, LinearLayout.LayoutParams(bigLp))
+        val btnLp = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
+            setMargins(dp(14f), 0, dp(14f), 0)
+        }
+        listOf(binding.ivTimer, binding.tvSpeed, binding.ivPlayMode, binding.ivChapter).forEach {
+            moveTo(it, row2, LinearLayout.LayoutParams(btnLp))
         }
     }
 
-    /** 仅改父容器，不走老 UI 快照还原；用于新 UI 自建控件组在通栏底部与横屏左栏之间搬运。 */
+    /** 仅改父容器，不走老 UI 快照还原；用于新 UI 自建控件组归位到底部两行。 */
     private fun reparent(v: View, target: ViewGroup, lp: ViewGroup.LayoutParams) {
         (v.parent as? ViewGroup)?.removeView(v)
         target.addView(v, lp)
-    }
-
-    /** 横屏把控件组（章节名/进度条/时间/按钮行）搬进左半竖列；退出横屏搬回通栏 qualityBottom 与原位。 */
-    private fun layoutLandscapeControls(intoLeft: Boolean) {
-        val split = binding.root.findViewById<ViewGroup>(R.id.quality_land_split) ?: return
-        val left = split.findViewById<LinearLayout>(R.id.quality_land_left)
-        val bottom = binding.qualityBottom
-        val matchLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-        if (intoLeft && left != null) {
-            // 章节名搬进左栏最顶，压在进度条上方；记录原父/原序便于退出还原
-            val sub = binding.tvSubTitle
-            (sub.parent as? ViewGroup)?.let { p ->
-                origSubParent = p
-                origSubIndex = p.indexOfChild(sub)
-            }
-            val subLp = LinearLayout.LayoutParams(matchLp)
-            (sub.parent as? ViewGroup)?.removeView(sub)
-            left.addView(sub, 0, subLp)
-            sub.gravity = Gravity.START
-            sub.setPadding(dp(16f), dp(4f), dp(16f), dp(6f))
-            reparent(binding.qualityProgress, left, matchLp)
-            reparent(binding.qualityTimeRow, left, LinearLayout.LayoutParams(matchLp))
-            reparent(binding.qualityRowCompact, left, LinearLayout.LayoutParams(matchLp))
-            // 横屏控件组在左栏底部：导航栏 inset 跟随左栏，避免三键导航遮住底部按钮
-            left.applyNavigationBarPadding()
-        } else {
-            // 章节名先还原回原父原序，再恢复约束布局参数与居中样式
-            val sub = binding.tvSubTitle
-            val p = origSubParent
-            if (p != null) {
-                (sub.parent as? ViewGroup)?.removeView(sub)
-                p.addView(sub, origSubIndex.coerceAtMost(p.childCount))
-                origSubTitleLp?.let { sub.layoutParams = it }
-            }
-            sub.gravity = Gravity.CENTER
-            sub.setPadding(dp(24f), dp(4f), dp(24f), dp(6f))
-            origSubParent = null
-            origSubIndex = -1
-            reparent(binding.qualityProgress, bottom, LinearLayout.LayoutParams(matchLp))
-            reparent(binding.qualityTimeRow, bottom, LinearLayout.LayoutParams(matchLp))
-            reparent(binding.qualityRowCompact, bottom, LinearLayout.LayoutParams(matchLp))
-            // 退出横屏：清掉左栏上的导航栏 inset 监听与残留底部 padding，避免竖屏复用
-            left?.let {
-                ViewCompat.setOnApplyWindowInsetsListener(it, null)
-                it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, 0)
-            }
-        }
     }
 
     /** 原位复用老按钮与老时间文本，仅改位置与样式；不新建副本。 */
@@ -832,16 +753,6 @@ class QualityUi(
         }
         restoreTimerStyle()
         restoreTopBarColor()
-        // 兜底：退出新 UI 时若章节名还留在横屏左栏，先搬回原父原序，避免老 UI 章节名缺失
-        val sub = binding.tvSubTitle
-        origSubParent?.let { p ->
-            if (sub.parent !== p) {
-                (sub.parent as? ViewGroup)?.removeView(sub)
-                p.addView(sub, origSubIndex.coerceAtMost(p.childCount))
-            }
-        }
-        origSubParent = null
-        origSubIndex = -1
         restoreSubTitleLayout()
         timerBarH = 0
     }
@@ -901,7 +812,7 @@ class QualityUi(
         if (quality) {
             binding.tvSubTitle.text = chapterText
             applyChapterVisibility()
-            if (!animating) refreshQualityGeometry()
+            if (!animating) refreshGeometryAnimated()
         }
     }
 
@@ -913,8 +824,6 @@ class QualityUi(
     }
 
     private fun applySubTitleLayout() {
-        // 横屏分栏时章节名已搬进左栏 LinearLayout，约束布局参数交由搬运逻辑管理，这里跳过避免覆盖
-        if (landscapeSplit) return
         val orig = origSubTitleLp as? ConstraintLayout.LayoutParams ?: return
         val showChapter = binding.tvSubTitle.visibility == View.VISIBLE
         val lp = ConstraintLayout.LayoutParams(orig)
@@ -943,9 +852,9 @@ class QualityUi(
         // 换章中间态字幕会短暂清空，此时不重算几何，避免圆形上下闪
         if (pager.isChapterSwitching) return
         val cb = pager.coverBinding
-        val curBlank = cur.isNullOrBlank()
-        val nextBlank = next.isNullOrBlank()
-        val newHasSub = !(curBlank && nextBlank)
+        // 有无字幕只看歌词列表是否非空：真没字幕，或空间被挤掉才算无字幕；
+        // 全篇空行/空格、当前两句暂时空都仍算有字幕，文本空只占位，不触发布局切换。
+        val newHasSub = pager.hasSubtitleLines
         val changed = newHasSub != hasSubtitle
         hasSubtitle = newHasSub
         val textChanged = cur != lastSubCur || next != lastSubNext
@@ -1019,49 +928,14 @@ class QualityUi(
     /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
     private fun animateCoverForSubtitleChange() {
         val root = coverPage ?: return
-        val w = root.width
-        val h = root.height
-        if (w <= 0 || h <= 0) return
-        val delta = measureBottomDelta(w)
-        val newPageH = availableCoverH(h)
+        if (root.width <= 0 || root.height <= 0) return
+        val delta = measureBottomDelta(root.width)
+        val newPageH = availableCoverH(root.height)
         val oldPageH = newPageH + delta
         val (gFrom, _) = qualityGeom(newPageH, oldPageH, !hasSubtitle)
-        var (gTo, planTo) = qualityGeom(newPageH, oldPageH, hasSubtitle)
-        // 字幕显隐切换可能横跨紧凑/两行态；控件组高度变了，重排后按新高度重算目标几何
-        // 竖屏一律两行；紧凑一行仅横屏分栏时启用。无字幕/字幕藏完不再强制压成一行。
-        val newCompact = landscapeSplit
-        if (newCompact != compactControls) {
-            compactControls = newCompact
-            layoutControls()
-            val delta2 = measureBottomDelta(w)
-            val nph2 = availableCoverH(h)
-            val oph2 = nph2 + delta2
-            gTo = qualityGeom(nph2, oph2, hasSubtitle).first
-        }
-        val cover = pager.coverBinding.ivCover
-        val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
-        val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        if (!landscapeSplit) applyQualityCoverGeometry(gTo)
+        val (gTo, planTo) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         applySubtitlePlan(planTo)
-        subtitleChangeAnimator?.cancel()
-        cover.translationY = dy0
-        cover.scaleX = s0
-        cover.scaleY = s0
-        subtitleChangeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-            addUpdateListener {
-                val inv = 1f - (it.animatedValue as Float)
-                cover.translationY = dy0 * inv
-                cover.scaleX = 1f + (s0 - 1f) * inv
-                cover.scaleY = cover.scaleX
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = resetCoverMotion(cover)
-                override fun onAnimationCancel(animation: Animator) = resetCoverMotion(cover)
-            })
-            start()
-        }
+        animateCoverGeometry(gFrom, gTo)
     }
 
     /** 老背景层保留 iv_bg；新背景层 quality_backdrop 盖在上面，动画期间连续过渡。 */
@@ -1204,11 +1078,7 @@ class QualityUi(
             refreshQualityGeometry()
             syncOrientation()
         } else {
-            layoutLandscapeControls(false)
-            pager.setLandscapeSplit(false)
-            landscapeSplit = false
             binding.playerPager.visibility = View.VISIBLE
-            binding.root.findViewById<View>(R.id.quality_land_split)?.visibility = View.GONE
             restoreCoverLayout()
             timerHiddenByList = false
         }
@@ -1256,9 +1126,9 @@ class QualityUi(
         return if (hasSub) CoverGeom(d, 0) else CoverGeom(d, (pageOldH - d) / 2)
     }
 
-    /** 字幕展示计划：从最下面一行逐行隐藏，至少 2 行，不足则全部隐藏。 */
+    /** 字幕展示计划：从最下面一行逐行隐藏；至少 1 行，不足则全部隐藏。 */
     private data class SubtitlePlan(val currentLines: Int, val nextLines: Int) {
-        val show: Boolean get() = currentLines + nextLines >= 2
+        val show: Boolean get() = currentLines + nextLines >= 1
     }
 
     /** 字幕块高（px）：行高对齐 MD3——当前段 24dp/行、下一段 22dp/行，两段间隔 8dp。 */
@@ -1273,43 +1143,48 @@ class QualityUi(
     private fun timerNeeded(): Int =
         if (timerBarH > 0) timerTopMargin + timerBarH + timerGap else 0
 
-    /** 封面分配区高度（气泡在 g1 段内占位，不预先刨出分配区）。 */
-    private fun availableCoverH(h: Int): Int = h.coerceAtLeast(minCoverD)
+    /** 封面分配区高度（气泡在 g1 段内占位，不预先刨出分配区；仅防 0，不设最小直径下限）。 */
+    private fun availableCoverH(h: Int): Int = h.coerceAtLeast(1)
 
     /**
-     * 纯函数几何：圆优先保最大 260dp，字幕逐档试探（3+3→…→2+0），
-     * g1/g2/g3 三间隙在 ≥16dp 前提下联动均分；藏完字幕仍不足才缩圆（最小 120dp）。
-     * g1 为顶边↔圆顶；气泡插在 g1 段内，气泡底↔圆顶不足 6dp 时把圆顶补足到避让下限。
-     * 同一台手机、同一状态下输入确定，圆直径与位置唯一确定。
+     * 纯函数几何：圆宽固定 260dp，高随分配区约束，圆按 min(宽,高) 裁切（两侧留空），不设最小直径。
+     * 横竖屏字幕逐档一致：降到 1+0 再全藏；藏完只显示居中圆。
+     * 字幕可见：竖屏圆贴 TAR（g1=0），富余在圆↔字幕(g2)、字幕↔章名(g3) 均分；横屏圆左区、字幕右区。
+     * 字幕不可见（无数据 / 全藏）：横竖屏一律水平垂直居中。气泡插在 g1 段内，不足 6dp 时补足避让下限。
+     * 同一台手机、同一状态下输入确定，圆尺寸与位置唯一确定。
      */
     private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, SubtitlePlan> {
-        val A = pageNewH.coerceAtLeast(minCoverD)
+        val A = pageNewH.coerceAtLeast(1)
         val needed = timerNeeded()
         if (hasSub) {
             for (plan in SUBTITLE_PLANS) {
                 val s = subtitleHeight(plan)
-                if (maxCoverD + s + 3 * minGap <= A) {
+                // 竖屏上下堆叠：圆高 + 字幕高 + 双间隙；横屏左右并排：纵向取圆高与字幕高的较大值
+                val needH = if (isLandscape) max(maxCoverD, s) + 2 * minGap else maxCoverD + s + 2 * minGap
+                if (needH <= A) {
                     val d = maxCoverD
-                    val free = A - d - s - 3 * minGap
-                    val extra = free / 3
-                    val rem = free - extra * 3
-                    val g1 = minGap + extra + rem
-                    val g2 = minGap + extra
+                    val free = A - d - s - 2 * minGap
+                    val extra = free / 2
+                    val rem = free - extra * 2
+                    val g1 = 0
+                    val g2 = minGap + extra + rem
                     val g3 = minGap + extra
                     val top = maxOf(g1, needed)
-                    return CoverGeom(d, top, g1, g2, g3) to plan
+                    // 横屏右区：块高接近可用高（上下余量不足）时置顶，保证首行可见，不居中裁切
+                    val topAlign = isLandscape && s >= A - minGap
+                    val geom = CoverGeom(d, top, g1, g2, g3, visible = true, landscapeSplit = isLandscape, topAlign = topAlign)
+                    return geom to plan
                 }
             }
             // 字幕全藏完：圆在分配区内居中，再按气泡避让下限补足
-            val d = maxCoverD.coerceIn(minCoverD, A)
+            val d = min(maxCoverD, A)
             val top = maxOf((A - d) / 2, needed)
-            return CoverGeom(d, top) to SubtitlePlan(0, 0)
+            return CoverGeom(d, top, visible = false) to SubtitlePlan(0, 0)
         }
-        // 无字幕：在当前新页分配区高 A 内排布——优先取最大 260dp；放得下且上下有空隙则垂直居中，
-        // A<260 放不下才缩到 A 撑满（富余 0 自然贴边），A≤120 取最小下限；气泡避让下限照常叠加。
-        val d = maxCoverD.coerceIn(minCoverD, A)
+        // 无字幕：分配区高 A 内居中——优先 260dp，A<260 随高收缩（无下限）；气泡避让下限照常叠加。
+        val d = min(maxCoverD, A)
         val top = maxOf((A - d) / 2, needed)
-        return CoverGeom(d, top) to SubtitlePlan(0, 0)
+        return CoverGeom(d, top, visible = false) to SubtitlePlan(0, 0)
     }
 
     private fun applySubtitlePlan(plan: SubtitlePlan) {
@@ -1323,9 +1198,10 @@ class QualityUi(
     }
 
     companion object {
+        /** 横竖屏一致：逐行降到 1+0，再不行全藏、圆居中。 */
         private val SUBTITLE_PLANS = listOf(
             SubtitlePlan(3, 3), SubtitlePlan(3, 2), SubtitlePlan(3, 1),
-            SubtitlePlan(3, 0), SubtitlePlan(2, 0),
+            SubtitlePlan(3, 0), SubtitlePlan(2, 0), SubtitlePlan(1, 0),
         )
     }
 
@@ -1358,25 +1234,82 @@ class QualityUi(
     private fun applyQualityCoverGeometry(g: CoverGeom) {
         if (appliedGeom == g) return
         val cover = pager.coverBinding.ivCover
+        val container = pager.coverBinding.qualityTextContainer
         val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
         val lp = ConstraintLayout.LayoutParams(src)
-        lp.width = g.size
+        // 宽保留 XML 260dp（不覆盖），高随分配区；圆由 CircleImageView 按 min(宽,高) 裁切，两侧留空
         lp.height = g.size
         lp.topMargin = g.top
         lp.bottomMargin = 0
-        lp.leftToLeft = ConstraintSet.PARENT_ID
-        lp.rightToRight = ConstraintSet.PARENT_ID
+        // 先清全部边约束，再按当前状态挂，避免残留上一方向/状态的约束
+        lp.leftToLeft = ConstraintLayout.LayoutParams.UNSET
+        lp.rightToRight = ConstraintLayout.LayoutParams.UNSET
+        lp.startToStart = ConstraintLayout.LayoutParams.UNSET
+        lp.endToEnd = ConstraintLayout.LayoutParams.UNSET
+        lp.startToEnd = ConstraintLayout.LayoutParams.UNSET
+        lp.endToStart = ConstraintLayout.LayoutParams.UNSET
         lp.topToTop = ConstraintSet.PARENT_ID
         lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
         lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
         lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
-        lp.verticalBias = 0f
+        when {
+            g.landscapeSplit -> {
+                // 横屏有字幕：圆落左区，左区内垂直居中
+                lp.startToStart = ConstraintSet.PARENT_ID
+                lp.endToStart = container.id
+                lp.bottomToBottom = ConstraintSet.PARENT_ID
+                lp.verticalBias = 0.5f
+            }
+            g.visible -> {
+                // 竖屏有字幕：水平居中，贴 TAR
+                lp.leftToLeft = ConstraintSet.PARENT_ID
+                lp.rightToRight = ConstraintSet.PARENT_ID
+                lp.verticalBias = 0f
+            }
+            else -> {
+                // 字幕不可见（无数据 / 全藏）：水平垂直居中，横屏也不留左区
+                lp.leftToLeft = ConstraintSet.PARENT_ID
+                lp.rightToRight = ConstraintSet.PARENT_ID
+                lp.bottomToBottom = ConstraintSet.PARENT_ID
+                lp.verticalBias = 0.5f
+            }
+        }
         cover.layoutParams = lp
-        // 字幕块按 g2/g3 间隙锚定：圆底↔字幕 g2、字幕↔章名 g3
-        val container = pager.coverBinding.qualityTextContainer
+
+        // 字幕块约束：横屏可见落右区；竖屏可见挂圆下方；不可见时 gone，约束不参与排布
         (container.layoutParams as? ConstraintLayout.LayoutParams)?.let { clp ->
-            clp.topMargin = g.gapCoverSub
-            clp.bottomMargin = g.gapSubChapter
+            clp.startToStart = ConstraintLayout.LayoutParams.UNSET
+            clp.endToEnd = ConstraintLayout.LayoutParams.UNSET
+            clp.startToEnd = ConstraintLayout.LayoutParams.UNSET
+            clp.endToStart = ConstraintLayout.LayoutParams.UNSET
+            clp.topToBottom = ConstraintLayout.LayoutParams.UNSET
+            clp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+            when {
+                g.landscapeSplit -> {
+                    // 右区：贴圆右侧、占剩余宽；空间够垂直居中，紧张时置顶保证首行可见
+                    clp.width = 0
+                    clp.startToEnd = cover.id
+                    clp.endToEnd = ConstraintSet.PARENT_ID
+                    clp.topToTop = ConstraintSet.PARENT_ID
+                    clp.bottomToBottom = if (g.topAlign) ConstraintLayout.LayoutParams.UNSET else ConstraintSet.PARENT_ID
+                    clp.topMargin = 0
+                    clp.bottomMargin = 0
+                }
+                g.visible -> {
+                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名
+                    clp.width = 0
+                    clp.startToStart = ConstraintSet.PARENT_ID
+                    clp.endToEnd = ConstraintSet.PARENT_ID
+                    clp.topToBottom = cover.id
+                    clp.bottomToBottom = ConstraintSet.PARENT_ID
+                    clp.topMargin = g.gapCoverSub
+                    clp.bottomMargin = g.gapSubChapter
+                }
+                else -> {
+                    clp.topMargin = 0
+                    clp.bottomMargin = 0
+                }
+            }
             container.layoutParams = clp
         }
         appliedGeom = g
@@ -1390,42 +1323,81 @@ class QualityUi(
         showSubtitleApplied = null
     }
 
+    private fun computeGeom(): Pair<CoverGeom, SubtitlePlan>? {
+        val root = coverPage ?: return null
+        if (root.width <= 0 || root.height <= 0) return null
+        refreshTimerBar()
+        val delta = measureBottomDelta(root.width)
+        val newPageH = availableCoverH(root.height)
+        val oldPageH = newPageH + delta
+        return qualityGeom(newPageH, oldPageH, hasSubtitle)
+    }
+
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) return
-        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
-        val w = root.width
-        val h = root.height
-        if (w <= 0 || h <= 0) return
         geometryBusy = true
         try {
-            refreshTimerBar()
-            var delta = measureBottomDelta(w)
-            var newPageH = availableCoverH(h)
-            var oldPageH = newPageH + delta
-            var (g, plan) = qualityGeom(newPageH, oldPageH, hasSubtitle)
-            // 紧凑态：仅横屏分栏；竖屏两行。无字幕/字幕藏完不再强制压成一行。
-            val newCompact = landscapeSplit
-            if (newCompact != compactControls) {
-                compactControls = newCompact
-                layoutControls()
-                delta = measureBottomDelta(w)
-                newPageH = availableCoverH(h)
-                oldPageH = newPageH + delta
-                val re = qualityGeom(newPageH, oldPageH, hasSubtitle)
-                g = re.first
-                plan = re.second
-            }
+            val (g, plan) = computeGeom() ?: return
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
-            if (landscapeSplit) applyLandscapeCoverGeometry()
         } finally {
             geometryBusy = false
         }
     }
 
+    /** 几何相对上次发生变化时，对圆做 320ms 位移/缩放过渡；一致则直接套用。 */
+    private fun refreshGeometryAnimated() {
+        if (animating || !quality || geometryBusy) return
+        val result = computeGeom() ?: return
+        val gTo = result.first
+        val gFrom = appliedGeom
+        geometryBusy = true
+        try {
+            if (gFrom != null && !sameGeom(gFrom, gTo)) {
+                animateCoverGeometry(gFrom, gTo)
+            } else {
+                applyQualityCoverGeometry(gTo)
+            }
+            applySubtitlePlan(result.second)
+        } finally {
+            geometryBusy = false
+        }
+    }
+
+    private fun sameGeom(a: CoverGeom, b: CoverGeom): Boolean =
+        a.size == b.size && a.top == b.top && a.visible == b.visible &&
+            a.landscapeSplit == b.landscapeSplit && a.topAlign == b.topAlign
+
+    /** 圆几何从 gFrom 平滑过渡到 gTo：translationY 补上下位移、scale 补直径差，结束归位。 */
+    private fun animateCoverGeometry(gFrom: CoverGeom, gTo: CoverGeom) {
+        val cover = pager.coverBinding.ivCover
+        val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
+        val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        applyQualityCoverGeometry(gTo)
+        subtitleChangeAnimator?.cancel()
+        cover.translationY = dy0
+        cover.scaleX = s0
+        cover.scaleY = s0
+        subtitleChangeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val inv = 1f - (it.animatedValue as Float)
+                cover.translationY = dy0 * inv
+                cover.scaleX = 1f + (s0 - 1f) * inv
+                cover.scaleY = cover.scaleX
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = resetCoverMotion(cover)
+                override fun onAnimationCancel(animation: Animator) = resetCoverMotion(cover)
+            })
+            start()
+        }
+    }
+
     /** 气泡显隐/文本变化后由 Activity 回调：重测气泡高并重排；关闭气泡时纯函数几何自动回原位。 */
     fun onTimerAppearanceChanged() {
-        refreshQualityGeometry()
+        refreshGeometryAnimated()
     }
 
     private fun animateTo(
@@ -1435,7 +1407,6 @@ class QualityUi(
         startScale: Float? = null,
     ) {
         animator?.cancel()
-        orientationCoverAnimator?.cancel()
         subtitleChangeAnimator?.cancel()
         val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
@@ -1484,7 +1455,7 @@ class QualityUi(
         }
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         val gTo = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
-        if (target && !landscapeSplit) applyQualityCoverGeometry(gNew)
+        if (target) applyQualityCoverGeometry(gNew)
         applySubtitlePlan(planNew)
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
@@ -1580,134 +1551,9 @@ class QualityUi(
 
     private var coverPage: ConstraintLayout? = null
 
-    // ---------------- 横屏左封面 + 右全部字幕 ----------------
-
-    /** 横屏新 UI 有字幕时左封面+右全部字幕；无字幕或竖屏保持单页圆形居中，切换时圆形做位置/尺寸过渡。 */
+    /** 横竖屏切换后刷新几何；不再做左右分栏，封面页/字幕页仍走 pager 上下堆叠。 */
     fun syncOrientation() {
-        val split = binding.root.findViewById<ViewGroup>(R.id.quality_land_split)
-        // 无字幕不切两栏，圆形直接按老 UI 规则全屏居中
-        val land = quality && hasSubtitle && pager.hasSubtitleLines &&
-            activity.resources.configuration.orientation ==
-            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        if (land && split != null && !landscapeSplit) {
-            val from = coverRectInParent()
-            pager.coverBinding.root.visibility = View.INVISIBLE
-            pager.setLandscapeSplit(true, split)
-            landscapeSplit = true
-            // 横屏恒紧凑一行，控件组搬进左半竖列底部
-            compactControls = true
-            layoutControls()
-            layoutLandscapeControls(true)
-            binding.playerPager.visibility = View.GONE
-            split.visibility = View.VISIBLE
-            // 可见性复位用 post 兜底：再次进横屏时 split 可能已 laid out，doOnLayout 不再回调，
-            // 只挂在 doOnLayout 里会让封面 root 一直卡在 INVISIBLE 而消失。
-            pager.coverBinding.root.post {
-                if (landscapeSplit) pager.coverBinding.root.visibility = View.VISIBLE
-            }
-            split.doOnLayout {
-                if (!landscapeSplit) return@doOnLayout
-                applyLandscapeCoverGeometry()
-                pager.coverBinding.root.visibility = View.VISIBLE
-                pager.coverBinding.ivCover.doOnLayout {
-                    if (!landscapeSplit) return@doOnLayout
-                    animateCoverFromRect(from)
-                }
-            }
-        } else if (land && split != null && landscapeSplit) {
-            applyLandscapeCoverGeometry()
-        } else if (landscapeSplit) {
-            val from = coverRectInParent()
-            layoutLandscapeControls(false)
-            pager.setLandscapeSplit(false)
-            landscapeSplit = false
-            pager.coverBinding.root.visibility = View.INVISIBLE
-            binding.playerPager.visibility = View.VISIBLE
-            split?.visibility = View.GONE
-            refreshQualityGeometry()
-            // post 兜底复位可见性：子 View 布局回调若不来，封面 root 不会卡在 INVISIBLE
-            pager.coverBinding.root.post {
-                if (!landscapeSplit && quality) pager.coverBinding.root.visibility = View.VISIBLE
-            }
-            pager.coverBinding.ivCover.doOnLayout {
-                if (landscapeSplit || !quality) return@doOnLayout
-                pager.coverBinding.root.visibility = View.VISIBLE
-                animateCoverFromRect(from)
-            }
-        } else if (quality && !hasSubtitle) {
-            refreshQualityGeometry()
-        }
-    }
-
-    private fun coverRectInParent(): RectF {
-        val cover = pager.coverBinding.ivCover
-        return RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
-    }
-
-    /** 两个圆形位置/尺寸之间做 320ms 补间，首帧即落在起点，无跳变。 */
-    private fun animateCoverFromRect(from: RectF) {
-        val cover = pager.coverBinding.ivCover
-        val to = RectF(cover.left.toFloat(), cover.top.toFloat(), cover.right.toFloat(), cover.bottom.toFloat())
-        val dx = from.centerX() - to.centerX()
-        val dy = from.centerY() - to.centerY()
-        val s = if (to.width() > 0f) from.width() / to.width() else 1f
-        orientationCoverAnimator?.cancel()
-        cover.translationX = dx
-        cover.translationY = dy
-        cover.scaleX = s
-        cover.scaleY = s
-        orientationCoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-            addUpdateListener {
-                val inv = 1f - (it.animatedValue as Float)
-                cover.translationX = dx * inv
-                cover.translationY = dy * inv
-                cover.scaleX = 1f + (s - 1f) * inv
-                cover.scaleY = cover.scaleX
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = resetCoverMotion(cover)
-                override fun onAnimationCancel(animation: Animator) = resetCoverMotion(cover)
-            })
-            start()
-        }
-    }
-
-    fun applyLandscapeSplit() = syncOrientation()
-
-    private fun applyLandscapeCoverGeometry() {
-        val page = pager.coverBinding.root
-        val w = page.width
-        val h = page.height
-        // 刚搬进左半时尚未测量，宽高为 0 时先返回，由 split/cover 的 doOnLayout 下一帧再触发，
-        // 不在此挂 doOnLayout 自回调，避免布局遍历中重入。
-        if (w <= 0 || h <= 0) return
-        if (geometryBusy) return
-        geometryBusy = true
-        try {
-            val d = minOf(min(dp(260f), w - dp(32f)), h - dp(32f)).coerceAtLeast(dp(120f))
-            val cover = pager.coverBinding.ivCover
-            val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
-            val lp = ConstraintLayout.LayoutParams(src)
-            lp.width = d
-            lp.height = d
-            lp.startToStart = ConstraintSet.PARENT_ID
-            lp.endToEnd = ConstraintSet.PARENT_ID
-            lp.topToTop = ConstraintSet.PARENT_ID
-            lp.bottomToBottom = ConstraintSet.PARENT_ID
-            lp.leftToLeft = ConstraintSet.PARENT_ID
-            lp.rightToRight = ConstraintSet.PARENT_ID
-            lp.topMargin = 0
-            lp.bottomMargin = 0
-            lp.marginStart = 0
-            lp.marginEnd = 0
-            lp.verticalBias = 0.5f
-            cover.layoutParams = lp
-            pager.coverBinding.qualityTextContainer.visibility = View.GONE
-        } finally {
-            geometryBusy = false
-        }
+        if (quality) refreshQualityGeometry()
     }
 
     // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
@@ -1720,15 +1566,17 @@ class QualityUi(
 
     fun onSubtitleUserScroll() {
         if (!quality || animating) return
-        // 只有完整字幕页（或横屏左右分栏）的用户滚动才隐藏底部栏；
+        // 只有完整字幕页的用户滚动才隐藏底部栏；
         // 圆形页拖动进度条会触发字幕列表 scrollToActive，不能误隐藏进度条与按钮
-        if (!showingSubtitleList && !landscapeSplit) return
-        bottomHandler.removeCallbacks(restoreBottom)
-        if (!bottomHidden) {
-            bottomHidden = true
-            animateBottomBar(visible = false)
-        }
-        bottomHandler.postDelayed(restoreBottom, 650L)
+        if (!showingSubtitleList) return
+        // [临时] 关闭完整字幕页底栏渐进隐藏与 650ms 自动恢复：底栏常显，pager 高度钉死，
+        // 避免底栏收/放导致列表高度变化、字幕锚点上下跳。需要恢复时去掉下面四行注释即可。
+        // bottomHandler.removeCallbacks(restoreBottom)
+        // if (!bottomHidden) {
+        //     bottomHidden = true
+        //     animateBottomBar(visible = false)
+        // }
+        // bottomHandler.postDelayed(restoreBottom, 650L)
     }
 
     private fun animateBottomBar(visible: Boolean) {
@@ -1766,7 +1614,6 @@ class QualityUi(
     /** 返回小圆形共享元素前调用：取消动画、归位封面与老 UI，保证转场采样到原矩形。 */
     fun prepareForSharedReturn() {
         animator?.cancel()
-        orientationCoverAnimator?.cancel()
         subtitleChangeAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
@@ -1776,20 +1623,12 @@ class QualityUi(
         // （释放 effect 只在 release() 退出页面时做）
         // 共享元素只需把圆形封面归位到老 UI 几何；不切换整个界面、不重建 ViewPager，
         // 这样跨窗口共享元素动画与老 UI 完全一致，也不会出现瞬间变回老 UI 或透亮帧
-        if (landscapeSplit) {
-            layoutLandscapeControls(false)
-            pager.setLandscapeSplit(false)
-            landscapeSplit = false
-            binding.playerPager.visibility = View.VISIBLE
-            binding.root.findViewById<View>(R.id.quality_land_split)?.visibility = View.GONE
-        }
         restoreCoverLayout()
     }
 
     fun release() {
         seedJob?.cancel()
         animator?.cancel()
-        orientationCoverAnimator?.cancel()
         subtitleChangeAnimator?.cancel()
         subtitleTextAnimator?.cancel()
         bottomHideAnimator?.cancel()

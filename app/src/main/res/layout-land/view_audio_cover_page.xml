@@ -16,7 +16,7 @@
         app:civ_border_color="@color/accent"
         app:civ_border_width="2dp"
         app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toStartOf="@+id/lyricViewX"
+        app:layout_constraintEnd_toStartOf="@+id/quality_text_container"
         app:layout_constraintHeight_max="260dp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
@@ -58,9 +58,8 @@
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/iv_cover"
-        app:layout_constraintVertical_bias="0.3">
+        app:layout_constraintStart_toEndOf="@+id/iv_cover"
+        app:layout_constraintTop_toTopOf="parent">
 
         <TextView
             android:id="@+id/quality_sub_current"
@@ -69,17 +68,17 @@
             android:ellipsize="end"
             android:maxLines="3"
             android:textColor="#FFFFFFFF"
-            android:textSize="17sp" />
+            android:textSize="16sp" />
 
         <TextView
             android:id="@+id/quality_sub_next"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="12dp"
             android:ellipsize="end"
             android:maxLines="3"
             android:textColor="#80FFFFFF"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

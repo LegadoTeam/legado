@@ -441,9 +441,18 @@ class AudioPlayActivity :
                 )
             )
         }
+        binding.tvTimer.setOnClickListener {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    AudioPlayService.timeMinute,
+                    AudioPlayService.chapterToStop,
+                    useEpisodes = true,
+                )
+            )
+        }
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls { qualityUi.isQuality() }
         binding.qualityBottom.applyNavigationBarPadding()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
         qualityUi.onPlayClick = { playButton() }
         qualityUi.onLongClickPlay = { AudioPlay.stop() }
         qualityUi.onSeekStart = { adjustProgress = true }
