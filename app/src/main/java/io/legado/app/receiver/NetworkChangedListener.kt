@@ -8,6 +8,8 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import splitties.systemservices.connectivityManager
 
@@ -18,6 +20,7 @@ import splitties.systemservices.connectivityManager
 class NetworkChangedListener(
     private val context: Context,
     private val includeDetailedChanges: Boolean = false,
+    private val includeLanChanges: Boolean = false,
 ) {
 
     var onNetworkChanged: (() -> Unit)? = null
@@ -52,11 +55,44 @@ class NetworkChangedListener(
         return@lazy null
     }
 
+    /**
+     * 默认网络被 VPN 占用时，继续跟踪底层 Wi-Fi/以太网地址变化。
+     */
+    private val lanRequest: NetworkRequest by lazy {
+        NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+    }
+
+    private val lanNetworkCallback: ConnectivityManager.NetworkCallback? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && includeLanChanges) {
+            return@lazy object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onNetworkChanged?.invoke()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    onNetworkChanged?.invoke()
+                }
+
+                override fun onLost(network: Network) {
+                    onNetworkChanged?.invoke()
+                }
+            }
+        }
+        return@lazy null
+    }
+
     @SuppressLint("MissingPermission", "UnspecifiedRegisterReceiverFlag")
     fun register() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             networkCallback?.let {
                 connectivityManager.registerDefaultNetworkCallback(it)
+            }
+            lanNetworkCallback?.let {
+                connectivityManager.registerNetworkCallback(lanRequest, it)
             }
         } else {
             receiver?.let {
@@ -68,6 +104,9 @@ class NetworkChangedListener(
     fun unRegister() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             networkCallback?.let {
+                connectivityManager.unregisterNetworkCallback(it)
+            }
+            lanNetworkCallback?.let {
                 connectivityManager.unregisterNetworkCallback(it)
             }
         } else {

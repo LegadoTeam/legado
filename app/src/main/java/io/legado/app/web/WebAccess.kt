@@ -20,8 +20,14 @@ internal class WebAccess(
     private val sourceProtection: () -> Boolean,
     private val token: () -> String? = { AppConfig.jsSourceApiToken },
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    private val allowedHosts: () -> Set<String> = {
+        if (address == WebAddresses.WILDCARD) {
+            WebAddresses.allowedHosts()
+        } else {
+            setOf(address, "localhost")
+        }
+    },
 ) {
-    private val hosts = if (address == "127.0.0.1") setOf(address, "localhost") else setOf(address)
     private val sessions = linkedMapOf<String, Long>()
     private val attempts = mutableMapOf<String, MutableList<Long>>()
     private var credential: String? = null
@@ -83,7 +89,7 @@ internal class WebAccess(
         val headers = session.headers
         val host = headers["host"]?.lowercase()
         val targetPort = if (socket) port + 1 else port
-        val name = hosts.firstOrNull { host == "$it:$targetPort" } ?: return forbidden()
+        val name = allowedHosts().firstOrNull { host == "$it:$targetPort" } ?: return forbidden()
         val origin = headers["origin"]
         if (origin != null && origin != "http://$name:$port" && origin != "https://$name:$port") {
             return forbidden()

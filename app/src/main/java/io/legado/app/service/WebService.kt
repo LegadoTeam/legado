@@ -3,7 +3,6 @@ package io.legado.app.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -31,6 +30,8 @@ import io.legado.app.utils.stopService
 import io.legado.app.utils.toastOnUi
 import io.legado.app.web.HttpServer
 import io.legado.app.web.WebAccess
+import io.legado.app.web.WebAddress
+import io.legado.app.web.WebAddresses
 import io.legado.app.web.WebSocketServer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,16 +42,15 @@ import splitties.systemservices.powerManager
 import splitties.systemservices.wifiManager
 import splitties.systemservices.notificationManager
 import java.io.IOException
-import java.net.Inet4Address
 
 class WebService : BaseService() {
 
     companion object {
         private const val TERMINAL_NOTIFICATION_DURATION = 4_500L
-        private const val LOOPBACK = "127.0.0.1"
 
         var isRun = false
         var hostAddress = ""
+        internal var addressList: List<WebAddress> = emptyList()
 
         fun start(context: Context) {
             context.startService<WebService>()
@@ -100,7 +100,7 @@ class WebService : BaseService() {
     private var stopping = false
     private var terminalStopJob: Job? = null
     private val networkChangedListener by lazy {
-        NetworkChangedListener(this, includeDetailedChanges = true)
+        NetworkChangedListener(this, includeDetailedChanges = true, includeLanChanges = true)
     }
 
     @SuppressLint("WakelockTimeout")
@@ -117,7 +117,12 @@ class WebService : BaseService() {
         networkChangedListener.onNetworkChanged = {
             lifecycleScope.launch {
                 val current = access ?: return@launch
-                if (!stopping && current.address != listenAddress()) upWebServer()
+                if (stopping) return@launch
+                if (current.address != listenAddress()) {
+                    upWebServer()
+                } else {
+                    updateAddresses()
+                }
             }
         }
         networkChangedListener.register()
@@ -157,6 +162,7 @@ class WebService : BaseService() {
         isRun = false
         stopServers()
         hostAddress = ""
+        addressList = emptyList()
         postEvent(EventBus.WEB_SERVICE, "")
         upTile(false)
     }
@@ -167,6 +173,7 @@ class WebService : BaseService() {
         stopServers()
         isRun = false
         hostAddress = ""
+        addressList = emptyList()
         postEvent(EventBus.WEB_SERVICE, "")
         upTile(false)
         val (builder, promoted) = createNotification(terminal = true)
@@ -197,17 +204,31 @@ class WebService : BaseService() {
     }
 
     private fun listenAddress(): String {
-        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, true)) return LOOPBACK
-        val network = connectivityManager.activeNetwork ?: return LOOPBACK
-        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return LOOPBACK
-        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-            !(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-        ) return LOOPBACK
-        return connectivityManager.getLinkProperties(network)?.linkAddresses
-            ?.map { it.address }
-            ?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
-            ?.hostAddress ?: LOOPBACK
+        val lanAccess = ServiceAutoStart.preferences(this)
+            .getBoolean(PreferKey.webLanAccess, true)
+        return if (lanAccess) WebAddresses.WILDCARD else WebAddresses.LOOPBACK
+    }
+
+    private fun localAddresses(): List<WebAddress> {
+        val urlOf = { address: String -> getString(R.string.http_ip, address, getPort()) }
+        if (listenAddress() != WebAddresses.WILDCARD) {
+            return listOf(WebAddress(urlOf(WebAddresses.LOOPBACK), primary = false))
+        }
+        return WebAddresses.list(connectivityManager, urlOf).ifEmpty {
+            listOf(WebAddress(urlOf(WebAddresses.LOOPBACK), primary = false))
+        }
+    }
+
+    private fun displayAddress(address: WebAddress): String =
+        if (address.primary) getString(R.string.web_primary_address, address.url) else address.url
+
+    private fun updateAddresses() {
+        val addresses = localAddresses()
+        addressList = addresses
+        hostAddress = addresses.firstOrNull()?.url.orEmpty()
+        notificationList = addresses.map { displayAddress(it) }.toMutableList()
+        postEvent(EventBus.WEB_SERVICE, hostAddress)
+        refreshForegroundNotification()
     }
 
     private fun upWebServer() {
@@ -226,11 +247,8 @@ class WebService : BaseService() {
         try {
             httpServer?.start()
             webSocketServer?.start(1000 * 30)
-            hostAddress = getString(R.string.http_ip, guard.address, guard.port)
-            notificationList = mutableListOf(hostAddress)
             isRun = true
-            postEvent(EventBus.WEB_SERVICE, hostAddress)
-            refreshForegroundNotification()
+            updateAddresses()
         } catch (error: IOException) {
             stopServers()
             toastOnUi(error.localizedMessage ?: "")

@@ -758,7 +758,7 @@
     <string name="js_source_api_token_required_title">Require access token</string>
     <string name="js_source_api_token_required_summary">Protects MCP. When unified Web sign-in is off, this also protects selected Web APIs such as book source editing.</string>
     <string name="web_lan_access">Allow Web access on the LAN</string>
-    <string name="web_lan_summary">On by default when the Web service runs. Others on the same Wi-Fi or Ethernet network can view your bookshelf unless you enable unified Web sign-in. HTTP sends data in plain text. Use only trusted networks.</string>
+    <string name="web_lan_summary">On by default when the Web service runs. Any device that can reach this phone\'s network addresses can view your bookshelf unless you enable unified Web sign-in. HTTP sends data in plain text. Use only trusted networks.</string>
     <string name="web_auth_enabled">Unified Web sign-in</string>
     <string name="web_auth_summary">Off by default. Enable to require sign-in or a token for Web pages and APIs. Copy the current access token below to sign in.</string>
     <string name="web_session_minutes">Web session duration (minutes)</string>

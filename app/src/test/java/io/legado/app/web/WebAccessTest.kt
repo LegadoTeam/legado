@@ -189,4 +189,38 @@ class WebAccessTest {
         now = 60_000
         assertEquals(Status.REDIRECT_SEE_OTHER, login().status)
     }
+
+    @Test
+    fun `wildcard server accepts every local address and refreshes allowed hosts`() {
+        var hosts = setOf("192.168.1.20", "127.0.0.1", "localhost")
+        val web = WebAccess(
+            "0.0.0.0", 1122, 60, false,
+            sourceProtection = { false }, token = { "example" }, clock = { now },
+            allowedHosts = { hosts },
+        )
+        fun requestOn(host: String, origin: String? = null) =
+            request("/getBookshelf", extra = buildMap {
+                put("host", host)
+                if (origin != null) put("origin", origin)
+            })
+        assertNull(web.check(requestOn("192.168.1.20:1122")))
+        assertNull(web.check(requestOn("192.168.1.20:1122", "http://192.168.1.20:1122")))
+        assertNull(web.check(requestOn("127.0.0.1:1122")))
+        assertNull(web.check(requestOn("localhost:1122")))
+        assertEquals(Status.FORBIDDEN, web.check(requestOn("evil.example:1122"))?.status)
+        assertEquals(Status.FORBIDDEN, web.check(requestOn("192.168.1.20:1123"))?.status)
+        assertEquals(Status.FORBIDDEN, web.check(requestOn("192.168.1.20:1122", "http://evil.example:1122"))?.status)
+        assertEquals(Status.FORBIDDEN, web.check(requestOn("10.8.0.2:1122"))?.status)
+        hosts = hosts + "10.8.0.2"
+        assertNull(web.check(requestOn("10.8.0.2:1122")))
+        val socket = request(
+            "/rssSourceDebug",
+            extra = mapOf(
+                "host" to "192.168.1.20:1123",
+                "origin" to "http://192.168.1.20:1122",
+                "sec-websocket-protocol" to "legado",
+            ),
+        )
+        assertNull(web.check(socket, socket = true))
+    }
 }
