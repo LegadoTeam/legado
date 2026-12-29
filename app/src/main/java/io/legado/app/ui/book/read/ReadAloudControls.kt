@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -27,6 +28,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.TextViewCompat
 import io.legado.app.R
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
 import io.legado.app.help.CoverRotationController
@@ -802,6 +804,7 @@ class ReadAloudControls(
      * 然后立刻按当前角度续转，转速与原来一致。
      */
     fun onReturnSettled() {
+        logCoverState("CoverState settled")
         positionFrozen = false
         followingImmersive = false
         // 顺序很关键：先从当前角度把旋转续上，再重排位置；
@@ -811,12 +814,20 @@ class ReadAloudControls(
         if (immersiveMode) scheduleAutoCollapseAfterReturn()
     }
 
+    /** [QMDEBUG] 小封面（共享元素源视图）状态排查，仅打日志不改逻辑 */
+    private fun logCoverState(tag: String) {
+        val c = binding.ivCapsuleCover
+        AppLog.put("[QMDEBUG] $tag t=${SystemClock.elapsedRealtime()} cover=${c.width}x${c.height} vis=${c.visibility} " +
+            "alpha=${c.alpha} shown=${c.isShown} attached=${c.isAttachedToWindow} tn=${ViewCompat.getTransitionName(c)}")
+    }
+
     /**
      * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），这里只冻结位置。
      * 复旋与收起计时统一由落定（[onReturnSettled]）负责——它由过渡结束回调或兜底触发，
      * 不用固定时长去猜过渡什么时候走完。
      */
     fun onReturnFromImmersive() {
+        logCoverState("CoverState fromImmersive")
         transitionPending = false
         if (!immersiveMode) {
             resumeRotation()

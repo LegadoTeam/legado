@@ -299,7 +299,11 @@ class AudioPlayActivity :
                 AppConfig.qualityVisual = !item.isChecked
                 item.isChecked = AppConfig.qualityVisual
                 qualityUi.applyQualityMode(true)
-                if (!qualityUi.isQuality()) updateSpeed(AudioPlay.book?.getPlaySpeed() ?: 1.0f)
+                if (!qualityUi.isQuality()) {
+                    updateSpeed(AudioPlay.book?.getPlaySpeed() ?: 1.0f)
+                    upTimerText()
+                    upChapterInfo()
+                }
                 binding.titleBar.post { qualityUi.refreshTopBarColor() }
             }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
@@ -804,6 +808,26 @@ class AudioPlayActivity :
 
     override fun onSleepTimerChapter(count: Int) {
         AudioPlay.setChapterStop(count)
+    }
+
+    /** 按当前章节信息回填章名与序号行；切回老 UI 后主动调用，不依赖章节事件重发。 */
+    private fun upChapterInfo() {
+        val chapterTitle = AudioPlay.book?.durChapterTitle.orEmpty()
+        binding.tvSubTitle.text = chapterTitle
+        val chapterSize = AudioPlay.simulatedChapterSize
+        qualityUi.setChapter(chapterTitle)
+        if (chapterSize > 0) {
+            binding.tvChapterIndex.text = getString(
+                R.string.audio_chapter_progress,
+                AudioPlay.durChapterIndex + 1,
+                chapterSize,
+            )
+            if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
+        } else {
+            binding.tvChapterIndex.gone()
+        }
+        binding.ivSkipPrevious.isEnabled = AudioPlay.durChapterIndex > 0
+        binding.ivSkipNext.isEnabled = AudioPlay.durChapterIndex < chapterSize - 1
     }
 
     override fun upLoading(loading: Boolean) {

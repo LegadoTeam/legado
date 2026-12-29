@@ -135,6 +135,11 @@ class QualityUi(
     private var timerBarH = 0
     private val timerTopMargin get() = dp(10f)
 
+    /** 上一帧采用的合法页面高度与几何；切换/布局中间态底部栏未占位、pager 被测大时沿用上一帧。 */
+    private var lastValidRootH = 0
+    private var lastValidGeom: CoverGeom? = null
+    private var lastValidPlan: SubtitlePlan? = null
+
     /** 封面圆最大直径（px）；宽高同尺寸，按 min(宽,高) 内切裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
     /** g1 顶边↔圆、g2 圆↔字幕、g3 字幕↔章名 的最小间隙（px），富余三段联动均分。 */
@@ -719,6 +724,7 @@ class QualityUi(
 
     private fun exitQuality() {
         saved.entries.sortedBy { it.value.index }.forEach { (v, st) ->
+            val isTimer = v === binding.tvTimer
             (v.parent as? ViewGroup)?.removeView(v)
             st.parent.addView(v, st.index.coerceAtMost(st.parent.childCount), st.params)
             v.background = st.bg
@@ -728,13 +734,16 @@ class QualityUi(
                 v.imageTintList = st.imageTint
             }
             if (v is TextView) {
-                st.text?.let { v.text = it }
+                // 定时气泡是运行时状态视图：文本/可见性都交回 upTimerText 按服务当前值刷新，
+                // 不用进新 UI 前的快照覆盖（进入前可能 GONE，退出还原会把已开定时的气泡压没）。
+                if (!isTimer) st.text?.let { v.text = it }
                 st.textColor?.let { v.setTextColor(it) }
                 if (st.textSize > 0f) v.setTextSize(TypedValue.COMPLEX_UNIT_PX, st.textSize)
                 v.includeFontPadding = st.includeFontPadding
             }
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
-            v.visibility = st.visibility
+            if (!isTimer) v.visibility = st.visibility
+            AppLog.put("[QMDEBUG] QualityExit timer=$isTimer vis=${v.visibility} snapVis=${st.visibility} text=${(v as? TextView)?.text}")
         }
         saved.clear()
         // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
@@ -751,22 +760,20 @@ class QualityUi(
             }
         }
         origChildOrder.clear()
-        // 还原 tv_sub_title 老样式（文本由 Activity 的章节事件继续驱动）；
-        // 老 UI 该章节名行常驻可见，新 UI 下曾被按章节空/字幕列表页隐藏，退出时一并还原可见性，避免回老 UI 后章节名缺失。
+        // 还原 tv_sub_title 老样式；文本由 Activity 章节信息回填，可见性按老 UI 常驻，
+        // 不用进新 UI 前的快照压成 GONE，避免回老 UI 后章节名缺失。
         binding.tvSubTitle.apply {
             val st = savedSubTitle
             if (st != null) {
-                st.text?.let { text = it }
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, st.textSize)
                 st.textColor?.let { setTextColor(it) }
                 setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
                 maxLines = st.maxLines
                 gravity = st.gravity
                 includeFontPadding = st.includeFontPadding
-                visibility = st.visibility
-            } else {
-                visibility = View.VISIBLE
             }
+            visibility = View.VISIBLE
+            AppLog.put("[QMDEBUG] QualityExit chapter text=$text snapVis=${st?.visibility} vis=$visibility")
         }
         restoreTimerStyle()
         restoreTopBarColor()
@@ -880,18 +887,26 @@ class QualityUi(
         }
     }
 
-    /** MD3 封面字幕段切换：旧块淡出上移、新块淡入下移，400ms FastOutSlowIn，位移为块高 1/3。 */
+    /** MD3 封面字幕段切换：单容器串行，旧块淡出上移、新块淡入下移；400ms FastOutSlowIn，位移为字幕内容高 1/3。 */
     private fun animateSubtitleTextChange(cur: String?, next: String?) {
         val cb = pager.coverBinding
         val container = cb.qualityTextContainer
-        val h = container.height
-        if (h <= 0) {
-            cb.qualitySubCurrent.text = cur.orEmpty()
-            cb.qualitySubNext.text = next.orEmpty()
+        val curV = cb.qualitySubCurrent
+        val nextV = cb.qualitySubNext
+        // 位移基准取字幕内容高（可见段高度之和 + 14dp 段距），不按 0dp 容器的整段区域高，避免上弹幅度过大。
+        var contentH = 0
+        if (curV.visibility == View.VISIBLE) contentH += curV.height
+        if (nextV.visibility == View.VISIBLE) {
+            contentH += nextV.height
+            if (curV.visibility == View.VISIBLE) contentH += dp(14f)
+        }
+        if (contentH <= 0) {
+            curV.text = cur.orEmpty()
+            nextV.text = next.orEmpty()
             return
         }
+        val slide = contentH / 3f
         subtitleTextAnimator?.cancel()
-        val slide = h / 3f
         subtitleTextAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 400L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -905,8 +920,8 @@ class QualityUi(
                 } else {
                     if (!swapped) {
                         swapped = true
-                        cb.qualitySubCurrent.text = cur.orEmpty()
-                        cb.qualitySubNext.text = next.orEmpty()
+                        curV.text = cur.orEmpty()
+                        nextV.text = next.orEmpty()
                     }
                     val p = (t - 0.5f) / 0.5f
                     container.alpha = p
@@ -1336,11 +1351,36 @@ class QualityUi(
         val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return null
         if (root.width <= 0 || root.height <= 0) return null
         refreshTimerBar()
+        val stableH = stableRootHeight(root.height)
         val delta = measureBottomDelta(root.width)
-        val newPageH = availableCoverH(root.height)
+        val newPageH = availableCoverH(stableH)
         val oldPageH = newPageH + delta
-        return qualityGeom(newPageH, oldPageH, hasSubtitle)
+        // 中间态高度被钳制时沿用上一帧合法几何，避免公式把圆推到屏幕外，下一帧布局稳定后自动恢复。
+        val prevGeom = lastValidGeom
+        val prevPlan = lastValidPlan
+        if (stableH != root.height && prevGeom != null && prevPlan != null) {
+            AppLog.put("[QMDEBUG] QualityGeom clamp h=${root.height} prev=$lastValidRootH keep=${prevGeom.top}/${prevGeom.size}")
+            return prevGeom to prevPlan
+        }
+        val result = qualityGeom(newPageH, oldPageH, hasSubtitle)
+        lastValidRootH = stableH
+        lastValidGeom = result.first
+        lastValidPlan = result.second
+        return result
     }
+
+    /** 中间态高度钳制：较上一帧放大超限时返回上一帧合法高度，供落地帧与动画终点锚点共用。 */
+    private fun stableRootHeight(h: Int): Int {
+        if (lastValidRootH > 0 && h > heightCeiling(lastValidRootH)) {
+            AppLog.put("[QMDEBUG] QualityGeom clampH h=$h prev=$lastValidRootH")
+            return lastValidRootH
+        }
+        return h
+    }
+
+    /** 合法页面高度上限：较上一帧放大不超过 25% 且不少于 120dp，超出判为中间态测量值。 */
+    private fun heightCeiling(prevH: Int): Int =
+        max((prevH * 5) / 4, prevH + dp(120f))
 
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) {
@@ -1495,7 +1535,7 @@ class QualityUi(
         animating = true
         setState(target)
         // 终点几何在 setState 之后按新样式与新按钮位置重算，避免动画结束跳变
-        val hAfter = root.height
+        val hAfter = stableRootHeight(root.height)
         val deltaAfter = measureBottomDelta(w)
         val newPageH: Int
         val oldPageH: Int
