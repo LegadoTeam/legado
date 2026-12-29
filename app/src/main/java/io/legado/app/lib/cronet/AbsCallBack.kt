@@ -347,8 +347,8 @@ abstract class AbsCallBack(
             val contentLength = if (keepEncodingAffectedHeaders) {
                 responseInfo.allHeaders["Content-Length"]?.lastOrNull()
             } else null
-            val contentType = responseInfo.allHeaders["content-type"]?.lastOrNull()
-                ?: "text/plain; charset=\"utf-8\""
+            // Leave the charset unset so text readers can honor the page's own encoding.
+            val contentType = responseInfo.allHeaders["content-type"]?.lastOrNull() ?: "text/plain"
 
             val responseBody = bodySource?.let {
                 createResponseBody(
