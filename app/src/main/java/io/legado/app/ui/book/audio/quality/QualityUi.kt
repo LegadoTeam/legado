@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -30,6 +31,7 @@ import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
+import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.Theme
@@ -308,12 +310,11 @@ class QualityUi(
 
     private fun initTypography() {
         val cb = pager.coverBinding
-        // MD3 ReadAloudPlayerScreen.CoverPage: current=bodyLargeEmphasized(Medium), next=bodyMedium(Regular)。
-        // 行高取 M3 角色固定行高（em 相对字号）：bodyLarge 24/16=1.5、bodyMedium 20/14≈1.429。
-        // 字号在 17/16 基础上各低一档：current 16sp、next 15sp，先上真机看观感。
-        configureSubtitle(cb.qualitySubCurrent, 16f, 24f / 16f,
+        // MD3 CoverPage：current=bodyLarge(Medium) 17sp，next=bodyMedium(Regular) 14sp；两段段距 12dp。
+        // 行高取 M3 角色固定行高绝对值：bodyLarge 24、bodyMedium 20（比=行高/字号）。
+        configureSubtitle(cb.qualitySubCurrent, 17f, 24f / 17f,
             Typeface.create("sans-serif-medium", Typeface.NORMAL))
-        configureSubtitle(cb.qualitySubNext, 15f, 20f / 14f, Typeface.DEFAULT)
+        configureSubtitle(cb.qualitySubNext, 14f, 20f / 14f, Typeface.DEFAULT)
     }
 
     /** 固定行高绝对值对齐 Compose：行高=字号×角色比；不用倍率乘 FontMetrics 自然行高，避免中文自然行高偏大将行盒二次撑松。 */
@@ -1224,6 +1225,8 @@ class QualityUi(
         val lp = ConstraintLayout.LayoutParams(src)
         // 圆宽高/位置交约束链：宽 260、高 0dp 吃约束，CircleImageView 按 min(宽,高) 内切；代码不写直径与顶坐标
         lp.bottomMargin = 0
+        // 纵向权重默认清零：仅竖屏有字幕时按 圆区:字幕区=0.62:0.38 预留区间
+        lp.verticalWeight = 0f
         // 先清全部边约束，再按当前状态挂，避免残留上一方向/状态的约束
         lp.leftToLeft = ConstraintLayout.LayoutParams.UNSET
         lp.rightToRight = ConstraintLayout.LayoutParams.UNSET
@@ -1245,11 +1248,12 @@ class QualityUi(
                 lp.verticalBias = 0.5f
             }
             g.visible -> {
-                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶（相对约束分空间），不挂 parent 底挤占字幕
+                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶；圆区:字幕区=0.62:0.38 预留高度，260 正圆在圆区内垂直居中
                 lp.leftToLeft = ConstraintSet.PARENT_ID
                 lp.rightToRight = ConstraintSet.PARENT_ID
                 lp.bottomToTop = container.id
                 lp.verticalBias = 0.5f
+                lp.verticalWeight = 0.62f
             }
             else -> {
                 // 字幕不可见（无数据 / 全藏）：水平垂直居中，横屏也不留左区
@@ -1269,6 +1273,7 @@ class QualityUi(
             clp.endToStart = ConstraintLayout.LayoutParams.UNSET
             clp.topToBottom = ConstraintLayout.LayoutParams.UNSET
             clp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+            clp.verticalWeight = 0f
             when {
                 g.landscapeSplit -> {
                     // 右区：贴圆右侧、占剩余宽；底边挂章名顶；空间够垂直居中，紧张时置顶保证首行可见
@@ -1282,7 +1287,7 @@ class QualityUi(
                     clp.bottomMargin = 0
                 }
                 g.visible -> {
-                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名
+                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名；字幕区预留 0.38，块在区内垂直居中
                     clp.width = 0
                     clp.startToStart = ConstraintSet.PARENT_ID
                     clp.endToEnd = ConstraintSet.PARENT_ID
@@ -1290,6 +1295,7 @@ class QualityUi(
                     clp.bottomToTop = binding.tvSubTitle.id
                     clp.topMargin = g.gapCoverSub
                     clp.bottomMargin = g.gapSubChapter
+                    clp.verticalWeight = 0.38f
                 }
                 else -> {
                     clp.topMargin = 0
@@ -1337,6 +1343,16 @@ class QualityUi(
             val (g, plan) = computeGeom() ?: return
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
+            if (BuildConfig.DEBUG) {
+                val cover = pager.coverBinding.ivCover
+                val cont = pager.coverBinding.qualityTextContainer
+                Log.d(
+                    "QualityGeom",
+                    "land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
+                        "topAlign=${g.topAlign} size=${g.size} top=${g.top} " +
+                        "cover=${cover.width}x${cover.height} cont=${cont.width}x${cont.height}"
+                )
+            }
         } finally {
             geometryBusy = false
         }
@@ -1540,9 +1556,10 @@ class QualityUi(
     private fun attachCoverSizing() {
         val root = pager.coverBinding.root as? ConstraintLayout ?: return
         coverPage = root
+        // 对齐基线：布局回调内直接重算几何，不二次 post 到下一帧；
+        // 改 LP 引发的重入由 refreshQualityGeometry 的 geometryBusy 守卫拦住。
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            // 不在布局回调内同步改 LP，post 到下一帧再重算几何，切断 layout→回调→改 LP→再 layout 的重入链
-            if (quality) root.post { if (quality) refreshQualityGeometry() }
+            if (quality) refreshQualityGeometry()
         }
     }
 

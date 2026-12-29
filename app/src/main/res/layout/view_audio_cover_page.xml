@@ -69,18 +69,18 @@
             android:minLines="1"
             android:maxLines="3"
             android:textColor="#FFFFFFFF"
-            android:textSize="16sp" />
+            android:textSize="17sp" />
 
         <TextView
             android:id="@+id/quality_sub_next"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="14dp"
             android:ellipsize="end"
             android:minLines="1"
             android:maxLines="3"
             android:textColor="#80FFFFFF"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -193,16 +193,16 @@ class ReadAloudControls(
             }
             bar.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, 24.dpToPx().toFloat())
+                    outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
                 }
             }
             bar.clipToOutline = false
             ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
             if (Build.VERSION.SDK_INT >= 28) {
-                // 系统/MD3 默认口径：阴影色给不透明黑，spot/ambient 透明度由系统按 elevation
-                // 与主题 spotShadowAlpha/ambientShadowAlpha 自动计算（默认 spot≈19%、ambient≈4%）。
-                bar.setOutlineSpotShadowColor(Color.BLACK)
-                bar.setOutlineAmbientShadowColor(Color.BLACK)
+                // 阴影色为固定黑（不依赖主题派生）：spot 直射 日26/夜51，ambient 环境影透明，与 e4e0 好使版一致。
+                val alpha = if (AppConfig.isNightTheme) 51 else 26
+                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
+                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
             }
             binding.ivCapsuleCover.borderWidth = 0
         } else {
@@ -408,21 +408,21 @@ class ReadAloudControls(
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
-            val pad = scaled(4f)
             val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
             val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
             capsuleCoverSize = cover
-            // 收起态外框宽 = 封面直径 + 左右对称缝，封面靠 padding 天然居中，外圈为正圆
-            capsuleCollapsedWidth = cover + pad * 2
+            // 收起态外框收成正圆（宽=高），封面铺满整个圆；外圈底色在收起时透明，圆边直接是封面
+            capsuleCollapsedWidth = height
             capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
             capsuleButtonSize = button
             capsuleGap = gap
             capsule.updateLayoutParams<FrameLayout.LayoutParams> {
                 this.width = capsuleExpandedWidth
                 this.height = height
+                this.gravity = android.view.Gravity.CENTER_HORIZONTAL
             }
-            capsule.setPadding(pad, 0, pad, 0)
+            capsule.setPadding(0, 0, 0, 0)
             binding.ivCapsuleCover.apply {
                 minimumWidth = 0
                 minimumHeight = 0
@@ -508,6 +508,11 @@ class ReadAloudControls(
             ((capsuleExpandedWidth - capsuleCollapsedWidth) * progress).roundToInt()
         barWidth = target
         applyBarSize(target, barHeight)
+        capsule.updateLayoutParams<FrameLayout.LayoutParams> { this.width = target }
+        // 收起成单封面时整体居中；展开带两个按钮时靠左、垂直居中
+        val collapse = 1f - progress
+        capsule.gravity = if (collapse > .5f) android.view.Gravity.CENTER
+            else android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
         val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
         val gap = (capsuleGap * progress).roundToInt()
         binding.ivCapsulePause.apply {
@@ -528,8 +533,7 @@ class ReadAloudControls(
                 marginStart = gap
             }
         }
-        // capsuleExpanded: 1=展开, 0=收起；collapse 反过来 1=收起, 0=展开
-        val collapse = 1f - progress
+        // capsuleExpanded: 1=展开, 0=收起；collapse 1=收起, 0=展开
         // 质感开启：收起过程封面等比放大到与外圈等大，外圈底色渐透；质感关闭：封面不放大、底色保留
         val quality = AppConfig.qualityVisual
         val coverScale = if (quality && capsuleCoverSize > 0) {
@@ -871,7 +875,9 @@ class ReadAloudControls(
         // 描边不叠加、照旧画在内侧（每边 inset 掉 borderWidth-1），
         // 补上之后 ghost 里的真实图片在落点正好等于小封面的图片直径，之后不再变
         val borderPx = if (AppConfig.qualityVisual) 0 else 2.dpToPx()
-        val endSize = minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0f)
+        // 质感分支收起为铺满正圆，落点直径取外框直径 barHeight；老分支按 LP 直径补描边内缩
+        val endSize = if (AppConfig.qualityVisual) barHeight.toFloat()
+            else minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0f)
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
         val ghost = CircleImageView(context).apply {
