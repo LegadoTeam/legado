@@ -5,10 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -132,6 +130,9 @@ class ReadAloudControls(
         bar.addOnLayoutChangeListener(layoutListener)
         parent.addOnLayoutChangeListener(layoutListener)
         bar.post(followImmersiveAngle)
+        // 质感开收缩时封面放大铺满外圈：放开裁剪，以透明余量容纳放大的封面圆，避免裁到圆弧
+        bar.clipChildren = false
+        capsule.clipChildren = false
         listOf(
             bar, binding.ivPauseAloud, binding.llBackToSpeech, binding.llReadFromHere,
             binding.ivCapsuleCover, binding.ivCapsulePause, binding.ivCapsuleStop,
@@ -193,17 +194,11 @@ class ReadAloudControls(
             }
             bar.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
+                    outline.setRoundRect(0, 0, view.width, view.height, 24.dpToPx().toFloat())
                 }
             }
             bar.clipToOutline = false
-            ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
-            if (Build.VERSION.SDK_INT >= 28) {
-                // 阴影色为固定黑（不依赖主题派生）：spot 直射 日26/夜51，ambient 环境影透明，与 e4e0 好使版一致。
-                val alpha = if (AppConfig.isNightTheme) 51 else 26
-                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
-                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
-            }
+            ViewCompat.setElevation(bar, 8.dpToPx().toFloat())
             binding.ivCapsuleCover.borderWidth = 0
         } else {
             bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
@@ -412,7 +407,8 @@ class ReadAloudControls(
             val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
             capsuleCoverSize = cover
-            // 收起态外框收成正圆（宽=高），封面铺满整个圆；外圈底色在收起时透明，圆边直接是封面
+            // 收起态外框收成正圆（宽=高=height），封面 cover=height-6 四周各留 3dp 对称居中；
+            // 容器内边距归零，展开态左缝由封面 marginStart 留，按钮 gap 跟随封面。
             capsuleCollapsedWidth = height
             capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
             capsuleButtonSize = button
@@ -515,6 +511,11 @@ class ReadAloudControls(
             else android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
         val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
         val gap = (capsuleGap * progress).roundToInt()
+        // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
+        val coverStart = (3.dpToPx() * progress).roundToInt()
+        binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
+            marginStart = coverStart
+        }
         binding.ivCapsulePause.apply {
             alpha = progress
             isClickable = progress > .5f

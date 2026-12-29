@@ -31,7 +31,6 @@ import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
-import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.Theme
@@ -1225,7 +1224,7 @@ class QualityUi(
         val lp = ConstraintLayout.LayoutParams(src)
         // 圆宽高/位置交约束链：宽 260、高 0dp 吃约束，CircleImageView 按 min(宽,高) 内切；代码不写直径与顶坐标
         lp.bottomMargin = 0
-        // 纵向权重默认清零：仅竖屏有字幕时按 圆区:字幕区=0.62:0.38 预留区间
+        // 纵向权重默认清零：仅竖屏有字幕时按 圆区:字幕区=0.65:0.35 预留区间
         lp.verticalWeight = 0f
         // 先清全部边约束，再按当前状态挂，避免残留上一方向/状态的约束
         lp.leftToLeft = ConstraintLayout.LayoutParams.UNSET
@@ -1248,12 +1247,12 @@ class QualityUi(
                 lp.verticalBias = 0.5f
             }
             g.visible -> {
-                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶；圆区:字幕区=0.62:0.38 预留高度，260 正圆在圆区内垂直居中
+                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶；圆区:字幕区=0.65:0.35 预留高度，260 正圆在圆区内垂直居中
                 lp.leftToLeft = ConstraintSet.PARENT_ID
                 lp.rightToRight = ConstraintSet.PARENT_ID
                 lp.bottomToTop = container.id
                 lp.verticalBias = 0.5f
-                lp.verticalWeight = 0.62f
+                lp.verticalWeight = 0.65f
             }
             else -> {
                 // 字幕不可见（无数据 / 全藏）：水平垂直居中，横屏也不留左区
@@ -1287,7 +1286,7 @@ class QualityUi(
                     clp.bottomMargin = 0
                 }
                 g.visible -> {
-                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名；字幕区预留 0.38，块在区内垂直居中
+                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名；字幕区预留 0.35，块在区内垂直居中
                     clp.width = 0
                     clp.startToStart = ConstraintSet.PARENT_ID
                     clp.endToEnd = ConstraintSet.PARENT_ID
@@ -1295,7 +1294,7 @@ class QualityUi(
                     clp.bottomToTop = binding.tvSubTitle.id
                     clp.topMargin = g.gapCoverSub
                     clp.bottomMargin = g.gapSubChapter
-                    clp.verticalWeight = 0.38f
+                    clp.verticalWeight = 0.35f
                 }
                 else -> {
                     clp.topMargin = 0
@@ -1343,16 +1342,14 @@ class QualityUi(
             val (g, plan) = computeGeom() ?: return
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
-            if (BuildConfig.DEBUG) {
-                val cover = pager.coverBinding.ivCover
-                val cont = pager.coverBinding.qualityTextContainer
-                Log.d(
-                    "QualityGeom",
-                    "land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
-                        "topAlign=${g.topAlign} size=${g.size} top=${g.top} " +
-                        "cover=${cover.width}x${cover.height} cont=${cont.width}x${cont.height}"
-                )
-            }
+            val cover = pager.coverBinding.ivCover
+            val cont = pager.coverBinding.qualityTextContainer
+            Log.d(
+                "QualityGeom",
+                "land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
+                    "topAlign=${g.topAlign} size=${g.size} top=${g.top} " +
+                    "cover=${cover.width}x${cover.height} cont=${cont.width}x${cont.height}"
+            )
         } finally {
             geometryBusy = false
         }
