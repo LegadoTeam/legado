@@ -42,6 +42,7 @@ import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.decompressForText
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
 import io.legado.app.lib.dialogs.SelectItem
@@ -822,7 +823,7 @@ class ReadRssActivity :
                 val mimeType = contentType?.toString()?.substringBefore(";") ?: "text/html"
                 val charset = contentType?.charset() ?: Charsets.UTF_8
                 val charsetSre = charset.name()
-                val bodyText = body.text().let { originalText ->
+                val bodyText = res.decompressForText().body.text().let { originalText ->
                     val headIndex = originalText.indexOf("<head", ignoreCase = true)
                     if (headIndex >= 0) {
                         val closingHeadIndex = originalText.indexOf('>', startIndex = headIndex)
