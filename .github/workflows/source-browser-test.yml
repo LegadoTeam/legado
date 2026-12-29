@@ -27,6 +27,8 @@ on:
       - 'app/src/main/java/io/legado/app/help/update/UpdateDownload.kt'
       - 'app/src/main/java/io/legado/app/model/Download.kt'
       - 'app/src/main/java/io/legado/app/service/DownloadService.kt'
+      - 'app/src/main/java/io/legado/app/base/BaseService.kt'
+      - 'app/src/main/java/io/legado/app/service/McpService.kt'
       - 'app/src/main/java/io/legado/app/service/Export*.kt'
       - 'app/src/androidTest/java/io/legado/app/service/ExportBookReplacementTest.kt'
       - 'app/src/main/res/layout/dialog_update.xml'

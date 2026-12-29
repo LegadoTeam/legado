@@ -1,11 +1,13 @@
 package io.legado.app.ui.main.my
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.widget.ListView
@@ -36,6 +38,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.legado.app.R
 import io.legado.app.constant.AppConst.appInfo
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
@@ -422,6 +425,53 @@ class MyPageCustomizationTest {
             device.edit().remove(authKey).remove(lanKey).apply {
                 for (key in listOf(authKey, lanKey)) if (key in saved) putValue(key, saved[key])
             }.commit()
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    @android.annotation.SuppressLint("RestrictedApi")
+    @Suppress("DEPRECATION")
+    @Test fun deniedMcpForegroundServiceResetsTheSwitchAndAddress() {
+        val pkg = context.packageName
+        val op = "FOREGROUND_SERVICE_SPECIAL_USE"
+        fun shell(command: String): String {
+            val fd = instrumentation.uiAutomation.executeShellCommand(command)
+            return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
+        }
+
+        val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+        val exempt = power.isIgnoringBatteryOptimizations(pkg)
+        val manager = checkNotNull(context.getSystemService(ActivityManager::class.java))
+        val previous = AppLog.logs.mapNotNull { it.third }
+        val message = context.getString(R.string.mcp_service_foreground_denied)
+        val key = PreferKey.mcpService
+        assertFalse(McpService.isRun)
+        val original = shell("cmd appops get $pkg $op")
+        org.junit.Assume.assumeTrue(original, original.contains(": default"))
+        try {
+            shell("pm grant $pkg android.permission.POST_NOTIFICATIONS")
+            if (!exempt) shell("dumpsys deviceidle whitelist +$pkg")
+            shell("cmd appops set $pkg $op deny")
+            assertTrue(shell("cmd appops get $pkg $op").contains("$op: deny"))
+            scenario!!.onActivity { main(it).findPreference<SwitchPreference>(key)!!.performClick() }
+            awaitMain { fragment ->
+                val toggle = fragment.findPreference<SwitchPreference>(key)!!
+                AppLog.logs.any { (_, text, error) ->
+                    text == message && error is SecurityException && error !in previous &&
+                        error.message.orEmpty().contains(op)
+                } && !toggle.isChecked && toggle.summary == context.getString(R.string.mcp_service_desc) &&
+                    manager.getRunningServices(Int.MAX_VALUE).none {
+                        it.service.className == McpService::class.java.name
+                    }
+            }
+            assertFalse(prefs.getBoolean(key, true))
+            assertFalse(McpService.isRun)
+            assertEquals("", McpService.hostAddress)
+        } finally {
+            shell("cmd appops set $pkg $op default")
+            if (!exempt) shell("dumpsys deviceidle whitelist -$pkg")
+            context.stopService(Intent(context, McpService::class.java))
+            assertTrue(shell("cmd appops get $pkg $op").contains(": default"))
         }
     }
 
