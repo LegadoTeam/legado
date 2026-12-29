@@ -186,26 +186,32 @@ internal class RssProxyResponseInputStream(
     private var initialRangeOffset = rangeStart ?: 0L
     private var cleanup: Job? = null
 
-    // If the user seeks again before the headers arrive, WebView may discard the
-    // entire response without ever reading or closing it. Start the grace period
-    // after headers, and never time out a stream WebView has already taken.
+    // Seeking can abandon a range or an entire HLS request before its headers
+    // arrive. WebView may then neither take nor close the stream. Only release
+    // unclaimed responses, including when the page is destroyed.
     fun releaseIfUnused(
         scope: CoroutineScope,
         graceMillis: Long = 4_000,
         seek: RssVideoSeekHistory.Seek? = null,
     ) {
         val request = response.request
-        if (rangeStart == null || request.method != "GET" ||
-            request.header("Range")?.trim()?.endsWith('-') != true
-        ) return
-        val video = response.body.contentType()?.type == "video" ||
-            request.header("Sec-Fetch-Dest").equals("video", ignoreCase = true) ||
-            request.url.encodedPath.trimEnd('/').endsWith(".mp4", ignoreCase = true)
-        if (!video) return
+        if (request.method != "GET") return
+        val range = request.header("Range")
+        if (range == null) {
+            if (response.code != 200 || response.header("Content-Range") != null ||
+                !response.isHlsResource()
+            ) return
+        } else {
+            if (rangeStart == null || !range.trim().endsWith('-')) return
+            val video = response.body.contentType()?.type == "video" ||
+                request.header("Sec-Fetch-Dest").equals("video", ignoreCase = true) ||
+                request.url.encodedPath.trimEnd('/').endsWith(".mp4", ignoreCase = true)
+            if (!video) return
+        }
 
         // Only shorten the wait if another seek was already pending when headers
         // arrived. Keep the full grace period for startup and any single jump.
-        val pending = seek?.takeIf { it.followed && it.offset == rangeStart && rangeStart > 0 }
+        val pending = seek?.takeIf { it.followed && it.offset == rangeStart && it.offset > 0 }
         cleanup = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
             try {
                 if (pending != null && graceMillis > SEEK_GRACE_MILLIS) {
@@ -283,6 +289,17 @@ internal class RssProxyResponseInputStream(
         }
     }
 
+    private fun Response.isHlsResource(): Boolean {
+        val type = body.contentType()
+        if (type?.type == "image") return false
+        if (type?.subtype in HLS_SUBTYPES) return true
+        // Signed redirect targets may no longer carry the segment extension.
+        return generateSequence(this) { it.priorResponse }.any {
+            val path = it.request.url.encodedPath.trimEnd('/')
+            path.substringAfterLast('.', "").lowercase() in HLS_EXTENSIONS
+        }
+    }
+
     private fun Response.initialRangeOffset(): Long? {
         if (code != 206) return null
         val requested = REQUEST_RANGE.matchEntire(request.header("Range")?.trim().orEmpty())
@@ -301,6 +318,8 @@ internal class RssProxyResponseInputStream(
     }
 
     private companion object {
+        val HLS_EXTENSIONS = setOf("m3u8", "ts", "m4s", "cmfa", "cmfv")
+        val HLS_SUBTYPES = setOf("vnd.apple.mpegurl", "x-mpegurl", "mpegurl", "mp2t", "iso.segment")
         const val SEEK_GRACE_MILLIS = 1_500L
         val REQUEST_RANGE = Regex("bytes=(\\d+)-(\\d*)", RegexOption.IGNORE_CASE)
         val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
