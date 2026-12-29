@@ -15,10 +15,11 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
-import androidx.core.content.ContextCompat
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
@@ -170,7 +171,7 @@ class ReadAloudControls(
         } else if (key == PreferKey.qualityVisual) {
             // 质感开关切换时立即重刷胶囊底色/描边/阴影，无需等下一次 update
             applyCapsuleStyle()
-        } else if (key?.startsWith("readAloudControls") == true) {
+        } else if (key == PreferKey.readAloudDragSeek || key?.startsWith("readAloudControls") == true) {
             if (key != PreferKey.readAloudControlsX && key != PreferKey.readAloudControlsY) reveal()
             else position()
         }
@@ -184,11 +185,10 @@ class ReadAloudControls(
     private fun applyCapsuleStyle() {
         val quality = AppConfig.qualityVisual
         if (quality) {
-            val surface = capsuleSurface
             bar.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24.dpToPx().toFloat()
-                setColor(surface)
+                setColor(capsuleSurface)
             }
             bar.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
@@ -251,28 +251,26 @@ class ReadAloudControls(
         val background = context.bottomBackground
         // The light theme's default text color is translucent. Only fade the control surface.
         val foreground = ColorUtils.withAlpha(context.getPrimaryTextColor(ColorUtils.isColorLight(background)), 1f)
-        val opacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
-        capsuleOpacity = opacity
-        val qualityBar = AppConfig.qualityVisual
-        (bar.background.mutate() as GradientDrawable).apply {
-            if (qualityBar) {
-                // 底色用不透明定死色，透明度交给收起动画按进度控制
-                setColor(capsuleSurface)
-            } else {
-                setColor(ColorUtils.withAlpha(background, opacity))
-                setStroke(1.dpToPx(), ColorUtils.withAlpha(foreground, if (AppConfig.isEInkMode) 1f else .25f))
-            }
+        capsuleOpacity = prefs.getInt(PreferKey.readAloudControlsOpacity, 90).coerceIn(0, 100) / 100f
+        applyReadAloudControlStyle(
+            bar,
+            listOf(
+                binding.ivPauseAloud,
+                binding.ivCapsulePause,
+                binding.ivCapsuleStop,
+                binding.ivBackToSpeech,
+                binding.ivReadFromHere,
+            ),
+            listOf(binding.tvBackToSpeech, binding.tvReadFromHere),
+            binding.vBarDivider,
+            background, foreground,
+            prefs.getInt(PreferKey.readAloudControlsOpacity, 90), 1.dpToPx(), AppConfig.isEInkMode,
+        )
+        if (AppConfig.qualityVisual) {
+            // 质感视效：底色改为定死中性色、去描边；底色不透明，透明度由收起动画按进度控制
+            (bar.background.mutate() as GradientDrawable).setColor(capsuleSurface)
+            (bar.background as GradientDrawable).setStroke(0, 0)
         }
-        binding.ivPauseAloud.setColorFilter(foreground)
-        binding.ivCapsulePause.setColorFilter(foreground)
-        binding.ivCapsuleStop.setColorFilter(foreground)
-        binding.ivBackToSpeech.setColorFilter(foreground)
-        binding.ivReadFromHere.setColorFilter(foreground)
-        // 不给文字或图标加独立底色、阴影：低透明度时统一由浮窗背景不透明度控制，避免突兀色块
-        for (label in listOf(binding.tvBackToSpeech, binding.tvReadFromHere)) {
-            label.setTextColor(foreground)
-        }
-        binding.vBarDivider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
         if (immersive != immersiveMode) {
             if (wasVisible) {
                 switchMode(immersive, showPause)
@@ -498,8 +496,6 @@ class ReadAloudControls(
     private fun applyCapsuleExpansion() {
         if (!immersiveMode) return
         val progress = capsuleExpanded
-        // capsuleExpanded: 1=展开, 0=收起；collapse 反过来 1=收起, 0=展开
-        val collapse = 1f - progress
         val target = capsuleCollapsedWidth +
             ((capsuleExpandedWidth - capsuleCollapsedWidth) * progress).roundToInt()
         barWidth = target
@@ -524,6 +520,8 @@ class ReadAloudControls(
                 marginStart = gap
             }
         }
+        // capsuleExpanded: 1=展开, 0=收起；collapse 反过来 1=收起, 0=展开
+        val collapse = 1f - progress
         // 收起态封面水平居中：展开贴左，收起按对称缝居中，两圆保持同心
         binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
             marginStart = (capsulePad * collapse).roundToInt()
@@ -878,7 +876,7 @@ class ReadAloudControls(
             layout(0, 0, startSize.roundToInt(), startSize.roundToInt())
             x = startX
             y = startY
-            // 质感视效下小胶囊无描边，共享元素 ghost 同步去描边；老 UI 保持主题色描边
+            // 大封面的主题色描边：全程 2dp 可见，缩到后半程再平滑淡掉
             borderColor = ThemeStore.accentColor(context)
             borderWidth = borderPx
             contentRotation = angle
@@ -962,3 +960,39 @@ internal fun readAloudControlWidth(prefs: SharedPreferences): Int = prefs.getInt
         DEFAULT_BAR_WIDTH
     },
 ).coerceIn(MIN_BAR_WIDTH, 432)
+
+/** Floating controls hide only while actively dragging or covered by a menu, not when drag-seek is idle. */
+internal fun readAloudControlsVisible(
+    running: Boolean,
+    following: Boolean,
+    activeDrag: Boolean,
+    menuVisible: Boolean,
+    hidden: Boolean,
+    pauseEnabled: Boolean,
+    positionEnabled: Boolean,
+): Boolean = ReadAloudBarVisibility.shouldShow(
+    running, following, menuVisible || activeDrag, pauseEnabled, positionEnabled,
+) && !hidden
+
+/** Opacity belongs to the surface; labels, icons and the original outline remain legible. */
+internal fun applyReadAloudControlStyle(
+    root: View,
+    icons: List<ImageView>,
+    labels: List<TextView>,
+    divider: View,
+    background: Int,
+    foreground: Int,
+    opacityPercent: Int,
+    strokeWidth: Int,
+    eInk: Boolean,
+) {
+    root.alpha = 1f
+    root.elevation = 0f
+    (root.background.mutate() as GradientDrawable).apply {
+        setColor(ColorUtils.withAlpha(background, opacityPercent.coerceIn(0, 100) / 100f))
+        setStroke(strokeWidth, ColorUtils.withAlpha(foreground, if (eInk) 1f else .25f))
+    }
+    icons.forEach { it.setColorFilter(foreground) }
+    labels.forEach { it.setTextColor(foreground) }
+    divider.setBackgroundColor(ColorUtils.withAlpha(foreground, .3f))
+}

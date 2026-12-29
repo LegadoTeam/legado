@@ -2,6 +2,7 @@ package io.legado.app.constant
 
 @Suppress("ConstPropertyName")
 object PreferKey {
+    const val tabletFoldOptimization = "tabletFoldOptimization"
 
     const val paragraphReadMode = "paragraphReadMode"
     const val paragraphReadControls = "paragraphReadControls"
@@ -63,6 +64,12 @@ object PreferKey {
     const val readAloudByPage = "readAloudByPage"
     const val systemSpeechPunctuation = "systemSpeechPunctuation"
     const val readAloudFollowManualPage = "readAloudFollowManualPage"
+    const val readAloudSwipePages = "readAloudSwipePages"
+    const val readAloudDragSeek = "readAloudDragSeek"
+    const val readAloudHighlightColor = "readAloudHighlightColor"
+    const val readAloudHighlightColorNight = "readAloudHighlightColorNight"
+    const val readAloudHighlightColorCustom = "readAloudHighlightColorCustom"
+    const val readAloudHighlightColorNightCustom = "readAloudHighlightColorNightCustom"
     const val readAloudControlsRealtime = "readAloudControlsRealtime"
     const val readAloudControlsPause = "readAloudControlsPause"
     const val readAloudControlsImmersive = "readAloudControlsImmersive"

@@ -16,6 +16,7 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityConfigBinding
+import io.legado.app.help.adaptive.AdaptiveUiController
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.ui.main.my.MyFragment.MyPreferenceFragment
 import io.legado.app.utils.applyNavigationBarPadding
@@ -68,7 +69,9 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
         selectPage(index)
         binding.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateNavigation() }
         observeSharedPreferences { _, key ->
-            if (key == PreferKey.settingsTwoPane) updateNavigation()
+            if (key == PreferKey.settingsTwoPane || key == PreferKey.tabletFoldOptimization) {
+                updateNavigation()
+            }
         }
     }
 
@@ -81,10 +84,10 @@ class ConfigActivity : VMBaseActivity<ActivityConfigBinding, ConfigViewModel>() 
         if (binding.configNavigation.adapter == null) return
         val density = resources.displayMetrics.density
         val visible = useSettingsPanes(
-            getPrefBoolean(PreferKey.settingsTwoPane, false),
+            getPrefBoolean(PreferKey.settingsTwoPane, false) || AdaptiveUiController.enabled(this),
             (binding.root.width / density).toInt(),
             (binding.root.height / density).toInt(),
-        )
+        ) && !AdaptiveUiController.embedded(this)
         if (binding.configNavigation.isVisible != visible) {
             binding.configNavigation.isVisible = visible
             binding.configDivider.isVisible = visible

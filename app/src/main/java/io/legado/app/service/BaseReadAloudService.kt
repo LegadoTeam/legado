@@ -205,6 +205,15 @@ abstract class BaseReadAloudService : BaseService(),
         val followReadAloudPosition: Boolean
             get() = speechFollowState.followReadAloudPosition
 
+        val isPositionChangePending get() = speechFollowState.pendingPosition != null
+
+        val isFollowingOrPendingFollow get() = speechFollowState.isFollowingOrPendingFollow
+
+        fun beginPositionChange(willFollow: Boolean = false): Long =
+            speechFollowState.beginPositionChange(willFollow)
+
+        fun finishPositionChange(token: Long) = speechFollowState.finishPositionChange(token)
+
         /** 沉浸听书界面是否处于前台；仅在其激活时启用沉浸听书的附加行为，避免影响普通朗读 */
         @JvmStatic
         @Volatile
@@ -573,6 +582,7 @@ abstract class BaseReadAloudService : BaseService(),
         unregisterPhoneStateListener(phoneStateListener)
         // Switching engines can create the replacement before the old service is destroyed.
         if (!wasCurrentService) return
+        speechFollowState.cancelPositionChanges()
         restoreReadAloudFollow()
         updateReadAloudChapterIndex(-1)
         readAloudChapterStart = -1
@@ -620,7 +630,9 @@ abstract class BaseReadAloudService : BaseService(),
                 intent.getBooleanExtra("play", true),
                 intent.getIntExtra("pageIndex", ReadBook.durPageIndex),
                 intent.getIntExtra("startPos", 0),
-                intent.getBooleanExtra("rewindToSentenceStart", false)
+                intent.getBooleanExtra("rewindToSentenceStart", false),
+                intent.getLongExtra("positionToken", 0L),
+                intent.getBooleanExtra("restoreFollow", intent.getBooleanExtra("play", true))
             )
 
             IntentAction.pause -> pauseReadAloud()
@@ -643,9 +655,13 @@ abstract class BaseReadAloudService : BaseService(),
         play: Boolean,
         pageIndex: Int,
         startPos: Int,
-        rewindToSentenceStart: Boolean
+        rewindToSentenceStart: Boolean,
+        positionToken: Long = 0L,
+        restoreFollow: Boolean = play
     ) {
+        if (positionToken != 0L && speechFollowState.pendingPosition != positionToken) return
         if (AppConfig.paragraphReadMode) {
+            if (positionToken != 0L) finishPositionChange(positionToken)
             newParagraphReadAloud(
                 play,
                 resolveParagraphPlaybackPosition(
@@ -665,24 +681,34 @@ abstract class BaseReadAloudService : BaseService(),
         paragraphDetachedLoadStarted = false
         paragraphWaitingForChapter = false
         lastStartedParagraphProgress = null
+        val transition = if (positionToken != 0L) positionToken else beginPositionChange(play || restoreFollow)
         val generation = readAloudGeneration.incrementAndGet()
         val toLast = this@BaseReadAloudService.toLast
         readAloudJob?.cancel()
         playStop()
-        val textChapter = ReadBook.curTextChapter ?: return
-        if (stopIfLoadFailed(textChapter) || !textChapter.isCompleted) return
-        // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
-        if (play) restoreReadAloudFollow()
+        val textChapter = ReadBook.curTextChapter ?: run {
+            finishPositionChange(transition)
+            postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
+            return
+        }
+        if (stopIfLoadFailed(textChapter) || !textChapter.isCompleted) {
+            finishPositionChange(transition)
+            postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
+            return
+        }
         readAloudJob = execute(executeContext = IO) {
             val readAloudByPage = shouldReadByPage()
             val units = buildReadAloudSpeechUnits(textChapter, readAloudByPage)
             if (units.isEmpty()) {
                 withContext(Main.immediate) {
-                    if (generation == readAloudGeneration.get()) {
+                    if (generation == readAloudGeneration.get() &&
+                        speechFollowState.pendingPosition == transition) {
                         this@BaseReadAloudService.textChapter = textChapter
                         this@BaseReadAloudService.readAloudByPage = readAloudByPage
                         this@BaseReadAloudService.setSpeechContent(emptyList())
                         this@BaseReadAloudService.nowSpeak = 0
+                        finishPositionChange(transition)
+                        postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
                     }
                 }
                 return@execute
@@ -715,7 +741,8 @@ abstract class BaseReadAloudService : BaseService(),
             )
             ensureActive()
             withContext(Main.immediate) {
-                if (generation != readAloudGeneration.get()) return@withContext
+                if (generation != readAloudGeneration.get() ||
+                    speechFollowState.pendingPosition != transition) return@withContext
                 this@BaseReadAloudService.pageIndex = prepared.pageIndex
                 this@BaseReadAloudService.textChapter = prepared.textChapter
                 this@BaseReadAloudService.readAloudNumber = prepared.readAloudNumber
@@ -726,11 +753,20 @@ abstract class BaseReadAloudService : BaseService(),
                 BaseReadAloudService.readAloudChapterStart = prepared.readAloudChapterStart
                 this@BaseReadAloudService.paragraphStartPos = prepared.paragraphStartPos
                 if (prepared.consumedToLast) this@BaseReadAloudService.toLast = false
+                val detached = speechFollowState.detachedDuringPending
+                finishPositionChange(transition)
+                // 暂停翻页只准备游标。命令送达前，用户可能已手动滚动并取消跟随。
+                if ((play || restoreFollow) && !detached) restoreReadAloudFollow()
                 if (play) play() else preparePausedPlayback()
             }
         }.onError(Main) {
             if (it !is CancellationException && generation == readAloudGeneration.get()) {
                 AppLog.put("启动朗读出错\n${it.localizedMessage}", it, true)
+            }
+        }
+        readAloudJob?.invokeOnCompletion {
+            if (finishPositionChange(transition)) {
+                postEvent(EventBus.READ_ALOUD_FOLLOW, followReadAloudPosition)
             }
         }
     }
@@ -826,6 +862,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     fun upTtsProgress(progress: Int) {
+        if (isPositionChangePending) return
         readAloudChapterStart = progress
         // 沉浸听书前台时阅读界面处于暂停状态，此处同步朗读游标到小说阅读进度
         if (immersiveListenActive && followReadAloudPosition && isProgressTargetCurrent()) {

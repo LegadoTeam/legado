@@ -3,6 +3,8 @@ package io.legado.app.ui.book.read.config
 import android.annotation.SuppressLint
 import android.content.DialogInterface
 import android.os.Bundle
+import android.os.Build
+import android.view.KeyEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -12,6 +14,7 @@ import androidx.appcompat.widget.TooltipCompat
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.Status
 import io.legado.app.databinding.DialogReadAloudBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.bottomBackground
@@ -32,8 +35,65 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     private val callBack: CallBack? get() = activity as? CallBack
     private val binding by viewBinding(DialogReadAloudBinding::bind)
 
+    private val tapToResume get() = arguments?.getBoolean("tapToResume", false) == true
+    private val fromTapMenu get() = arguments?.containsKey("tapToResume") == true
+    private var userToggledPlayback = false
+    private var backCallback: android.window.OnBackInvokedCallback? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        userToggledPlayback = savedInstanceState?.getBoolean("userToggledPlayback", false) == true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("userToggledPlayback", userToggledPlayback)
+    }
+
+    private fun handleListeningBack() {
+        if (fromTapMenu && BaseReadAloudService.isRun) {
+            ReadAloud.stop(requireContext())
+        } else if (BaseReadAloudService.isPlay()) {
+            ReadAloud.pause(requireContext())
+        } else if (BaseReadAloudService.isRun) {
+            ReadAloud.stop(requireContext())
+        }
+        dismissAllowingStateLoss()
+    }
+
+    override fun onCancel(dialog: DialogInterface) {
+        // Only an outside tap cancels this dialog. Back is handled separately below.
+        if (tapToResume && !userToggledPlayback && BaseReadAloudService.isRun && BaseReadAloudService.pause) {
+            ReadAloud.resume(requireContext())
+        }
+        super.onCancel(dialog)
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { dialog?.window?.onBackInvokedDispatcher?.unregisterOnBackInvokedCallback(it) }
+        }
+        backCallback = null
+        super.onStop()
+    }
+
     override fun onStart() {
         super.onStart()
+        if (fromTapMenu) {
+            dialog?.setCanceledOnTouchOutside(true)
+            dialog?.setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) handleListeningBack()
+                    true
+                } else false
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                val callback = android.window.OnBackInvokedCallback { handleListeningBack() }
+                backCallback = callback
+                dialog?.window?.onBackInvokedDispatcher?.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+            }
+        }
         dialog?.window?.run {
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setBackgroundDrawableResource(R.color.background)
@@ -134,7 +194,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ReadAloud.stop(requireContext())
             dismissAllowingStateLoss()
         }
-        ivPlayPause.setOnClickListener { callBack?.onClickReadAloud() }
+        ivPlayPause.setOnClickListener {
+            userToggledPlayback = true
+            callBack?.onClickReadAloud()
+        }
         ivPlayPrev.setOnClickListener { ReadAloud.prevParagraph(requireContext()) }
         ivPlayNext.setOnClickListener { ReadAloud.nextParagraph(requireContext()) }
         llCatalog.setOnClickListener { callBack?.openChapterList() }
@@ -284,7 +347,12 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     override fun observeLiveBus() {
-        observeEvent<Int>(EventBus.ALOUD_STATE) { upPlayState() }
+        observeEvent<Int>(EventBus.ALOUD_STATE) { state ->
+            if (state == Status.PLAY || state == Status.STOP) {
+                userToggledPlayback = true
+            }
+            upPlayState()
+        }
         observeEvent<Int>(EventBus.READ_ALOUD_DS) {
             binding.seekTimer.progress = it
             upStopText()
