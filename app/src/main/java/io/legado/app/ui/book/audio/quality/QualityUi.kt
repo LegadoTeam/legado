@@ -139,6 +139,15 @@ class QualityUi(
     private var lastValidGeom: CoverGeom? = null
     private var lastValidPlan: SubtitlePlan? = null
 
+    /** 老→新切换钉死等候态：圆脱离约束链钉在快照原位，底栏就位后再挂链平移。仅老→新生效。 */
+    private var pinnedEnter = false
+    private var pinnedLeft = 0
+    private var pinnedTop = 0
+    private var pinnedSize = 0
+    private val settleHandler = Handler(Looper.getMainLooper())
+    private var settleRunnable: Runnable? = null
+    private var settleBottomListener: View.OnLayoutChangeListener? = null
+
     /** 封面圆最大直径（px）；宽高同尺寸，按 min(宽,高) 内切裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
     /** g1 顶边↔圆、g2 圆↔字幕、g3 字幕↔章名 的最小间隙（px），富余三段联动均分。 */
@@ -282,12 +291,6 @@ class QualityUi(
             override fun onStartTrackingTouch(seekBar: SeekBar?) { onSeekStart?.invoke() }
             override fun onStopTrackingTouch(seekBar: SeekBar?) { onSeekStop?.invoke(seekBar?.progress ?: 0) }
         })
-        // 真实底栏量出高度后，把锚点从临时骨架切回真实底栏并收回骨架；未启用骨架时回调直接跳过
-        binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (skeletonActive && quality && binding.qualityBottom.height > 0) {
-                releaseSkeletonToReal()
-            }
-        }
         initTypography()
         addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
@@ -890,7 +893,7 @@ class QualityUi(
         }
     }
 
-    /** MD3 封面字幕段切换：旧块淡出上移、新块淡入下移，400ms FastOutSlowIn，位移为块高 1/3。 */
+    /** MD3 封面字幕段切换：交叉淡入淡出，容器单向从下方轻微上滑到位，520ms 标准减速，无往返弹跳。 */
     private fun animateSubtitleTextChange(cur: String?, next: String?) {
         val cb = pager.coverBinding
         val container = cb.qualityTextContainer
@@ -901,26 +904,24 @@ class QualityUi(
             return
         }
         subtitleTextAnimator?.cancel()
-        val slide = h / 3f
+        val slide = h / 6f
         subtitleTextAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 400L
+            duration = 520L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
             var swapped = false
             addUpdateListener {
                 val t = it.animatedValue as Float
+                // 单向：容器从下方 slide 处平滑上滑到 0，不做上窜-回落的折返
+                container.translationY = slide * (1f - t)
                 if (t < 0.5f) {
-                    val p = t / 0.5f
-                    container.alpha = 1f - p
-                    container.translationY = -slide * p
+                    container.alpha = 1f - t / 0.5f
                 } else {
                     if (!swapped) {
                         swapped = true
                         cb.qualitySubCurrent.text = cur.orEmpty()
                         cb.qualitySubNext.text = next.orEmpty()
                     }
-                    val p = (t - 0.5f) / 0.5f
-                    container.alpha = p
-                    container.translationY = slide * (1f - p)
+                    container.alpha = (t - 0.5f) / 0.5f
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -1049,7 +1050,6 @@ class QualityUi(
     }
 
     private fun setState(target: Boolean) {
-        val wasQuality = quality
         quality = target
         animator = null
         bottomHidden = false
@@ -1072,11 +1072,8 @@ class QualityUi(
         if (target) {
             saveSubTitleStyleIfNeeded()
             if (cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(rootWidth())
-            // 仅老→新进入这一帧启用骨架；已是新 UI 后的常驻刷新（切章节/横竖屏/字幕/气泡）不重复启用
-            if (!wasQuality) activateSkeleton()
         } else {
             cachedOldBottomH = -1
-            resetSkeleton()
         }
         if (target) enterQuality() else exitQuality()
 
@@ -1220,8 +1217,6 @@ class QualityUi(
         }
         val target = when {
             !qualityMode -> R.id.tv_sub_title
-            // 老→新切换帧：真实底栏尚未量出高度，先挂透明骨架顶住区间；就位后由 releaseSkeletonToReal 切回真实底栏
-            skeletonActive -> R.id.quality_bottom_skeleton
             else -> R.id.quality_bottom // 章名已进封面页，主链 pager 底边直挂底部栏，翻页不再切边界
         }
         if (target == pagerBottomTarget) return
@@ -1238,37 +1233,6 @@ class QualityUi(
     }
 
     private var pagerBottomTarget = -1
-
-    /**
-     * 老→新切换临时透明骨架是否在用。仅进入新 UI 的那一帧为 true：真实底栏刚归位、尚未量出高度，
-     * 先由结构/尺寸对齐真实底栏的骨架顶住底部区间；真实底栏就位后立即收回，不常驻、不进新旧视图动画集合。
-     */
-    private var skeletonActive = false
-
-    /**
-     * 老→新进入帧启用透明占位骨架。切换当帧真实底栏刚归位、尚未 measure 出高度，直接挂它会把 pager
-     * 撑大、上方圆与字幕先上弹再被约束链拉回；骨架先占住正确区间，避免新老切换时上方元素乱跳、提升观感。
-     */
-    private fun activateSkeleton() {
-        val sk = binding.qualityBottomSkeleton
-        skeletonActive = true
-        sk.visibility = View.INVISIBLE
-        measureHeight(sk, rootWidth(), true)
-    }
-
-    /** 真实底栏量出高度后：锚点切回真实底栏，骨架收回 GONE。 */
-    private fun releaseSkeletonToReal() {
-        if (!skeletonActive) return
-        skeletonActive = false
-        binding.qualityBottomSkeleton.visibility = View.GONE
-        applyPagerBottom(true)
-    }
-
-    /** 退出新 UI 或异常复位：骨架收回 GONE，不残留不可见占位。 */
-    private fun resetSkeleton() {
-        skeletonActive = false
-        binding.qualityBottomSkeleton.visibility = View.GONE
-    }
 
     private fun applyQualityCoverGeometry(g: CoverGeom) {
         if (appliedGeom == g) return
@@ -1532,6 +1496,14 @@ class QualityUi(
                 landscapeSplit = gFromRaw.landscapeSplit, topAlign = gFromRaw.topAlign)
         } else gFromRaw
 
+        // 老→新首帧：圆先钉在原位等候底栏就位，避免中间态撑高把圆顶偏上弹；新→老不钉。
+        val enterPin = target && !quality
+        if (enterPin) {
+            pinnedLeft = cover.left
+            pinnedTop = gFrom.top
+            pinnedSize = gFrom.size
+        }
+
         animating = true
         setState(target)
         // 终点几何在 setState 之后按新样式与新按钮位置重算，避免动画结束跳变
@@ -1553,6 +1525,12 @@ class QualityUi(
             applyQualityCoverGeometry(gNew)
             // 约束链落地位置与公式坐标不一致：强制解算一次，取引擎真实落点作为终点
             forceLayoutCover()
+            if (enterPin) {
+                // 挂链后立刻把圆钉回快照原位，脱离中间态撑高重排；章名先透明，就位后随圆一起显现
+                pinCoverInPlace()
+                binding.tvSubTitle.alpha = 0f
+                scheduleEnterSettle(gFrom, gNew)
+            }
         }
         val gTo = if (target && cover.height > 0) {
             gToRaw.copy(top = cover.top, size = cover.height, visible = gToRaw.visible,
@@ -1596,9 +1574,12 @@ class QualityUi(
                 // 封面位移/缩放按当前段单独归一化，连点反向时从实际视觉状态连续出发
                 val coverF = if (t0 < 1f) ((t - t0) / (1f - t0)).coerceIn(0f, 1f) else 1f
                 val coverInv = 1f - coverF
-                cover.translationY = fromOffsetY * coverInv
-                cover.scaleX = 1f + (fromScale - 1f) * coverInv
-                cover.scaleY = cover.scaleX
+                // 钉死等候阶段圆固定在快照原位，不做位移/缩放补偿；就位后由 enterSettle 平移
+                if (!enterPin) {
+                    cover.translationY = fromOffsetY * coverInv
+                    cover.scaleX = 1f + (fromScale - 1f) * coverInv
+                    cover.scaleY = cover.scaleX
+                }
                 val bgT = fromT + (toT - fromT) * t
                 backdrop.setTransitionProgress(bgT)
                 binding.vwBg.alpha = 1f - bgT
@@ -1619,17 +1600,17 @@ class QualityUi(
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     animating = false
+                    releaseCoverPin()
                     resetCoverMotion(cover)
                     setState(target)
-                    // 兜底：监听未触发到时，动画结束把骨架切回真实底栏并收回
-                    releaseSkeletonToReal()
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     animating = false
+                    releaseCoverPin()
+                    binding.tvSubTitle.alpha = 1f
                     resetCoverMotion(cover)
                     // 动画被中断时归位可见性，避免新旧两套视图同时 VISIBLE 暴露老 UI
                     setState(quality)
-                    resetSkeleton()
                 }
             })
         }
@@ -1642,6 +1623,63 @@ class QualityUi(
         cover.translationY = 0f
         cover.scaleX = 1f
         cover.scaleY = 1f
+    }
+
+    /** 是否正在新老切换过渡（供质感开关拦截连续点击）。 */
+    fun isTransitioning(): Boolean = animating || animator?.isRunning == true
+
+    /**
+     * 老→新切换等候底栏就位：把圆钉在切换瞬间实测快照原位，固定坐标脱离中间态撑高重排，
+     * 避免新链在偏大页面上把圆顶偏上弹。快照取真实 left/top/直径，不写死 dp。
+     */
+    private fun pinCoverInPlace() {
+        val cover = pager.coverBinding.ivCover
+        if (pinnedSize <= 0) return
+        val lp = ConstraintLayout.LayoutParams(pinnedSize, pinnedSize)
+        lp.startToStart = ConstraintSet.PARENT_ID
+        lp.marginStart = pinnedLeft
+        lp.topToTop = ConstraintSet.PARENT_ID
+        lp.topMargin = pinnedTop
+        lp.endToEnd = ConstraintLayout.LayoutParams.UNSET
+        lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+        lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+        lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
+        lp.verticalWeight = 0f
+        cover.layoutParams = lp
+        pinnedEnter = true
+    }
+
+    /** 撤掉钉死：解绑就位监听与兜底回调，约束链交回 [applyQualityCoverGeometry] 按当前档位挂载。 */
+    private fun releaseCoverPin() {
+        if (!pinnedEnter) return
+        pinnedEnter = false
+        settleRunnable?.let { settleHandler.removeCallbacks(it) }
+        settleRunnable = null
+        settleBottomListener?.let { binding.qualityBottom.removeOnLayoutChangeListener(it) }
+        settleBottomListener = null
+    }
+
+    /** 底栏就位后：撤钉死，挂新链并从快照位平移缩放到新落点，章名恢复可见。 */
+    private fun enterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
+        if (!pinnedEnter) return
+        releaseCoverPin()
+        animateCoverGeometry(gFrom, gNew)
+        binding.tvSubTitle.alpha = 1f
+    }
+
+    /**
+     * 等底栏高度就位（height>0）；下一帧兜底 + 300ms 超时强就位，避免监听漏触发导致圆一直钉住。
+     */
+    private fun scheduleEnterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
+        val bottom = binding.qualityBottom
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (bottom.height > 0) enterSettle(gFrom, gNew)
+        }
+        settleBottomListener = listener
+        bottom.addOnLayoutChangeListener(listener)
+        settleRunnable = Runnable { enterSettle(gFrom, gNew) }
+        settleHandler.post(settleRunnable!!)
+        settleHandler.postDelayed(settleRunnable!!, 300L)
     }
 
     /**
