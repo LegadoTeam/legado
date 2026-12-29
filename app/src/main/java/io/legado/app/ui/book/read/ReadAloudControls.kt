@@ -5,8 +5,10 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -196,7 +198,12 @@ class ReadAloudControls(
                 }
             }
             bar.clipToOutline = false
-            ViewCompat.setElevation(bar, 8.dpToPx().toFloat())
+            ViewCompat.setElevation(bar, 12.dpToPx().toFloat())
+            if (Build.VERSION.SDK_INT >= 28) {
+                val alpha = if (AppConfig.isNightTheme) 51 else 26
+                bar.setOutlineSpotShadowColor(Color.argb(alpha, 0, 0, 0))
+                bar.setOutlineAmbientShadowColor(Color.TRANSPARENT)
+            }
         } else {
             bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
             bar.outlineProvider = null
@@ -399,22 +406,22 @@ class ReadAloudControls(
         fun scaled(dp: Float) = (dp.dpToPx() * scale).roundToInt()
 
         if (immersive) {
-            val pad = scaled(3f)
-            val cover = (height - pad * 2).coerceAtLeast(20.dpToPx())
+            val pad = scaled(4f)
+            val cover = (height - scaled(6f)).coerceAtLeast(20.dpToPx())
             val button = (height * .80f).roundToInt().coerceAtLeast(20.dpToPx())
             val gap = scaled(4f)
             capsulePad = pad
             capsuleCoverSize = cover
             // 收起态外框是边长 = 高度的正方形，封面四周留对称缝，外圈为正圆
             capsuleCollapsedWidth = height
-            capsuleExpandedWidth = cover + gap + button * 2 + gap
+            capsuleExpandedWidth = capsuleCollapsedWidth + gap + button * 2 + gap
             capsuleButtonSize = button
             capsuleGap = gap
             capsule.updateLayoutParams<FrameLayout.LayoutParams> {
                 this.width = capsuleExpandedWidth
                 this.height = height
             }
-            capsule.setPadding(0, 0, 0, 0)
+            capsule.setPadding(pad, 0, pad, 0)
             binding.ivCapsuleCover.apply {
                 minimumWidth = 0
                 minimumHeight = 0

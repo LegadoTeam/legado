@@ -784,7 +784,6 @@ class ImmersiveListenActivity :
         val chapterSize = ReadBook.simulatedChapterSize
         val chapterTitle = ReadBook.curTextChapter?.chapter?.title
             ?: book.durChapterTitle
-            ?: getString(R.string.data_loading)
         binding.tvSubTitle.text = chapterTitle
         if (chapterSize > 0) {
             binding.tvChapterIndex.text = getString(

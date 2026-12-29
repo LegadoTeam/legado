@@ -133,10 +133,8 @@ class QualityUi(
     /** 定时气泡实测高度（px）；为 0 表示气泡未占位。 */
     private var timerBarH = 0
     private val timerTopMargin get() = dp(10f)
-    /** 气泡外缘与圆形外圈的纵向最小间距（px）；气泡居左、圆居中，横向已错开，纵向只留 6dp。 */
-    private val timerGap get() = dp(6f)
 
-    /** 封面圆最大直径（px）；宽度固定 260dp，高度随空间约束，圆按 min(宽,高) 裁切，不设最小直径下限。 */
+    /** 封面圆最大直径（px）；宽高同尺寸，按 min(宽,高) 内切裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
     /** g1 顶边↔圆、g2 圆↔字幕、g3 字幕↔章名 的最小间隙（px），富余三段联动均分。 */
     private val minGap get() = dp(16f)
@@ -818,8 +816,10 @@ class QualityUi(
 
     private fun applyChapterVisibility() {
         if (!quality) return
-        val visible = !chapterText.isNullOrBlank() && !showingSubtitleList
+        // 完整字幕页隐藏章名；封面页空标题用空格占位，保留一行高度，不 GONE 收起导致高度跳动
+        val visible = !showingSubtitleList
         binding.tvSubTitle.visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible && chapterText.isNullOrBlank()) binding.tvSubTitle.text = " "
         applySubTitleLayout()
     }
 
@@ -1139,52 +1139,40 @@ class QualityUi(
         return h
     }
 
-    /** 气泡避让的圆顶下限（px）：气泡距顶 margin + 气泡高 + 气泡↔圆 6dp；无气泡为 0。 */
-    private fun timerNeeded(): Int =
-        if (timerBarH > 0) timerTopMargin + timerBarH + timerGap else 0
-
-    /** 封面分配区高度（气泡在 g1 段内占位，不预先刨出分配区；仅防 0，不设最小直径下限）。 */
+    /** 封面分配区高度（仅防 0，不设最小直径下限）。 */
     private fun availableCoverH(h: Int): Int = h.coerceAtLeast(1)
 
     /**
-     * 纯函数几何：圆宽固定 260dp，高随分配区约束，圆按 min(宽,高) 裁切（两侧留空），不设最小直径。
+     * 圆的宽高/位置交约束链引擎分配，代码不写直径与顶坐标；本函数只决策字幕能放几行（降级档位）。
      * 横竖屏字幕逐档一致：降到 1+0 再全藏；藏完只显示居中圆。
-     * 字幕可见：竖屏圆贴 TAR（g1=0），富余在圆↔字幕(g2)、字幕↔章名(g3) 均分；横屏圆左区、字幕右区。
-     * 字幕不可见（无数据 / 全藏）：横竖屏一律水平垂直居中。气泡插在 g1 段内，不足 6dp 时补足避让下限。
-     * 同一台手机、同一状态下输入确定，圆尺寸与位置唯一确定。
+     * 字幕可见：圆在分配区间内垂直居中；横屏圆左区、字幕右区。
+     * 字幕不可见（无数据 / 全藏）：横竖屏一律水平垂直居中。气泡不参与圆的纵向位置预算。
      */
     private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, SubtitlePlan> {
         val A = pageNewH.coerceAtLeast(1)
-        val needed = timerNeeded()
+        val dOld = min(maxCoverD, pageOldH)
         if (hasSub) {
             for (plan in SUBTITLE_PLANS) {
                 val s = subtitleHeight(plan)
-                // 竖屏上下堆叠：圆高 + 字幕高 + 双间隙；横屏左右并排：纵向取圆高与字幕高的较大值
-                val needH = if (isLandscape) max(maxCoverD, s) + 2 * minGap else maxCoverD + s + 2 * minGap
+                // 横屏左右并排：纵向取圆高与字幕高较大值；竖屏上下堆叠：圆高 + 字幕高 + 双间隙
+                val needH = if (isLandscape) max(dOld, s) + 2 * minGap else dOld + s + 2 * minGap
                 if (needH <= A) {
-                    val d = maxCoverD
-                    val free = A - d - s - 2 * minGap
-                    val extra = free / 2
-                    val rem = free - extra * 2
-                    val g1 = 0
-                    val g2 = minGap + extra + rem
-                    val g3 = minGap + extra
-                    val top = maxOf(g1, needed)
+                    // 圆在约束链分配的区间内垂直居中，不贴顶；代码只决策字幕档位
+                    val top = (A - dOld) / 2
                     // 横屏右区：块高接近可用高（上下余量不足）时置顶，保证首行可见，不居中裁切
                     val topAlign = isLandscape && s >= A - minGap
-                    val geom = CoverGeom(d, top, g1, g2, g3, visible = true, landscapeSplit = isLandscape, topAlign = topAlign)
+                    val geom = CoverGeom(dOld, top, 0, minGap, minGap, visible = true, landscapeSplit = isLandscape, topAlign = topAlign)
                     return geom to plan
                 }
             }
-            // 字幕全藏完：圆在分配区内居中，再按气泡避让下限补足
-            val d = min(maxCoverD, A)
-            val top = maxOf((A - d) / 2, needed)
+            // 字幕全藏完：圆在分配区内居中（无最小直径下限，随高收缩）
+            val d = min(dOld, A)
+            val top = (A - d) / 2
             return CoverGeom(d, top, visible = false) to SubtitlePlan(0, 0)
         }
-        // 无字幕：分配区高 A 内居中——优先 260dp，A<260 随高收缩（无下限）；气泡避让下限照常叠加。
-        val d = min(maxCoverD, A)
-        val top = maxOf((A - d) / 2, needed)
-        return CoverGeom(d, top, visible = false) to SubtitlePlan(0, 0)
+        // 无字幕：按老页规则居中，圆优先 260dp、随高收缩（无下限）
+        val topOld = (pageOldH - dOld) / 2
+        return CoverGeom(dOld, topOld, visible = false) to SubtitlePlan(0, 0)
     }
 
     private fun applySubtitlePlan(plan: SubtitlePlan) {
@@ -1237,9 +1225,7 @@ class QualityUi(
         val container = pager.coverBinding.qualityTextContainer
         val src = origCoverLp as? ConstraintLayout.LayoutParams ?: return
         val lp = ConstraintLayout.LayoutParams(src)
-        // 宽保留 XML 260dp（不覆盖），高随分配区；圆由 CircleImageView 按 min(宽,高) 裁切，两侧留空
-        lp.height = g.size
-        lp.topMargin = g.top
+        // 圆宽高/位置交约束链：宽 260、高 0dp 吃约束，CircleImageView 按 min(宽,高) 内切；代码不写直径与顶坐标
         lp.bottomMargin = 0
         // 先清全部边约束，再按当前状态挂，避免残留上一方向/状态的约束
         lp.leftToLeft = ConstraintLayout.LayoutParams.UNSET
@@ -1248,8 +1234,9 @@ class QualityUi(
         lp.endToEnd = ConstraintLayout.LayoutParams.UNSET
         lp.startToEnd = ConstraintLayout.LayoutParams.UNSET
         lp.endToStart = ConstraintLayout.LayoutParams.UNSET
-        lp.topToTop = ConstraintSet.PARENT_ID
-        lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
+        // 圆顶挂气泡底边：气泡可见时圆在气泡下方；气泡 GONE 时约束退化，圆贴 parent 顶（紧贴 TAR）
+        lp.topToTop = ConstraintLayout.LayoutParams.UNSET
+        lp.topToBottom = binding.tvTimer.id
         lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
         lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
         when {
@@ -1261,10 +1248,11 @@ class QualityUi(
                 lp.verticalBias = 0.5f
             }
             g.visible -> {
-                // 竖屏有字幕：水平居中，贴 TAR
+                // 竖屏有字幕：水平居中，圆在约束链分配的区间内垂直居中，不贴顶
                 lp.leftToLeft = ConstraintSet.PARENT_ID
                 lp.rightToRight = ConstraintSet.PARENT_ID
-                lp.verticalBias = 0f
+                lp.bottomToBottom = ConstraintSet.PARENT_ID
+                lp.verticalBias = 0.5f
             }
             else -> {
                 // 字幕不可见（无数据 / 全藏）：水平垂直居中，横屏也不留左区

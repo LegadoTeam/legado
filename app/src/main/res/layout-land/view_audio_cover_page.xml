@@ -51,7 +51,8 @@
     <LinearLayout
         android:id="@+id/quality_text_container"
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
+        android:gravity="center_vertical"
         android:orientation="vertical"
         android:paddingStart="24dp"
         android:paddingEnd="24dp"
