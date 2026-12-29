@@ -23,10 +23,7 @@ class NetworkChangedListener(
     var onNetworkChanged: (() -> Unit)? = null
 
     private val receiver: NetworkChangedReceiver? by lazy {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            NetworkChangedReceiver()
-        }
-        return@lazy null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) NetworkChangedReceiver() else null
     }
 
     private val networkCallback: ConnectivityManager.NetworkCallback? by lazy {
