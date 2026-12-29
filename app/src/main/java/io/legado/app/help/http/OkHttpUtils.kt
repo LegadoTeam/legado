@@ -60,9 +60,19 @@ suspend fun OkHttpClient.newCallStrResponse(
     retry: Int = 0,
     builder: Request.Builder.() -> Unit
 ): StrResponse {
-    return newCallResponse(retry, builder).let {
+    return newCallResponse(retry, builder).decompressForText().let {
         StrResponse(it, it.body.text())
     }
+}
+
+// An explicit Accept-Encoding disables transparent decompression on the OkHttp path.
+// Decode only complete text responses, leaving byte requests and ranges untouched.
+internal fun Response.decompressForText(): Response {
+    if (request.header("Accept-Encoding") == null || headers("Content-Encoding").size != 1 ||
+        request.method == "HEAD" || request.header("Range") != null ||
+        code == 206 || header("Content-Range") != null
+    ) return this
+    return decompressResponse(this)
 }
 
 suspend fun Call.await(): Response = suspendCancellableCoroutine { block ->

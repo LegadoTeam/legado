@@ -25,10 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class RssVideoResponseLifecycleTest {
     private fun stream(
-        range: String = "bytes=100-",
+        range: String? = "bytes=100-",
         code: Int = 206,
         contentType: String = "video/mp4",
-        contentRange: String = "bytes 100-105/106",
+        contentRange: String? = if (code == 206) "bytes 100-105/106" else null,
+        path: String = "stream",
+        redirectedFrom: String? = null,
+        method: String = "GET",
         onClose: () -> Unit = {},
     ): RssProxyResponseInputStream {
         val source = object : ForwardingSource(Buffer().writeUtf8("abcdef")) {
@@ -38,10 +41,19 @@ class RssVideoResponseLifecycleTest {
             }
         }
         val body = source.buffer().asResponseBody(contentType.toMediaType())
+        val request = Request.Builder().url("https://example.com/$path").method(method, null)
+        if (range != null) request.header("Range", range)
         val response = Response.Builder()
-            .request(Request.Builder().url("https://example.com/stream").header("Range", range).build())
+            .request(request.build())
             .protocol(Protocol.HTTP_1_1).code(code).message("OK")
-            .header("Content-Range", contentRange).body(body).build()
+            .apply {
+                if (contentRange != null) header("Content-Range", contentRange)
+                if (redirectedFrom != null) {
+                    priorResponse(Response.Builder()
+                        .request(Request.Builder().url(redirectedFrom).build())
+                        .protocol(Protocol.HTTP_1_1).code(302).message("Found").build())
+                }
+            }.body(body).build()
         return RssProxyResponseInputStream(response, body)
     }
 
@@ -188,6 +200,61 @@ class RssVideoResponseLifecycleTest {
             it.releaseIfUnused(CoroutineScope(page))
             assertTrue(closed.await(3, TimeUnit.SECONDS))
             assertThrows(IOException::class.java) { it.read() }
+        }
+    }
+
+    @Test
+    fun unclaimedHlsSegmentsAndPlaylistsExpireEvenAfterRedirects() = runBlocking {
+        for (segment in listOf(
+            stream(null, 200, "video/mp2t"),
+            stream(null, 200, "video/iso.segment"),
+            stream(null, 200, "application/vnd.apple.mpegurl"),
+            stream(null, 200, path = "part.M4S?index=2"),
+            stream(null, 200, path = "live/list.m3u8"),
+            stream(null, 200, path = "audio.cmfa"),
+            stream(null, 200, path = "video.cmfv"),
+            stream(null, 200, redirectedFrom = "https://example.com/chunk.ts?token=1"),
+        )) {
+            segment.use {
+                it.releaseIfUnused(this, graceMillis = 0)
+                assertThrows(IOException::class.java) { it.read() }
+            }
+        }
+    }
+
+    @Test
+    fun pageCancellationReleasesOnlyUnclaimedHlsSegments() = runBlocking<Unit> {
+        val page = Job()
+        val scope = CoroutineScope(page)
+        stream(null, 200, path = "active.ts").use { active ->
+            stream(null, 200, path = "discarded.m4s").use { discarded ->
+                active.releaseIfUnused(scope)
+                discarded.releaseIfUnused(scope)
+                assertEquals('a'.code, active.read())
+                page.cancelAndJoin()
+                assertEquals('b'.code, active.read())
+                assertThrows(IOException::class.java) { discarded.read() }
+            }
+        }
+    }
+
+    @Test
+    fun wholeSegmentCleanupSkipsNonHlsAndPartialResponses() = runBlocking {
+        for (other in listOf(
+            stream(null, 200, path = "movie.mp4"),
+            stream(null, 200, path = "stream?name=part.ts"),
+            stream(null, 200, "image/png", path = "part.ts"),
+            stream(null, 200, path = "part.m4s", method = "HEAD"),
+            stream(null, 404, path = "part.ts"),
+            stream(null, 206, path = "part.ts"),
+            stream(null, 200, path = "part.ts", contentRange = "bytes 0-5/6"),
+            stream("bytes=0-", 200, path = "part.ts"),
+            stream("bytes=100-105", 206, path = "part.m4s"),
+        )) {
+            other.use {
+                it.releaseIfUnused(this, graceMillis = 0)
+                assertEquals('a'.code, it.read())
+            }
         }
     }
 
