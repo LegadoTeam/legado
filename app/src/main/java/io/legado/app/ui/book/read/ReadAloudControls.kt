@@ -8,7 +8,6 @@ import android.content.SharedPreferences
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.SystemClock
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -28,7 +27,6 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.TextViewCompat
 import io.legado.app.R
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ViewReadAloudFloatBarBinding
 import io.legado.app.help.CoverRotationController
@@ -804,7 +802,6 @@ class ReadAloudControls(
      * 然后立刻按当前角度续转，转速与原来一致。
      */
     fun onReturnSettled() {
-        logCoverState("CoverState settled")
         positionFrozen = false
         followingImmersive = false
         // 顺序很关键：先从当前角度把旋转续上，再重排位置；
@@ -814,20 +811,12 @@ class ReadAloudControls(
         if (immersiveMode) scheduleAutoCollapseAfterReturn()
     }
 
-    /** [QMDEBUG] 小封面（共享元素源视图）状态排查，仅打日志不改逻辑 */
-    private fun logCoverState(tag: String) {
-        val c = binding.ivCapsuleCover
-        AppLog.put("[QMDEBUG] $tag t=${SystemClock.elapsedRealtime()} cover=${c.width}x${c.height} vis=${c.visibility} " +
-            "alpha=${c.alpha} shown=${c.isShown} attached=${c.isAttachedToWindow} tn=${ViewCompat.getTransitionName(c)}")
-    }
-
     /**
      * 从沉浸听书返回正文：控件立刻展开到位（不播展开动画），这里只冻结位置。
      * 复旋与收起计时统一由落定（[onReturnSettled]）负责——它由过渡结束回调或兜底触发，
      * 不用固定时长去猜过渡什么时候走完。
      */
     fun onReturnFromImmersive() {
-        logCoverState("CoverState fromImmersive")
         transitionPending = false
         if (!immersiveMode) {
             resumeRotation()
@@ -976,8 +965,8 @@ private const val BAR_LEGACY_SHRINK = .74f
 private const val BAR_LEGACY_DIVISOR = 6f
 /** 最小宽度：再窄的话按比例算出的高度放不下胶囊里 20dp 的封面与按钮。 */
 private const val MIN_BAR_WIDTH = 120
-/** 默认宽度取首版的实际控件宽度（288 × 0.74 ≈ 213dp），不把长条一路撑到 288dp。 */
-private const val DEFAULT_BAR_WIDTH = 213
+/** 默认宽度 196dp，不把长条一路撑到 288dp。 */
+private const val DEFAULT_BAR_WIDTH = 196
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int = prefs.getInt(
     PreferKey.readAloudControlsWidth,

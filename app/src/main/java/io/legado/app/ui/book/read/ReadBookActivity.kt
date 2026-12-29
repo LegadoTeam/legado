@@ -356,7 +356,6 @@ class ReadBookActivity : BaseReadBookActivity(),
                 true,
             ) != false
             val bounds = data?.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
-            AppLog.put("[QMDEBUG] ReturnLauncher onResult t=${SystemClock.elapsedRealtime()} used=$used angle=$angle bounds=${bounds?.contentToString()}")
             // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
             // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
@@ -894,7 +893,6 @@ class ReadBookActivity : BaseReadBookActivity(),
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
         if (returningFromImmersive) {
-            AppLog.put("[QMDEBUG] ReadBook onResume returning t=${SystemClock.elapsedRealtime()}")
             // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
             ImmersiveListenActivity.lastReturnAngle = Float.NaN
             aloudControls.onReturnFromImmersive()
@@ -2460,20 +2458,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         window.sharedElementExitTransition = transition()
-        // [QMDEBUG] 返回共享元素转场起止监听，仅打时间戳不改逻辑
-        window.sharedElementReturnTransition = transition().addListener(object : Transition.TransitionListener {
-            override fun onTransitionStart(transition: Transition) {
-                AppLog.put("[QMDEBUG] ReturnTransition onStart t=${SystemClock.elapsedRealtime()}")
-            }
-            override fun onTransitionEnd(transition: Transition) {
-                AppLog.put("[QMDEBUG] ReturnTransition onEnd t=${SystemClock.elapsedRealtime()}")
-            }
-            override fun onTransitionCancel(transition: Transition) {
-                AppLog.put("[QMDEBUG] ReturnTransition onCancel t=${SystemClock.elapsedRealtime()}")
-            }
-            override fun onTransitionPause(transition: Transition) = Unit
-            override fun onTransitionResume(transition: Transition) = Unit
-        })
+        window.sharedElementReturnTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
             // 走 finishCoverReturn 而不是直接 onReturnSettled：

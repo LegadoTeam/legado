@@ -32,7 +32,6 @@ import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.Theme
 import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
@@ -283,6 +282,12 @@ class QualityUi(
             override fun onStartTrackingTouch(seekBar: SeekBar?) { onSeekStart?.invoke() }
             override fun onStopTrackingTouch(seekBar: SeekBar?) { onSeekStop?.invoke(seekBar?.progress ?: 0) }
         })
+        // 真实底栏量出高度后，把锚点从临时骨架切回真实底栏并收回骨架；未启用骨架时回调直接跳过
+        binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (skeletonActive && quality && binding.qualityBottom.height > 0) {
+                releaseSkeletonToReal()
+            }
+        }
         initTypography()
         addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
@@ -743,7 +748,6 @@ class QualityUi(
             }
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
             if (!isTimer) v.visibility = st.visibility
-            AppLog.put("[QMDEBUG] QualityExit timer=$isTimer vis=${v.visibility} snapVis=${st.visibility} text=${(v as? TextView)?.text}")
         }
         saved.clear()
         // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
@@ -773,7 +777,6 @@ class QualityUi(
                 includeFontPadding = st.includeFontPadding
             }
             visibility = View.VISIBLE
-            AppLog.put("[QMDEBUG] QualityExit chapter text=$text snapVis=${st?.visibility} vis=$visibility")
         }
         restoreTimerStyle()
         restoreTopBarColor()
@@ -887,26 +890,18 @@ class QualityUi(
         }
     }
 
-    /** MD3 封面字幕段切换：单容器串行，旧块淡出上移、新块淡入下移；400ms FastOutSlowIn，位移为字幕内容高 1/3。 */
+    /** MD3 封面字幕段切换：旧块淡出上移、新块淡入下移，400ms FastOutSlowIn，位移为块高 1/3。 */
     private fun animateSubtitleTextChange(cur: String?, next: String?) {
         val cb = pager.coverBinding
         val container = cb.qualityTextContainer
-        val curV = cb.qualitySubCurrent
-        val nextV = cb.qualitySubNext
-        // 位移基准取字幕内容高（可见段高度之和 + 14dp 段距），不按 0dp 容器的整段区域高，避免上弹幅度过大。
-        var contentH = 0
-        if (curV.visibility == View.VISIBLE) contentH += curV.height
-        if (nextV.visibility == View.VISIBLE) {
-            contentH += nextV.height
-            if (curV.visibility == View.VISIBLE) contentH += dp(14f)
-        }
-        if (contentH <= 0) {
-            curV.text = cur.orEmpty()
-            nextV.text = next.orEmpty()
+        val h = container.height
+        if (h <= 0) {
+            cb.qualitySubCurrent.text = cur.orEmpty()
+            cb.qualitySubNext.text = next.orEmpty()
             return
         }
-        val slide = contentH / 3f
         subtitleTextAnimator?.cancel()
+        val slide = h / 3f
         subtitleTextAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 400L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -920,8 +915,8 @@ class QualityUi(
                 } else {
                     if (!swapped) {
                         swapped = true
-                        curV.text = cur.orEmpty()
-                        nextV.text = next.orEmpty()
+                        cb.qualitySubCurrent.text = cur.orEmpty()
+                        cb.qualitySubNext.text = next.orEmpty()
                     }
                     val p = (t - 0.5f) / 0.5f
                     container.alpha = p
@@ -1054,6 +1049,7 @@ class QualityUi(
     }
 
     private fun setState(target: Boolean) {
+        val wasQuality = quality
         quality = target
         animator = null
         bottomHidden = false
@@ -1076,8 +1072,11 @@ class QualityUi(
         if (target) {
             saveSubTitleStyleIfNeeded()
             if (cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(rootWidth())
+            // 仅老→新进入这一帧启用骨架；已是新 UI 后的常驻刷新（切章节/横竖屏/字幕/气泡）不重复启用
+            if (!wasQuality) activateSkeleton()
         } else {
             cachedOldBottomH = -1
+            resetSkeleton()
         }
         if (target) enterQuality() else exitQuality()
 
@@ -1221,6 +1220,8 @@ class QualityUi(
         }
         val target = when {
             !qualityMode -> R.id.tv_sub_title
+            // 老→新切换帧：真实底栏尚未量出高度，先挂透明骨架顶住区间；就位后由 releaseSkeletonToReal 切回真实底栏
+            skeletonActive -> R.id.quality_bottom_skeleton
             else -> R.id.quality_bottom // 章名已进封面页，主链 pager 底边直挂底部栏，翻页不再切边界
         }
         if (target == pagerBottomTarget) return
@@ -1237,6 +1238,37 @@ class QualityUi(
     }
 
     private var pagerBottomTarget = -1
+
+    /**
+     * 老→新切换临时透明骨架是否在用。仅进入新 UI 的那一帧为 true：真实底栏刚归位、尚未量出高度，
+     * 先由结构/尺寸对齐真实底栏的骨架顶住底部区间；真实底栏就位后立即收回，不常驻、不进新旧视图动画集合。
+     */
+    private var skeletonActive = false
+
+    /**
+     * 老→新进入帧启用透明占位骨架。切换当帧真实底栏刚归位、尚未 measure 出高度，直接挂它会把 pager
+     * 撑大、上方圆与字幕先上弹再被约束链拉回；骨架先占住正确区间，避免新老切换时上方元素乱跳、提升观感。
+     */
+    private fun activateSkeleton() {
+        val sk = binding.qualityBottomSkeleton
+        skeletonActive = true
+        sk.visibility = View.INVISIBLE
+        measureHeight(sk, rootWidth(), true)
+    }
+
+    /** 真实底栏量出高度后：锚点切回真实底栏，骨架收回 GONE。 */
+    private fun releaseSkeletonToReal() {
+        if (!skeletonActive) return
+        skeletonActive = false
+        binding.qualityBottomSkeleton.visibility = View.GONE
+        applyPagerBottom(true)
+    }
+
+    /** 退出新 UI 或异常复位：骨架收回 GONE，不残留不可见占位。 */
+    private fun resetSkeleton() {
+        skeletonActive = false
+        binding.qualityBottomSkeleton.visibility = View.GONE
+    }
 
     private fun applyQualityCoverGeometry(g: CoverGeom) {
         if (appliedGeom == g) return
@@ -1359,7 +1391,6 @@ class QualityUi(
         val prevGeom = lastValidGeom
         val prevPlan = lastValidPlan
         if (stableH != root.height && prevGeom != null && prevPlan != null) {
-            AppLog.put("[QMDEBUG] QualityGeom clamp h=${root.height} prev=$lastValidRootH keep=${prevGeom.top}/${prevGeom.size}")
             return prevGeom to prevPlan
         }
         val result = qualityGeom(newPageH, oldPageH, hasSubtitle)
@@ -1372,7 +1403,6 @@ class QualityUi(
     /** 中间态高度钳制：较上一帧放大超限时返回上一帧合法高度，供落地帧与动画终点锚点共用。 */
     private fun stableRootHeight(h: Int): Int {
         if (lastValidRootH > 0 && h > heightCeiling(lastValidRootH)) {
-            AppLog.put("[QMDEBUG] QualityGeom clampH h=$h prev=$lastValidRootH")
             return lastValidRootH
         }
         return h
@@ -1384,28 +1414,14 @@ class QualityUi(
 
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) {
-            AppLog.put("[QMDEBUG] QualityGeom skip animating=$animating quality=$quality busy=$geometryBusy")
             return
         }
         geometryBusy = true
         try {
-            val result = computeGeom()
-            if (result == null) {
-                val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout)
-                AppLog.put("[QMDEBUG] QualityGeom null root=${root?.width}x${root?.height} hasSub=$hasSubtitle")
-                return
-            }
+            val result = computeGeom() ?: return
             val (g, plan) = result
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
-            val cover = pager.coverBinding.ivCover
-            val cont = pager.coverBinding.qualityTextContainer
-            AppLog.put(
-                "[QMDEBUG] QualityGeom land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
-                    "topAlign=${g.topAlign} size=${g.size} top=${g.top} " +
-                    "plan=${plan.currentLines}+${plan.nextLines} show=${plan.show} " +
-                    "cover=${cover.width}x${cover.height} cont=${cont.width}x${cont.height}"
-            )
         } finally {
             geometryBusy = false
         }
@@ -1414,15 +1430,9 @@ class QualityUi(
     /** 几何相对上次发生变化时，对圆做 320ms 位移/缩放过渡；一致则直接套用。 */
     private fun refreshGeometryAnimated() {
         if (animating || !quality || geometryBusy) {
-            AppLog.put("[QMDEBUG] QualityGeom(anim) skip animating=$animating quality=$quality busy=$geometryBusy")
             return
         }
-        val result = computeGeom()
-        if (result == null) {
-            val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout)
-            AppLog.put("[QMDEBUG] QualityGeom(anim) null root=${root?.width}x${root?.height} hasSub=$hasSubtitle")
-            return
-        }
+        val result = computeGeom() ?: return
         val gTo = result.first
         val gFrom = appliedGeom
         geometryBusy = true
@@ -1434,11 +1444,6 @@ class QualityUi(
                 applyQualityCoverGeometry(gTo)
             }
             applySubtitlePlan(result.second)
-            AppLog.put(
-                "[QMDEBUG] QualityGeom(anim) animate=$changed hasSub=$hasSubtitle " +
-                    "from=${gFrom?.top}/${gFrom?.size} to=${gTo.top}/${gTo.size} " +
-                    "plan=${result.second.currentLines}+${result.second.nextLines} show=${result.second.show}"
-            )
         } finally {
             geometryBusy = false
         }
@@ -1461,11 +1466,6 @@ class QualityUi(
             visible = gTo.visible, landscapeSplit = gTo.landscapeSplit, topAlign = gTo.topAlign) else gTo
         val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
         val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
-        AppLog.put(
-            "[QMDEBUG] QualityGeom(animExec) hasSub=$hasSubtitle " +
-                "from=${gFromReal.top}/${gFromReal.size} to=${gToReal.top}/${gToReal.size} " +
-                "dy0=$dy0 s0=$s0"
-        )
         subtitleChangeAnimator?.cancel()
         cover.translationY = dy0
         cover.scaleX = s0
@@ -1561,10 +1561,6 @@ class QualityUi(
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        AppLog.put(
-            "[QMDEBUG] QualityGeom(switch) target=$target hasSub=$hasSubtitle " +
-                "from=${gFrom.top}/${gFrom.size} to=${gTo.top}/${gTo.size} dy0=$dy0 s0=$s0"
-        )
         val fromOffsetY = startOffsetY ?: dy0
         val fromScale = startScale ?: s0
         if (target) {
@@ -1625,12 +1621,15 @@ class QualityUi(
                     animating = false
                     resetCoverMotion(cover)
                     setState(target)
+                    // 兜底：监听未触发到时，动画结束把骨架切回真实底栏并收回
+                    releaseSkeletonToReal()
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     animating = false
                     resetCoverMotion(cover)
                     // 动画被中断时归位可见性，避免新旧两套视图同时 VISIBLE 暴露老 UI
                     setState(quality)
+                    resetSkeleton()
                 }
             })
         }

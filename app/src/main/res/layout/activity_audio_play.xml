@@ -339,4 +339,115 @@
             android:gravity="center"
             android:orientation="horizontal" />
     </LinearLayout>
+
+    <!--
+      老→新切换临时占位骨架：结构/高度逐段对齐 quality_bottom，全透明、不可点、不进无障碍焦点。
+      仅老 UI 切新 UI 的当帧把 pager 底边先挂到本骨架顶住区间；真实底栏高度就位后先挂真实底栏，再把本骨架置回 GONE。
+      平时 GONE 不参与测量；新→老、新 UI 常驻（切章节/横竖屏/字幕滚动/气泡显隐）一律不使用。
+    -->
+    <LinearLayout
+        android:id="@+id/quality_bottom_skeleton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clickable="false"
+        android:focusable="false"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:layout_marginStart="24dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="24dp" />
+
+        <!-- 时间行：对齐 quality_time_row，左占满剩余宽、右自然宽；文本色透明不显示字 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1f"
+                android:gravity="start"
+                android:includeFontPadding="false"
+                android:text=" "
+                android:textColor="@android:color/transparent"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text=" "
+                android:textColor="@android:color/transparent"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- row1：对齐 quality_row1，顺序 上一首48 / 播放72 / 下一首48 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:layout_marginTop="16dp">
+
+            <View
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="24dp"
+                android:layout_marginEnd="24dp" />
+
+            <View
+                android:layout_width="72dp"
+                android:layout_height="72dp" />
+
+            <View
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="24dp"
+                android:layout_marginEnd="24dp" />
+        </LinearLayout>
+
+        <!-- row2：对齐 quality_row2，顺序 定时 / 倍速 / 模式 / 目录，四个 36dp -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="16dp">
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp" />
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp" />
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp" />
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp" />
+        </LinearLayout>
+    </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>
