@@ -37,6 +37,7 @@ import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.getToolbarTextColor
 import io.legado.app.ui.book.audio.AudioSubtitlePager
+import io.legado.app.utils.LogUtils
 import io.legado.app.utils.applyTint
 import io.legado.app.utils.spToPx
 import kotlinx.coroutines.Job
@@ -97,6 +98,8 @@ class QualityUi(
     private var coverOrigin: String? = null
     private var initialized = false
     private var quality = false
+    // QMDEBUG 临时排查日志标签，定位后删除
+    private val geomLogTag = "QMDebugGeom"
     private var animating = false
     private var bottomHidden = false
     /** 歌词列表是否非空（有无字幕）；不看当前两句文本是否空行。空间挤掉字幕由 plan.show 单独判定。 */
@@ -893,7 +896,7 @@ class QualityUi(
         }
     }
 
-    /** MD3 封面字幕段切换：交叉淡入淡出，容器单向从下方轻微上滑到位，520ms 标准减速，无往返弹跳。 */
+    /** MD3 封面字幕段切换：旧块淡出上移、新块淡入下移，400ms FastOutSlowIn，位移为块高 1/3。 */
     private fun animateSubtitleTextChange(cur: String?, next: String?) {
         val cb = pager.coverBinding
         val container = cb.qualityTextContainer
@@ -904,24 +907,26 @@ class QualityUi(
             return
         }
         subtitleTextAnimator?.cancel()
-        val slide = h / 6f
+        val slide = h / 3f
         subtitleTextAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 520L
+            duration = 400L
             interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
             var swapped = false
             addUpdateListener {
                 val t = it.animatedValue as Float
-                // 单向：容器从下方 slide 处平滑上滑到 0，不做上窜-回落的折返
-                container.translationY = slide * (1f - t)
                 if (t < 0.5f) {
-                    container.alpha = 1f - t / 0.5f
+                    val p = t / 0.5f
+                    container.alpha = 1f - p
+                    container.translationY = -slide * p
                 } else {
                     if (!swapped) {
                         swapped = true
                         cb.qualitySubCurrent.text = cur.orEmpty()
                         cb.qualitySubNext.text = next.orEmpty()
                     }
-                    container.alpha = (t - 0.5f) / 0.5f
+                    val p = (t - 0.5f) / 0.5f
+                    container.alpha = p
+                    container.translationY = slide * (1f - p)
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -1430,6 +1435,7 @@ class QualityUi(
             visible = gTo.visible, landscapeSplit = gTo.landscapeSplit, topAlign = gTo.topAlign) else gTo
         val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
         val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
+        LogUtils.d(geomLogTag) { "coverAnim gFromReal top=${gFromReal.top} size=${gFromReal.size} gToReal top=${gToReal.top} size=${gToReal.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0" }
         subtitleChangeAnimator?.cancel()
         cover.translationY = dy0
         cover.scaleX = s0
@@ -1472,6 +1478,7 @@ class QualityUi(
             setState(target)
             return
         }
+        LogUtils.d(geomLogTag) { "animateTo target=$target startQuality=$quality hasSub=$hasSubtitle landscape=$isLandscape w=$w h=$h" }
         // 先算起点几何（切换前状态）
         if (target && cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(w)
         val deltaBefore = measureBottomDelta(w)
@@ -1495,6 +1502,7 @@ class QualityUi(
             gFromRaw.copy(top = cover.top, size = cover.height, visible = gFromRaw.visible,
                 landscapeSplit = gFromRaw.landscapeSplit, topAlign = gFromRaw.topAlign)
         } else gFromRaw
+        LogUtils.d(geomLogTag) { "gFrom top=${gFrom.top} size=${gFrom.size} real top=${cover.top} h=${cover.height}" }
 
         // 老→新首帧：圆先钉在原位等候底栏就位，避免中间态撑高把圆顶偏上弹；新→老不钉。
         val enterPin = target && !quality
@@ -1520,6 +1528,7 @@ class QualityUi(
         }
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         val gToRaw = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
+        LogUtils.d(geomLogTag) { "geom hAfter=$hAfter delta=$deltaAfter newPageH=$newPageH oldPageH=$oldPageH gNew top=${gNew.top} size=${gNew.size} bottomH=${binding.qualityBottom.height}" }
         applySubtitlePlan(planNew)
         if (target) {
             applyQualityCoverGeometry(gNew)
@@ -1539,6 +1548,7 @@ class QualityUi(
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        LogUtils.d(geomLogTag) { "gTo top=${gTo.top} size=${gTo.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin" }
         val fromOffsetY = startOffsetY ?: dy0
         val fromScale = startScale ?: s0
         if (target) {
@@ -1662,6 +1672,7 @@ class QualityUi(
     /** 底栏就位后：撤钉死，挂新链并从快照位平移缩放到新落点，章名恢复可见。 */
     private fun enterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
         if (!pinnedEnter) return
+        LogUtils.d(geomLogTag) { "enterSettle gFrom top=${gFrom.top} size=${gFrom.size} gNew top=${gNew.top} size=${gNew.size}" }
         releaseCoverPin()
         animateCoverGeometry(gFrom, gNew)
         binding.tvSubTitle.alpha = 1f
@@ -1673,11 +1684,17 @@ class QualityUi(
     private fun scheduleEnterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
         val bottom = binding.qualityBottom
         val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (bottom.height > 0) enterSettle(gFrom, gNew)
+            if (bottom.height > 0) {
+                LogUtils.d(geomLogTag) { "settle listener bottomH=${bottom.height}" }
+                enterSettle(gFrom, gNew)
+            }
         }
         settleBottomListener = listener
         bottom.addOnLayoutChangeListener(listener)
-        settleRunnable = Runnable { enterSettle(gFrom, gNew) }
+        settleRunnable = Runnable {
+            LogUtils.d(geomLogTag) { "settle runnable bottomH=${bottom.height}" }
+            enterSettle(gFrom, gNew)
+        }
         settleHandler.post(settleRunnable!!)
         settleHandler.postDelayed(settleRunnable!!, 300L)
     }
