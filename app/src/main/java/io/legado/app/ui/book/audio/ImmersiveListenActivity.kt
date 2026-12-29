@@ -31,6 +31,7 @@ import com.dirror.lyricviewx.OnPlayClickListener
 import com.dirror.lyricviewx.R as LyricR
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
@@ -232,7 +233,9 @@ class ImmersiveListenActivity :
         window.sharedElementEnterTransition = coverTransition()
         window.sharedElementReturnTransition = coverTransition()
         super.onCreate(savedInstanceState)
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+        val hasShared = intent.hasExtra(EXTRA_COVER_ROTATION)
+        AppLog.put("[QMDEBUG] ImmersiveTransition onCreate sharedElement=$hasShared")
+        if (hasShared) {
             postponeEnterTransition()
         }
     }
@@ -273,6 +276,7 @@ class ImmersiveListenActivity :
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
+        AppLog.put("[QMDEBUG] ImmersiveTransition finish shared=$hasSharedElement onList=$onSubtitleList used=$usedCoverTransition")
         // 先取封面屏幕矩形，再做归位：归位会把封面搬回老 UI 几何，
         // 提前采样才能保留当前真实落点，避免返回动画起点偏到原位。
         val coverBounds = coverBoundsOnScreen()
@@ -332,6 +336,7 @@ class ImmersiveListenActivity :
         binding.titleBar.setBackgroundResource(R.color.transparent)
         if (ReadBook.book == null) {
             if (intent.hasExtra(EXTRA_COVER_ROTATION)) startPostponedEnterTransition()
+            AppLog.put("[QMDEBUG] ImmersiveTransition book=null 早退")
             super.finish()
             return
         }
@@ -344,7 +349,11 @@ class ImmersiveListenActivity :
             }
         }
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
-            subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
+            subtitlePager.coverBinding.ivCover.doOnLayout {
+                val c = subtitlePager.coverBinding.ivCover
+                AppLog.put("[QMDEBUG] ImmersiveTransition coverLayout w=${c.width} h=${c.height} startPostponed")
+                startPostponedEnterTransition()
+            }
         }
         BaseReadAloudService.immersiveListenActive = true
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
@@ -359,9 +368,17 @@ class ImmersiveListenActivity :
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        val oldNight = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val newNight = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val cover = subtitlePager.coverBinding.ivCover
+        AppLog.put("[QMDEBUG] NightConfig oldNight=$oldNight newNight=$newNight nightTheme=${AppConfig.isNightTheme} " +
+            "shared=${intent.hasExtra(EXTRA_COVER_ROTATION)} cover=${cover.width}x${cover.height} " +
+            "vis=${cover.visibility} tn=${cover.transitionName}")
         super.onConfigurationChanged(newConfig)
         // 已在 Manifest 拦 uiMode，日夜切换不重建页面；手动按新日夜重绘新皮肤与顶栏着色，保留封面/转场状态
         qualityUi.onNightChanged()
+        AppLog.put("[QMDEBUG] NightConfig after onNightChanged nightTheme=${AppConfig.isNightTheme} " +
+            "cover=${cover.width}x${cover.height} vis=${cover.visibility} tn=${cover.transitionName}")
     }
 
     override fun onResume() {
@@ -806,6 +823,7 @@ class ImmersiveListenActivity :
 
     private fun upCover(path: String?, sourceOrigin: String?) {
         if (path.isNullOrBlank() || AppConfig.useDefaultCover) {
+            AppLog.put("[QMDEBUG] ImmersiveTransition cover=default pathBlank=${path.isNullOrBlank()} useDefault=${AppConfig.useDefaultCover}")
             val requests = Glide.with(this)
             val cover = subtitlePager.coverBinding.ivCover
             requests.clear(binding.ivBg)
@@ -820,12 +838,15 @@ class ImmersiveListenActivity :
                     val size = cover.width.takeIf { it > 0 } ?: return@post
                     BookCover.buildDetailSnapshot(this, book, size) { bmp ->
                         cover.setImageBitmap(bmp)
+                        AppLog.put("[QMDEBUG] ImmersiveTransition snapshotReady w=${cover.width} h=${cover.height}")
                     }?.let { cover.setImageBitmap(it) }
                 }
             }
             return
         }
         BookCover.load(this, path, sourceOrigin = sourceOrigin) {
+            val c = subtitlePager.coverBinding.ivCover
+            AppLog.put("[QMDEBUG] ImmersiveTransition coverReady w=${c.width} h=${c.height}")
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
                 .into(binding.ivBg)
         }.into(subtitlePager.coverBinding.ivCover)

@@ -204,7 +204,8 @@ class ReadAloudControls(
             bar.background = ContextCompat.getDrawable(context, R.drawable.bg_read_aloud_float_bar)
             bar.outlineProvider = null
             ViewCompat.setElevation(bar, 0f)
-            binding.ivCapsuleCover.borderWidth = 2.dpToPx()
+            // 常驻胶囊封面不描边（学 master 原生）；不设描边宽度即不画默认黑圈
+            binding.ivCapsuleCover.borderWidth = 0
         }
     }
 
@@ -511,6 +512,11 @@ class ReadAloudControls(
             else android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
         val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
         val gap = (capsuleGap * progress).roundToInt()
+        // 收起态两个按钮 GONE 不占位，整组只剩封面，gravity=CENTER 才能把封面真正水平居中；
+        // 展开半程后再 VISIBLE，宽度/alpha/marginStart 仍按 progress 插值，不另起动画。
+        val showButtons = collapse <= .5f
+        binding.ivCapsulePause.visibility = if (showButtons) View.VISIBLE else View.GONE
+        binding.ivCapsuleStop.visibility = if (showButtons) View.VISIBLE else View.GONE
         // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
         val coverStart = (3.dpToPx() * progress).roundToInt()
         binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
@@ -998,7 +1004,8 @@ internal fun applyReadAloudControlStyle(
     eInk: Boolean,
 ) {
     root.alpha = 1f
-    root.elevation = 0f
+    // elevation 不在此清零：交回 applyCapsuleStyle 统一管（智感 8dp、老分支 0），
+    // 否则这里会把胶囊阴影 elevation 清成 0，投影画不出来。
     (root.background.mutate() as GradientDrawable).apply {
         setColor(ColorUtils.withAlpha(background, opacityPercent.coerceIn(0, 100) / 100f))
         setStroke(strokeWidth, ColorUtils.withAlpha(foreground, if (eInk) 1f else .25f))

@@ -14,7 +14,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -33,6 +32,7 @@ import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.Theme
 import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
@@ -76,7 +76,7 @@ class QualityUi(
         val drawable: Drawable?, val imageTint: ColorStateList?,
         val text: CharSequence?, val textColor: ColorStateList?, val textSize: Float,
         val includeFontPadding: Boolean,
-        val padding: IntArray,
+        val padding: IntArray, val visibility: Int,
     )
 
     private val saved = LinkedHashMap<View, SavedState>()
@@ -309,9 +309,9 @@ class QualityUi(
 
     private fun initTypography() {
         val cb = pager.coverBinding
-        // MD3 CoverPage：current=bodyLarge(Medium) 17sp，next=bodyMedium(Regular) 14sp；两段段距 12dp。
-        // 行高取 M3 角色固定行高绝对值：bodyLarge 24、bodyMedium 20（比=行高/字号）。
-        configureSubtitle(cb.qualitySubCurrent, 17f, 24f / 17f,
+        // 封面两段：current 16sp Medium、next 14sp Regular；两段段距 14dp。
+        // current 行高绝对值保持 24sp（ratio=24/16），只缩字号、行距不收。
+        configureSubtitle(cb.qualitySubCurrent, 16f, 24f / 16f,
             Typeface.create("sans-serif-medium", Typeface.NORMAL))
         configureSubtitle(cb.qualitySubNext, 14f, 20f / 14f, Typeface.DEFAULT)
     }
@@ -524,6 +524,7 @@ class QualityUi(
             textSize = tv?.textSize ?: 0f,
             includeFontPadding = tv?.includeFontPadding ?: true,
             padding = intArrayOf(v.paddingLeft, v.paddingTop, v.paddingRight, v.paddingBottom),
+            visibility = v.visibility,
         )
     }
 
@@ -733,6 +734,7 @@ class QualityUi(
                 v.includeFontPadding = st.includeFontPadding
             }
             v.setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
+            v.visibility = st.visibility
         }
         saved.clear()
         // 按进入前的完整子 View 顺序重排，杜绝 spacer 与按钮错位
@@ -754,14 +756,17 @@ class QualityUi(
         binding.tvSubTitle.apply {
             val st = savedSubTitle
             if (st != null) {
+                st.text?.let { text = it }
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, st.textSize)
                 st.textColor?.let { setTextColor(it) }
                 setPadding(st.padding[0], st.padding[1], st.padding[2], st.padding[3])
                 maxLines = st.maxLines
                 gravity = st.gravity
                 includeFontPadding = st.includeFontPadding
+                visibility = st.visibility
+            } else {
+                visibility = View.VISIBLE
             }
-            visibility = View.VISIBLE
         }
         restoreTimerStyle()
         restoreTopBarColor()
@@ -770,8 +775,10 @@ class QualityUi(
     }
 
     private data class SubTitleStyle(
-        val textSize: Float, val textColor: ColorStateList?, val padding: IntArray,
+        val text: CharSequence?, val textSize: Float, val textColor: ColorStateList?,
+        val padding: IntArray,
         val maxLines: Int, val gravity: Int, val includeFontPadding: Boolean,
+        val visibility: Int,
     )
 
     private var savedSubTitle: SubTitleStyle? = null
@@ -780,9 +787,9 @@ class QualityUi(
         if (savedSubTitle != null) return
         binding.tvSubTitle.let {
             savedSubTitle = SubTitleStyle(
-                it.textSize, it.textColors,
+                it.text, it.textSize, it.textColors,
                 intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom),
-                it.maxLines, it.gravity, it.includeFontPadding,
+                it.maxLines, it.gravity, it.includeFontPadding, it.visibility,
             )
         }
     }
@@ -925,7 +932,7 @@ class QualityUi(
 
     /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
     private fun animateCoverForSubtitleChange() {
-        val root = coverPage ?: return
+        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
         if (root.width <= 0 || root.height <= 0) return
         val delta = measureBottomDelta(root.width)
         val newPageH = availableCoverH(root.height)
@@ -1326,7 +1333,7 @@ class QualityUi(
     }
 
     private fun computeGeom(): Pair<CoverGeom, SubtitlePlan>? {
-        val root = coverPage ?: return null
+        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return null
         if (root.width <= 0 || root.height <= 0) return null
         refreshTimerBar()
         val delta = measureBottomDelta(root.width)
@@ -1336,18 +1343,27 @@ class QualityUi(
     }
 
     private fun refreshQualityGeometry() {
-        if (animating || !quality || geometryBusy) return
+        if (animating || !quality || geometryBusy) {
+            AppLog.put("[QMDEBUG] QualityGeom skip animating=$animating quality=$quality busy=$geometryBusy")
+            return
+        }
         geometryBusy = true
         try {
-            val (g, plan) = computeGeom() ?: return
+            val result = computeGeom()
+            if (result == null) {
+                val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout)
+                AppLog.put("[QMDEBUG] QualityGeom null root=${root?.width}x${root?.height} hasSub=$hasSubtitle")
+                return
+            }
+            val (g, plan) = result
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
             val cover = pager.coverBinding.ivCover
             val cont = pager.coverBinding.qualityTextContainer
-            Log.d(
-                "QualityGeom",
-                "land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
+            AppLog.put(
+                "[QMDEBUG] QualityGeom land=$isLandscape hasSub=$hasSubtitle vis=${g.visible} split=${g.landscapeSplit} " +
                     "topAlign=${g.topAlign} size=${g.size} top=${g.top} " +
+                    "plan=${plan.currentLines}+${plan.nextLines} show=${plan.show} " +
                     "cover=${cover.width}x${cover.height} cont=${cont.width}x${cont.height}"
             )
         } finally {
@@ -1357,18 +1373,32 @@ class QualityUi(
 
     /** 几何相对上次发生变化时，对圆做 320ms 位移/缩放过渡；一致则直接套用。 */
     private fun refreshGeometryAnimated() {
-        if (animating || !quality || geometryBusy) return
-        val result = computeGeom() ?: return
+        if (animating || !quality || geometryBusy) {
+            AppLog.put("[QMDEBUG] QualityGeom(anim) skip animating=$animating quality=$quality busy=$geometryBusy")
+            return
+        }
+        val result = computeGeom()
+        if (result == null) {
+            val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout)
+            AppLog.put("[QMDEBUG] QualityGeom(anim) null root=${root?.width}x${root?.height} hasSub=$hasSubtitle")
+            return
+        }
         val gTo = result.first
         val gFrom = appliedGeom
         geometryBusy = true
         try {
-            if (gFrom != null && !sameGeom(gFrom, gTo)) {
+            val changed = gFrom != null && !sameGeom(gFrom, gTo)
+            if (changed) {
                 animateCoverGeometry(gFrom, gTo)
             } else {
                 applyQualityCoverGeometry(gTo)
             }
             applySubtitlePlan(result.second)
+            AppLog.put(
+                "[QMDEBUG] QualityGeom(anim) animate=$changed hasSub=$hasSubtitle " +
+                    "from=${gFrom?.top}/${gFrom?.size} to=${gTo.top}/${gTo.size} " +
+                    "plan=${result.second.currentLines}+${result.second.nextLines} show=${result.second.show}"
+            )
         } finally {
             geometryBusy = false
         }
@@ -1381,9 +1411,21 @@ class QualityUi(
     /** 圆几何从 gFrom 平滑过渡到 gTo：translationY 补上下位移、scale 补直径差，结束归位。 */
     private fun animateCoverGeometry(gFrom: CoverGeom, gTo: CoverGeom) {
         val cover = pager.coverBinding.ivCover
-        val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
-        val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        // 起点以上一态真实落点为准；换 LP 前封面仍在旧位置
+        val gFromReal = if (cover.height > 0) gFrom.copy(top = cover.top, size = cover.height,
+            visible = gFrom.visible, landscapeSplit = gFrom.landscapeSplit, topAlign = gFrom.topAlign) else gFrom
         applyQualityCoverGeometry(gTo)
+        // 约束链落地位置与公式坐标不一致：同步解算一次，终点取引擎真实落点
+        forceLayoutCover()
+        val gToReal = if (cover.height > 0) gTo.copy(top = cover.top, size = cover.height,
+            visible = gTo.visible, landscapeSplit = gTo.landscapeSplit, topAlign = gTo.topAlign) else gTo
+        val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
+        val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
+        AppLog.put(
+            "[QMDEBUG] QualityGeom(animExec) hasSub=$hasSubtitle " +
+                "from=${gFromReal.top}/${gFromReal.size} to=${gToReal.top}/${gToReal.size} " +
+                "dy0=$dy0 s0=$s0"
+        )
         subtitleChangeAnimator?.cancel()
         cover.translationY = dy0
         cover.scaleX = s0
@@ -1446,7 +1488,8 @@ class QualityUi(
         // 起点圆心以封面真实布局位置为准校准：切换前封面仍挂在旧状态 LayoutParams 上，
         // 用真实 top/直径兜底公式口径，避免首帧按假想位置偏移再被动画拉回，造成先跳一下。
         val gFrom = if (cover.height > 0) {
-            gFromRaw.copy(top = cover.top, size = cover.height)
+            gFromRaw.copy(top = cover.top, size = cover.height, visible = gFromRaw.visible,
+                landscapeSplit = gFromRaw.landscapeSplit, topAlign = gFromRaw.topAlign)
         } else gFromRaw
 
         animating = true
@@ -1464,12 +1507,24 @@ class QualityUi(
             newPageH = (hAfter - deltaAfter).coerceAtLeast(1)
         }
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
-        val gTo = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
-        if (target) applyQualityCoverGeometry(gNew)
+        val gToRaw = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
         applySubtitlePlan(planNew)
+        if (target) {
+            applyQualityCoverGeometry(gNew)
+            // 约束链落地位置与公式坐标不一致：强制解算一次，取引擎真实落点作为终点
+            forceLayoutCover()
+        }
+        val gTo = if (target && cover.height > 0) {
+            gToRaw.copy(top = cover.top, size = cover.height, visible = gToRaw.visible,
+                landscapeSplit = gToRaw.landscapeSplit, topAlign = gToRaw.topAlign)
+        } else gToRaw
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
+        AppLog.put(
+            "[QMDEBUG] QualityGeom(switch) target=$target hasSub=$hasSubtitle " +
+                "from=${gFrom.top}/${gFrom.size} to=${gTo.top}/${gTo.size} dy0=$dy0 s0=$s0"
+        )
         val fromOffsetY = startOffsetY ?: dy0
         val fromScale = startScale ?: s0
         if (target) {
@@ -1548,6 +1603,21 @@ class QualityUi(
         cover.translationY = 0f
         cover.scaleX = 1f
         cover.scaleY = 1f
+    }
+
+    /**
+     * 约束链换 LP 后同步解算一次整页，读引擎给封面的真实 top/直径。
+     * 动画补偿量必须以引擎真实落点为准，不能用 qualityGeom 的公式坐标，
+     * 否则终点圆心偏上、动画先飞出屏幕再落回。
+     */
+    private fun forceLayoutCover() {
+        val root = coverPage ?: (pager.coverBinding.root as? ConstraintLayout) ?: return
+        if (root.width <= 0 || root.height <= 0) return
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(root.left, root.top, root.right, root.bottom)
     }
 
     private fun attachCoverSizing() {
@@ -1644,6 +1714,9 @@ class QualityUi(
         subtitleTextAnimator?.cancel()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
+        // 动画被直接取消时 listener 未必回调，兜底复位守卫，避免标记残留挡住后续重排
+        animating = false
+        geometryBusy = false
         backdrop.clearEffect()
     }
 }
