@@ -426,6 +426,11 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean, entry: Boolean) {
             this.entry = entry
             binding.tvSubtitleItem.apply {
+                contentDescription = if (text.isNotBlank()) {
+                    context.getString(R.string.audio_subtitle_jump, text)
+                } else {
+                    null
+                }
                 // 按压波纹与当前朗读位置分开处理：入口行无波纹
                 foreground = if (entry) null else rippleForeground
                 this.text = text.ifEmpty { " " }

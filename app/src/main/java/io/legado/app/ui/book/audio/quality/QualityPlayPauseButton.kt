@@ -6,10 +6,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Build
 import android.util.AttributeSet
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
+import io.legado.app.R
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -27,6 +30,7 @@ class QualityPlayPauseButton @JvmOverloads constructor(
     private val iconPath = Path()
     private val easing = PathInterpolator(0.4f, 0f, 0.2f, 1f)
     private var progress = 0f
+    private var playing = false
     private var containerColor = Color.WHITE
     private var contentColor = Color.BLACK
     private var colors: QualityColors? = null
@@ -39,12 +43,14 @@ class QualityPlayPauseButton @JvmOverloads constructor(
     init {
         // 取色完成前先用 fallback 色板，避免首帧白底黑图标
         bindColors(QualityScheme.build(QualityScheme.FALLBACK_SEED, io.legado.app.help.config.AppConfig.isNightTheme))
+        updateAccessibility()
     }
 
     /** MD3 AnimatedPlayPauseButton 的加载态：56dp / 3dp 圆形进度，颜色随 contentColor。 */
     fun setLoading(value: Boolean) {
         if (loading == value) return
         loading = value
+        updateAccessibility()
         loadingAnimator?.cancel()
         loadingAnimator = null
         if (value) startLoadingAnimator()
@@ -72,6 +78,8 @@ class QualityPlayPauseButton @JvmOverloads constructor(
     }
 
     fun setPlaying(playing: Boolean, animate: Boolean) {
+        this.playing = playing
+        updateAccessibility()
         val target = if (playing) 1f else 0f
         animator?.cancel()
         if (!animate || progress == target) {
@@ -96,6 +104,28 @@ class QualityPlayPauseButton @JvmOverloads constructor(
         val c = colors ?: return
         containerColor = lerpArgb(c.secondaryContainer, c.primaryContainer, p)
         contentColor = lerpArgb(c.onSecondaryContainer, c.onPrimaryContainer, p)
+    }
+
+    private fun updateAccessibility() {
+        val desc = context.getString(when {
+            loading -> R.string.is_loading
+            playing -> R.string.pause
+            else -> R.string.audio_play
+        })
+        if (contentDescription != desc) contentDescription = desc
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val state = when {
+                loading -> context.getString(R.string.is_loading)
+                playing -> context.getString(R.string.audio_play_t)
+                else -> null
+            }
+            if (stateDescription != state) stateDescription = state
+        }
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Button::class.java.name
     }
 
     override fun onDraw(canvas: Canvas) {

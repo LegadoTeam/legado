@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.widget.SeekBar
+import io.legado.app.R
 
 /** MD3 风格进度条：2dp 轨道 + 4dp 刻度 + 拖动放大 1.35x（保留 SeekBar 接口）。 */
 class QualitySeekBar @JvmOverloads constructor(
@@ -59,6 +60,7 @@ class QualitySeekBar @JvmOverloads constructor(
     init {
         progressDrawable = ColorDrawable(Color.TRANSPARENT)
         thumb = ColorDrawable(Color.TRANSPARENT)
+        contentDescription = context.getString(R.string.audio_play_progress)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

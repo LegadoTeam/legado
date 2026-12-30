@@ -3,6 +3,7 @@ package io.legado.app.ui.book.audio.quality
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -23,8 +24,10 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.view.animation.PathInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -310,6 +313,8 @@ class QualityUi(
             override fun onStartTrackingTouch(seekBar: SeekBar?) { onSeekStart?.invoke() }
             override fun onStopTrackingTouch(seekBar: SeekBar?) { onSeekStop?.invoke(seekBar?.progress ?: 0) }
         })
+        // 仅扩大进度条的触摸命中区到 48dp，不改控件高度、间距或任何视觉
+        installProgressTouchDelegate()
         initTypography()
         addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
@@ -1977,6 +1982,29 @@ class QualityUi(
 
     // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
 
+    /** 读屏开启时底栏常驻，避免滚动隐藏造成无障碍焦点控件消失。 */
+    private fun isScreenReaderActive(): Boolean {
+        val am = activity.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        return am?.isEnabled == true && am.isTouchExplorationEnabled
+    }
+
+    private fun installProgressTouchDelegate() {
+        val parent = binding.qualityBottom
+        val progress = binding.qualityProgress
+        parent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (progress.height <= 0) return@addOnLayoutChangeListener
+            val rect = Rect()
+            progress.getHitRect(rect)
+            val extra = (dp(48f) - progress.height).coerceAtLeast(0)
+            if (extra <= 0) return@addOnLayoutChangeListener
+            val topExtra = min(extra / 2, rect.top)
+            val bottomExtra = extra - topExtra
+            rect.top -= topExtra
+            rect.bottom += bottomExtra
+            parent.touchDelegate = TouchDelegate(rect, progress)
+        }
+    }
+
     /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
@@ -1986,6 +2014,14 @@ class QualityUi(
 
     fun onSubtitleUserScroll() {
         if (!quality || animating || !showingSubtitleList) return
+        if (isScreenReaderActive()) {
+            bottomHandler.removeCallbacks(restoreBottom)
+            if (bottomHidden) {
+                bottomHidden = false
+                animateBottomBar(visible = true)
+            }
+            return
+        }
         // 只有完整字幕页的用户滚动才隐藏底部栏；AudioSubtitlePager 已区分用户手势与
         // 程序自动 scrollToActive，后者不会进到这里，因此字幕自动复位不会带出控制栏
         bottomHandler.removeCallbacks(restoreBottom)
