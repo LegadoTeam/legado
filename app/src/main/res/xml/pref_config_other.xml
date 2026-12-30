@@ -130,6 +130,13 @@
             android:title="Cronet" />
 
         <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:dependency="Cronet"
+            android:key="rssVideoUseCronet"
+            android:summary="@string/rss_video_use_cronet_summary"
+            android:title="@string/rss_video_use_cronet" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
             android:defaultValue="false"
             android:key="antiAlias"
             android:summary="@string/pref_anti_alias_summary"

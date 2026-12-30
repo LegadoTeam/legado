@@ -704,6 +704,7 @@ class ReadRssActivity :
                     isForMainFrame = request.isForMainFrame,
                     requestHeaders = request.requestHeaders,
                     preloadUrl = nameUrl,
+                    useCronetForVideo = AppConfig.rssVideoUseCronet,
                 )
             ) {
                 val seek = videoSeeks.record(url, request.method, request.requestHeaders)

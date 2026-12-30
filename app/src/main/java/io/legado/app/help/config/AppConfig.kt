@@ -58,6 +58,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val isCronet: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.cronet)
+    val rssVideoUseCronet: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.rssVideoUseCronet, true)
     var showSourceCheckStatus: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.showSourceCheckStatus, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.showSourceCheckStatus, value)

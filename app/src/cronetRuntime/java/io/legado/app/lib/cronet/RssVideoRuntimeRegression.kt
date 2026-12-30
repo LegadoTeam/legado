@@ -8,8 +8,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.preference.PreferenceManager
+import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.RssSource
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.rss.read.ReadRssActivity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,13 +34,18 @@ internal object RssVideoRuntimeRegression {
 
     fun verify(instrumentation: Instrumentation): String {
         val context = instrumentation.targetContext
+        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+        val videoKey = PreferKey.rssVideoUseCronet
+        val previous = if (preferences.contains(videoKey)) preferences.getBoolean(videoKey, true) else null
         val fixture = File(context.getExternalFilesDir(null), "rss-seek.mp4")
         check(fixture.length() > 5_000_000) { "Missing generated video fixture" }
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val workers = Executors.newCachedThreadPool()
         val requests = ConcurrentLinkedQueue<String>()
+        val routes = ConcurrentLinkedQueue<String>()
         val failures = ConcurrentLinkedQueue<Throwable>()
         val playlistCookie = "rssPlaylist=${server.localPort}"
+        val playlist = "#EXTM3U\n#EXTINF:4,\nchunk.m4s\n#EXT-X-ENDLIST\n"
         val origin = "http://127.0.0.1:${server.localPort}/rss-video"
         val source = RssSource(sourceUrl = origin, sourceName = "RSS video runtime",
             header = """{"X-Rss-Runtime":"native-required"}""")
@@ -61,8 +69,16 @@ internal object RssVideoRuntimeRegression {
                                 headers[line.substringBefore(':').lowercase()] = line.substringAfter(':').trim()
                             }
                             val path = request.split(' ')[1]
+                            val direct = path.startsWith("/rss-video/webview/")
+                            val choiceVideo = path == "/rss-video/webview/play.mp4" || path == "/rss-video/restored.mp4"
+                            val sourceHeader = headers["x-rss-runtime"]
+                            if (direct || choiceVideo || path == "/rss-video/poster.svg") {
+                                routes.add("$path header=${sourceHeader ?: "absent"} range=${headers["range"] ?: "full"}")
+                                val expected = if (direct) null else "native-required"
+                                check(sourceHeader == expected) { "Wrong subscription video route: $routes" }
+                            }
                             val slow = path == "/rss-video/slow.mp4"
-                            if (!slow && path != "/rss-video/seek.mp4") {
+                            if (!slow && !choiceVideo && path != "/rss-video/seek.mp4") {
                                 val reply = when (path) {
                                     "/rss-video/repeat.mp4" ->
                                         "302 Found\r\nLocation: $origin/slow.mp4" to ""
@@ -70,8 +86,14 @@ internal object RssVideoRuntimeRegression {
                                         "302 Found\r\nLocation: $origin/stream/index.m3u8" to ""
                                     "/rss-video/stream/index.m3u8" ->
                                         ("200 OK\r\nContent-Type: application/vnd.apple.mpegurl" +
-                                            "\r\nSet-Cookie: $playlistCookie") to
-                                            "#EXTM3U\n#EXTINF:4,\nchunk.m4s\n#EXT-X-ENDLIST\n"
+                                            "\r\nSet-Cookie: $playlistCookie") to playlist
+                                    "/rss-video/webview/entry.m3u8" ->
+                                        "200 OK\r\nContent-Type: application/vnd.apple.mpegurl" to playlist
+                                    "/rss-video/webview/chunk.m4s" ->
+                                        "200 OK\r\nContent-Type: application/octet-stream" to "via-webview"
+                                    "/rss-video/poster.svg" ->
+                                        "200 OK\r\nContent-Type: image/svg+xml" to
+                                            """<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"""
                                     "/rss-video/stream/chunk.m4s" -> {
                                         check(headers["cookie"].orEmpty().split(';').any { it.trim() == playlistCookie }) {
                                             "Missing cookie from redirected playlist directory"
@@ -80,16 +102,16 @@ internal object RssVideoRuntimeRegression {
                                     }
                                     else -> return@handle
                                 }
-                                check(headers["x-rss-runtime"] == "native-required") { "Bypassed proxy: $path" }
+                                if (!direct) check(sourceHeader == "native-required") { "Bypassed proxy: $path" }
                                 val (status, text) = reply
                                 socket.getOutputStream().write(("HTTP/1.1 $status\r\n" +
                                     "Cache-Control: no-store\r\nConnection: close\r\n" +
                                     "Content-Length: ${text.length}\r\n\r\n$text").toByteArray(Charsets.US_ASCII))
                                 return@handle
                             }
-                            requests.add("${headers["range"] ?: "full"}; proxy=${headers["x-rss-runtime"]}")
-                            if (headers["x-rss-runtime"] != "native-required") {
-                                throw VideoProxyBypass(headers["user-agent"])
+                            if (!choiceVideo) {
+                                requests.add("${headers["range"] ?: "full"}; proxy=$sourceHeader")
+                                if (sourceHeader != "native-required") throw VideoProxyBypass(headers["user-agent"])
                             }
                             val range = headers["range"]
                             val size = fixture.length()
@@ -132,6 +154,8 @@ internal object RssVideoRuntimeRegression {
         val report = File(context.getExternalFilesDir(null), "cronet-runtime").apply { mkdirs() }
         val states = JSONArray()
         try {
+            check(preferences.edit().remove(videoKey).commit())
+            check(AppConfig.isCronet && AppConfig.rssVideoUseCronet)
             appDb.rssSourceDao.insert(source)
             val html = "<html><body><video id='fixture-video' controls muted preload='metadata' " +
                 "width='320' height='240' src='$origin/seek.mp4'></video></body></html>"
@@ -178,14 +202,22 @@ internal object RssVideoRuntimeRegression {
                 check(SystemClock.uptimeMillis() < setupDeadline) { "Video metadata unavailable: $state" }
                 SystemClock.sleep(200)
             }
-            fun awaitPlayback(target: Int, advance: Double = 0.8) {
+            val choiceStates = JSONArray()
+            fun awaitPlayback(target: Int, advance: Double = 0.8, stage: String? = null) {
                 val deadline = SystemClock.uptimeMillis() + 20_000
                 var firstFrame: JSONObject? = null
                 while (true) {
                     val state = evaluate(instrumentation, web, "")
-                    states.put(JSONObject().put("target", target).put("state", state))
-                    File(report, "rss-video.json").writeText(JSONObject()
-                        .put("requests", JSONArray(requests.toList())).put("states", states).toString(2))
+                    val sample = JSONObject().put("target", target).put("state", state)
+                    if (stage == null) {
+                        states.put(sample)
+                        File(report, "rss-video.json").writeText(JSONObject()
+                            .put("requests", JSONArray(requests.toList())).put("states", states).toString(2))
+                    } else {
+                        choiceStates.put(sample.put("stage", stage))
+                        File(report, "rss-video-choice-states.json").writeText(JSONObject()
+                            .put("routes", JSONArray(routes.toList())).put("states", choiceStates).toString(2))
+                    }
                     check(failures.isEmpty()) { "Video fixture server failed: ${failures.firstOrNull()}" }
                     check(state.optInt("error") == 0) { "Video decoding failed after seek to $target: $state" }
                     val time = state.optDouble("time", 0.0)
@@ -219,6 +251,33 @@ internal object RssVideoRuntimeRegression {
             awaitPlayback(seeks.last(), advance = 4.5)
             verifyPlaylistRouting(instrumentation, web, origin)
             check(failures.isEmpty()) { "Playlist fixture failed: ${failures.firstOrNull()}" }
+
+            // Change only the video setting on the same page. Unique paths rule out cache hits.
+            check(preferences.edit().putBoolean(videoKey, false).commit())
+            check(AppConfig.isCronet && !AppConfig.rssVideoUseCronet)
+            evaluate(instrumentation, web, "v.src='$origin/webview/play.mp4';v.play();")
+            awaitPlayback(0, stage = "webview")
+            evaluate(instrumentation, web, "v.currentTime=40;v.play();")
+            awaitPlayback(40, stage = "webview")
+            verifyPlaylistRouting(instrumentation, web, origin, direct = true)
+            check(failures.isEmpty()) { "WebView routing failed: ${failures.firstOrNull()}" }
+
+            check(preferences.edit().putBoolean(videoKey, true).commit())
+            check(AppConfig.isCronet && AppConfig.rssVideoUseCronet)
+            evaluate(instrumentation, web, "v.src='$origin/restored.mp4';v.play();")
+            awaitPlayback(0, stage = "restored")
+            evaluate(instrumentation, web, "v.pause();")
+            val expectedPaths = listOf(
+                "webview/play.mp4", "webview/entry.m3u8", "webview/chunk.m4s", "poster.svg", "restored.mp4"
+            )
+            for (path in expectedPaths) {
+                check(routes.any { it.startsWith("/rss-video/$path ") }) { "Missing request for $path: $routes" }
+            }
+            check(failures.isEmpty()) { "Video routing failed: ${failures.firstOrNull()}" }
+            File(report, "rss-video-choice.jsonl").appendText(JSONObject()
+                .put("result", "RSS_VIDEO_CHOICE_PASSED")
+                .put("webviewTargets", JSONArray(listOf(0, 40)))
+                .put("routes", JSONArray(routes.toList())).toString() + "\n")
             File(report, "rss-video-passed.txt").writeText(
                 "RSS_VIDEO_SEEK_PASSED targets=0,40,10,50; repeat=12,47; " +
                     "hls=redirect,m4s,cookie; ranges=$requests"
@@ -229,15 +288,27 @@ internal object RssVideoRuntimeRegression {
             appDb.rssSourceDao.delete(source)
             server.close()
             workers.shutdownNow()
+            check(preferences.edit().apply {
+                if (previous == null) remove(videoKey) else putBoolean(videoKey, previous)
+            }.commit())
         }
     }
 
     // Exercise the fetch() path without Range or a media Accept header. This checks
     // routing, not decoding: the second response carries a text marker.
-    private fun verifyPlaylistRouting(instrumentation: Instrumentation, web: WebView, origin: String) {
+    private fun verifyPlaylistRouting(
+        instrumentation: Instrumentation, web: WebView, origin: String, direct: Boolean = false
+    ) {
+        val directory = if (direct) "webview" else "start"
+        val expected = if (direct) "via-webview" else "via-proxy"
         evaluate(instrumentation, web, """
             v.pause();
-            fetch('$origin/start/entry.m3u8').then(function(r) {
+            delete v.__hls;
+            if ($direct) {
+                v.__poster = new Image();
+                v.__poster.src = '$origin/poster.svg';
+            }
+            fetch('$origin/$directory/entry.m3u8').then(function(r) {
                 return r.text().then(function(text) {
                     return fetch(new URL(text.split('\n')[2], r.url).href);
                 });
@@ -247,12 +318,13 @@ internal object RssVideoRuntimeRegression {
         """.trimIndent())
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (true) {
-            val state = evaluate(instrumentation, web, "return JSON.stringify({result:v.__hls});")
+            val state = evaluate(instrumentation, web,
+                "return JSON.stringify({result:v.__hls,poster:v.__poster&&v.__poster.naturalWidth});")
             if (state.has("result")) {
-                check(state.getString("result") == "via-proxy") { "Unexpected HLS result: $state" }
-                return
+                check(state.getString("result") == expected) { "Unexpected HLS result: $state" }
+                if (!direct || state.optInt("poster") == 8) return
             }
-            check(SystemClock.uptimeMillis() < deadline) { "Timed out loading redirected playlist" }
+            check(SystemClock.uptimeMillis() < deadline) { "Timed out loading $directory playlist or poster: $state" }
             SystemClock.sleep(100)
         }
     }
