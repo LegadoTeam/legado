@@ -1,7 +1,6 @@
 package io.legado.app.ui.main.my
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
@@ -49,7 +48,6 @@ import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.viewbindingdelegate.viewBinding
-import io.legado.app.web.WebAddress
 
 private const val RESULT_EXIT_MAIN = Activity.RESULT_FIRST_USER
 private val retiredUpdateItems = setOf("check_update", "check_beta_update")
@@ -101,18 +99,6 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
         private lateinit var customization: MultiSelectListPreference
 
         fun showCustomization() = onDisplayPreferenceDialog(customization)
-
-        private fun webAddressLabel(address: WebAddress): String =
-            if (address.primary) getString(R.string.web_primary_address, address.url) else address.url
-
-        private fun showWebAddressActions(context: Context, address: WebAddress) {
-            context.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
-                when (i) {
-                    0 -> context.sendToClip(address.url)
-                    1 -> context.openUrl(address.url)
-                }
-            }
-        }
 
         private fun refreshCustomization(preferences: SharedPreferences?) {
             val stored = preferences?.getStringSet(PreferKey.myMoreItems, emptySet()).orEmpty()
@@ -175,14 +161,10 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 }
                 web.onLongClick {
                     if (!WebService.isRun) return@onLongClick false
-                    val ctx = context ?: return@onLongClick false
-                    val addresses = WebService.addressList
-                    if (addresses.isEmpty()) return@onLongClick false
-                    if (addresses.size == 1) {
-                        showWebAddressActions(ctx, addresses.first())
-                    } else {
-                        ctx.selector(addresses.map { webAddressLabel(it) }) { _, index ->
-                            addresses.getOrNull(index)?.let { showWebAddressActions(ctx, it) }
+                    context?.selector(arrayListOf("复制地址", "浏览器打开")) { _, i ->
+                        when (i) {
+                            0 -> context?.sendToClip(it.summary.toString())
+                            1 -> context?.openUrl(it.summary.toString())
                         }
                     }
                     true
@@ -192,12 +174,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 findPreference<SwitchPreference>(PreferKey.webService)?.let {
                     it.isChecked = WebService.isRun
                     it.summary = if (WebService.isRun) {
-                        val addresses = WebService.addressList
-                        if (addresses.isEmpty()) {
-                            WebService.hostAddress
-                        } else {
-                            addresses.joinToString("\n") { address -> webAddressLabel(address) }
-                        }
+                        WebService.hostAddress
                     } else {
                         getString(R.string.web_service_desc)
                     }

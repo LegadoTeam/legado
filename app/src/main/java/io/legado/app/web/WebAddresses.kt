@@ -7,19 +7,13 @@ import java.net.NetworkInterface
 import java.net.SocketException
 import java.util.Enumeration
 
-internal data class WebAddress(
-    val url: String,
-    val primary: Boolean,
-)
-
 /**
- * 枚举 Web 服务可用的本机 IPv4 地址，并选出对外访问的主地址。
- * 主地址优先取系统非 VPN 的 Wi-Fi/以太网地址，其次按网卡名识别 Wi-Fi/以太网私有地址。
+ * 为 Web 服务选择实际绑定的本机 IPv4 地址。
+ * 只使用非 VPN 的 Wi-Fi/以太网私有地址，找不到合适地址时回退到本机回环地址。
  */
 internal object WebAddresses {
 
     const val LOOPBACK = "127.0.0.1"
-    const val WILDCARD = "0.0.0.0"
 
     private val LAN_INTERFACE_PREFIXES = listOf(
         "wlan", "swlan", "eth", "en", "rndis", "usb", "softap", "ap"
@@ -31,38 +25,27 @@ internal object WebAddresses {
         val siteLocal: Boolean,
     )
 
-    fun list(
+    fun listenAddress(
         connectivityManager: ConnectivityManager?,
-        urlOf: (String) -> String,
-    ): List<WebAddress> {
-        val candidates = interfaceCandidates()
+        interfaces: () -> Enumeration<NetworkInterface>? = {
+            NetworkInterface.getNetworkInterfaces()
+        },
+    ): String {
+        val candidates = interfaceCandidates(interfaces)
         val preferred = connectivityManager?.let(::preferredAddresses).orEmpty()
-        return order(candidates, preferred, urlOf)
+        return selectAddress(candidates, preferred)
     }
 
     /**
-     * 监听 0.0.0.0 时允许的 Host：本机所有 IPv4 地址、127.0.0.1 与 localhost。
+     * 优先取系统确认的非 VPN Wi-Fi/以太网私有地址，其次按网卡名识别 Wi-Fi/以太网私有地址。
      */
-    fun allowedHosts(): Set<String> = buildSet {
-        add(LOOPBACK)
-        add("localhost")
-        interfaceCandidates().forEach { add(it.address) }
-    }
-
-    internal fun order(
+    internal fun selectAddress(
         candidates: List<Candidate>,
         preferredAddresses: List<String> = emptyList(),
-        urlOf: (String) -> String = { it },
-    ): List<WebAddress> {
-        val primary = candidates.firstOrNull { it.address in preferredAddresses }
+    ): String {
+        val selected = candidates.firstOrNull { it.address in preferredAddresses }
             ?: candidates.firstOrNull { it.siteLocal && isLanInterface(it.interfaceName) }
-        return candidates
-            .sortedWith(
-                compareBy<Candidate> { it != primary }
-                    .thenBy { it.interfaceName }
-                    .thenBy { it.address }
-            )
-            .map { WebAddress(urlOf(it.address), it == primary) }
+        return selected?.address ?: LOOPBACK
     }
 
     internal fun isLanInterface(name: String): Boolean {
@@ -119,7 +102,7 @@ internal object WebAddresses {
                     return@mapNotNull null
                 }
                 connectivityManager.getLinkProperties(network)
-            }.flatMap { it?.linkAddresses.orEmpty() }
+            }.flatMap { it.linkAddresses.orEmpty() }
                 .map { it.address }
                 .filter { it is Inet4Address && it.isSiteLocalAddress }
                 .mapNotNull { it.hostAddress }
