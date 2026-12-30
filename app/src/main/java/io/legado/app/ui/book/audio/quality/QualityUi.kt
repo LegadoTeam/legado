@@ -1175,8 +1175,8 @@ class QualityUi(
         if (hasSub) {
             for (plan in SUBTITLE_PLANS) {
                 val s = subtitleHeight(plan)
-                // 横屏左右并排：纵向取圆高与字幕高较大值；竖屏上下堆叠：圆高 + 字幕高 + 双间隙
-                val needH = if (isLandscape) max(dOld, s) + 2 * minGap else dOld + s + 2 * minGap
+                // 横屏左右并排：封面在左区、字幕在右区，纵向互不叠加，字幕只按右区高度校验；竖屏上下堆叠：圆高 + 字幕高 + 双间隙
+                val needH = if (isLandscape) s + 2 * minGap else dOld + s + 2 * minGap
                 if (needH <= A) {
                     // 圆在约束链分配的区间内垂直居中，不贴顶；代码只决策字幕档位
                     val top = (A - dOld) / 2

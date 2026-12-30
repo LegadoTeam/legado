@@ -314,6 +314,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         PopupAction(this)
     }
     private var readerOverflowPopup: PopupAction? = null
+    private val transLogTag = "QMDebugTrans"
     override val isInitFinish: Boolean get() = viewModel.isInitFinish
     override val allowNativePageTurnEffect: Boolean
         get() = isInitFinish && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -356,6 +357,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                 true,
             ) != false
             val bounds = data?.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
+            LogUtils.d(transLogTag) {
+                "A launcher used=$used angle=${angle} boundsNull=${bounds == null}" +
+                    (bounds?.let { " bounds=[${it[0]},${it[1]},${it[2]},${it[3]}]" } ?: "")
+            }
             // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
             // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
@@ -384,6 +389,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     /** 共享元素返回落定：解冻位置、对齐一次并开始收起计时。 */
     private fun finishCoverReturn() {
+        LogUtils.d(transLogTag) { "A finishCoverReturn readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}" }
         handler.removeCallbacks(coverReturnFallback)
         aloudControls.onReturnSettled()
     }
@@ -892,6 +898,11 @@ class ReadBookActivity : BaseReadBookActivity(),
         val returningFromImmersive =
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
+        LogUtils.d(transLogTag) {
+            "A onResume returning=$returningFromImmersive finishing=$isFinishing destroyed=$isDestroyed " +
+                "rootVis=${binding.root.isVisible} rootAlpha=${binding.root.alpha} " +
+                "readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}"
+        }
         if (returningFromImmersive) {
             // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
             ImmersiveListenActivity.lastReturnAngle = Float.NaN
@@ -970,6 +981,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         ReadBook.paragraphReaderVisibleSession = 0L
         paragraphReaderSession = 0L
         super.onPause()
+        LogUtils.d(transLogTag) { "A onPause finishing=$isFinishing destroyed=$isDestroyed" }
         binding.readView.cancelPendingNativePageTurn()
         binding.readView.cancelTouchGestures()
         autoPageStop()
@@ -996,6 +1008,7 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onStop() {
         super.onStop()
+        LogUtils.d(transLogTag) { "A onStop finishing=$isFinishing destroyed=$isDestroyed" }
         // 沉浸听书已完全盖住阅读页：后台把胶囊展开到位，
         // 返回时宽度与封面圆心就是过渡采样的目标，不再在过渡中变形
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
@@ -2464,9 +2477,11 @@ class ReadBookActivity : BaseReadBookActivity(),
             // 走 finishCoverReturn 而不是直接 onReturnSettled：
             // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
             override fun onTransitionEnd(transition: Transition) {
+                LogUtils.d(transLogTag) { "A enterTransition END" }
                 finishCoverReturn()
             }
             override fun onTransitionCancel(transition: Transition) {
+                LogUtils.d(transLogTag) { "A enterTransition CANCEL" }
                 finishCoverReturn()
             }
             override fun onTransitionPause(transition: Transition) = Unit

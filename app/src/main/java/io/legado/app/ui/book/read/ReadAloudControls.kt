@@ -85,6 +85,11 @@ class ReadAloudControls(
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: ValueAnimator? = null
+    private var legacyAnimator: ValueAnimator? = null
+    /** 长条态（含从此页/此处听）的外框宽度 px，圆键态宽度取 barHeight。 */
+    private var legacyLongWidth = 0
+    /** 上一帧长条内部形态：true=仅圆暂停键，false=长条；null 表示首次就位不做过渡。 */
+    private var lastLegacyCompact: Boolean? = null
     private var lastCoverKey: String? = null
     private val capsuleRotation = CoverRotationController(
         binding.ivCapsuleCover,
@@ -243,6 +248,7 @@ class ReadAloudControls(
             return
         }
         if (immersive) loadCapsuleCover()
+        val oldBarWidth = barWidth
         binding.ivPauseAloud.isVisible = showPause
         binding.llBackToSpeech.isVisible = !showPause
         binding.llReadFromHere.isVisible = !showPause
@@ -287,6 +293,7 @@ class ReadAloudControls(
                 legacy.isVisible = !immersive
                 capsule.isVisible = immersive
                 updateSize(immersive)
+                settleLegacyCompact(showPause)
                 position()
                 if (immersive) resetAutoCollapse()
             }
@@ -299,6 +306,10 @@ class ReadAloudControls(
                 capsuleExpanded = 1f
             }
             updateSize(immersive)
+            if (!immersive) {
+                val animateLegacy = wasVisible && lastLegacyCompact != null && lastLegacyCompact != showPause
+                if (animateLegacy) animateLegacyForm(showPause, oldBarWidth) else settleLegacyCompact(showPause)
+            }
             position()
             if (immersive && (!wasVisible || startNewRun)) startAutoCollapseCountdown()
         }
@@ -337,11 +348,13 @@ class ReadAloudControls(
         val fromWidth = barWidth.takeIf { it > 0 } ?: bar.width
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
+        legacyAnimator?.cancel()
         collapseAnimator = null
         collapsed = false
         capsuleExpanded = 1f
         immersiveMode = immersive
         updateSize(immersive)
+        if (!immersive) settleLegacyCompact(showPause)
         val toWidth = barWidth
         from.isVisible = true
         to.isVisible = true
@@ -356,6 +369,10 @@ class ReadAloudControls(
                 to.alpha = progress
                 to.scaleX = .92f + .08f * progress
                 to.scaleY = .92f + .08f * progress
+                // 叠加层按钮脱离胶囊容器，alpha 需跟随胶囊组一起淡入淡出
+                val capsuleAlpha = if (immersiveMode) progress else 1f - progress
+                binding.ivCapsulePause.alpha = capsuleAlpha
+                binding.ivCapsuleStop.alpha = capsuleAlpha
                 applyBarSize((fromWidth + (toWidth - fromWidth) * progress).roundToInt(), barHeight)
                 position()
             }
@@ -429,15 +446,46 @@ class ReadAloudControls(
                     marginStart = 0
                 }
             }
+            // 叠加层按钮：固定展开态尺寸与左边距，脱离胶囊流，动画帧内只做 alpha/scale/translationX，
+            // 不再逐帧改 LP，避免整链每帧重 measure。
+            val coverStartFull = 3.dpToPx()
+            val pauseLeft = coverStartFull + cover + gap
+            val stopLeft = pauseLeft + button + gap
+            binding.ivCapsulePause.updateLayoutParams<FrameLayout.LayoutParams> {
+                this.width = button
+                this.height = button
+                marginStart = pauseLeft
+            }
+            binding.ivCapsuleStop.updateLayoutParams<FrameLayout.LayoutParams> {
+                this.width = button
+                this.height = button
+                marginStart = stopLeft
+            }
             barHeight = height
             applyCapsuleExpansion()
         } else {
+            // 叠加层按钮脱离胶囊容器，胶囊隐藏时不会连带收起；非沉浸模式下显式 GONE 并复位动画属性。
+            binding.ivCapsulePause.apply {
+                visibility = View.GONE
+                alpha = 1f
+                scaleX = 1f
+                scaleY = 1f
+                translationX = 0f
+            }
+            binding.ivCapsuleStop.apply {
+                visibility = View.GONE
+                alpha = 1f
+                scaleX = 1f
+                scaleY = 1f
+                translationX = 0f
+            }
             legacy.updateLayoutParams<FrameLayout.LayoutParams> {
                 this.width = FrameLayout.LayoutParams.MATCH_PARENT
                 this.height = height
             }
             val showPause = binding.ivPauseAloud.isVisible
             // 宽度直接用用户设置的总宽度，只显示暂停按钮时控件是正圆
+            legacyLongWidth = width
             barWidth = if (showPause) height else width
             barHeight = height
             applyBarSize(barWidth, height)
@@ -498,6 +546,51 @@ class ReadAloudControls(
         (bar.background as GradientDrawable).cornerRadius = height / 2f
     }
 
+    private val longGroup: List<View>
+        get() = listOf(binding.llBackToSpeech, binding.llReadFromHere, binding.vBarDivider)
+
+    /** 长条内部形态就位：compact=true 仅留圆暂停键，false 显从此页/此处听长条。 */
+    private fun settleLegacyCompact(compact: Boolean) {
+        binding.ivPauseAloud.visibility = if (compact) View.VISIBLE else View.GONE
+        longGroup.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
+        binding.ivPauseAloud.alpha = 1f
+        longGroup.forEach { it.alpha = 1f }
+        lastLegacyCompact = compact
+    }
+
+    /** 圆暂停键 ↔ 长条形态过渡：外框宽度插值 + 两组交叉淡化，终态落可见性。 */
+    private fun animateLegacyForm(targetCompact: Boolean, fromWidth: Int) {
+        legacyAnimator?.cancel()
+        val toWidth = if (targetCompact) barHeight else legacyLongWidth
+        if (fromWidth <= 0 || toWidth <= 0 || fromWidth == toWidth) {
+            settleLegacyCompact(targetCompact)
+            return
+        }
+        val pauseBtn = binding.ivPauseAloud
+        pauseBtn.visibility = View.VISIBLE
+        longGroup.forEach { it.visibility = View.VISIBLE }
+        legacyAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 260L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val p = it.animatedValue as Float
+                applyBarSize((fromWidth + (toWidth - fromWidth) * p).roundToInt(), barHeight)
+                if (targetCompact) {
+                    pauseBtn.alpha = p
+                    longGroup.forEach { it.alpha = 1f - p }
+                } else {
+                    pauseBtn.alpha = 1f - p
+                    longGroup.forEach { it.alpha = p }
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = settleLegacyCompact(targetCompact)
+                override fun onAnimationCancel(animation: Animator) = settleLegacyCompact(targetCompact)
+            })
+            start()
+        }
+    }
+
     private fun applyCapsuleExpansion() {
         if (!immersiveMode) return
         val progress = capsuleExpanded
@@ -506,36 +599,39 @@ class ReadAloudControls(
         barWidth = target
         applyBarSize(target, barHeight)
         capsule.updateLayoutParams<FrameLayout.LayoutParams> { this.width = target }
-        // 动画帧内 gravity 固定靠左垂直居中、按钮保持 VISIBLE，宽度/透明度/间隙连续插值；
+        // 动画帧内 gravity 固定靠左垂直居中、按钮保持 VISIBLE，透明度/缩放/平移连续跟随；
         // 离散的 GONE 与居中重力推迟到动画端点（onAnimationEnd）一次性落终态，避免帧内重排造成末段卡顿。
         val collapse = 1f - progress
         capsule.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-        val buttonWidth = (capsuleButtonSize * progress).roundToInt().coerceAtLeast(1)
-        val gap = (capsuleGap * progress).roundToInt()
-        binding.ivCapsulePause.visibility = View.VISIBLE
-        binding.ivCapsuleStop.visibility = View.VISIBLE
+        val curGap = (capsuleGap * progress).roundToInt()
         // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
         val coverStart = (3.dpToPx() * progress).roundToInt()
         binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
             marginStart = coverStart
         }
+        // 叠加层按钮：LP 已固定在展开态，帧内只做透明度/缩放/平移跟随，不改 LP、不触发重测量。
+        val coverStartFull = 3.dpToPx()
+        val pauseLeftFull = coverStartFull + capsuleCoverSize + capsuleGap
+        val stopLeftFull = pauseLeftFull + capsuleButtonSize + capsuleGap
+        val curButtonW = (capsuleButtonSize * progress).roundToInt()
+        val curPauseLeft = coverStart + capsuleCoverSize + curGap
+        val curStopLeft = curPauseLeft + curButtonW + curGap
+        val btnScale = progress.coerceAtLeast(0f)
+        binding.ivCapsulePause.visibility = View.VISIBLE
+        binding.ivCapsuleStop.visibility = View.VISIBLE
         binding.ivCapsulePause.apply {
             alpha = progress
             isClickable = progress > .5f
-            updateLayoutParams<LinearLayout.LayoutParams> {
-                this.width = buttonWidth
-                this.height = capsuleButtonSize
-                marginStart = gap
-            }
+            translationX = (curPauseLeft - pauseLeftFull).toFloat()
+            scaleX = btnScale
+            scaleY = btnScale
         }
         binding.ivCapsuleStop.apply {
             alpha = progress
             isClickable = progress > .5f
-            updateLayoutParams<LinearLayout.LayoutParams> {
-                this.width = buttonWidth
-                this.height = capsuleButtonSize
-                marginStart = gap
-            }
+            translationX = (curStopLeft - stopLeftFull).toFloat()
+            scaleX = btnScale
+            scaleY = btnScale
         }
         // capsuleExpanded: 1=展开, 0=收起；collapse 1=收起, 0=展开
         // 质感开启：收起过程封面等比放大到与外圈等大，外圈底色渐透；质感关闭：封面不放大、底色保留
@@ -970,6 +1066,7 @@ class ReadAloudControls(
         bar.removeCallbacks(followImmersiveAngle)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
+        legacyAnimator?.cancel()
         returnCoverAnimator?.cancel()
         capsuleRotation.dispose()
     }

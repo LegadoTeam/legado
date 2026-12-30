@@ -75,6 +75,7 @@ import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.gone
 import io.legado.app.utils.invisible
+import io.legado.app.utils.LogUtils
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.postEvent
@@ -220,6 +221,8 @@ class ImmersiveListenActivity :
             }
         }
 
+    private val transLogTag = "QMDebugTrans"
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 只过渡位置与尺寸；返回转场也显式设为 ChangeBounds，
         // 避免默认 move 转场附带 ChangeTransform 与封面旋转叠加造成回退乱跳。
@@ -230,9 +233,22 @@ class ImmersiveListenActivity :
             }
         }
         window.sharedElementEnterTransition = coverTransition()
-        window.sharedElementReturnTransition = coverTransition()
+        val returnTransition = coverTransition().apply {
+            addListener(object : android.transition.Transition.TransitionListener {
+                override fun onTransitionStart(transition: android.transition.Transition) =
+                    LogUtils.d(transLogTag) { "B retTrans START" }
+                override fun onTransitionEnd(transition: android.transition.Transition) =
+                    LogUtils.d(transLogTag) { "B retTrans END" }
+                override fun onTransitionCancel(transition: android.transition.Transition) =
+                    LogUtils.d(transLogTag) { "B retTrans CANCEL" }
+                override fun onTransitionPause(transition: android.transition.Transition) = Unit
+                override fun onTransitionResume(transition: android.transition.Transition) = Unit
+            })
+        }
+        window.sharedElementReturnTransition = returnTransition
         super.onCreate(savedInstanceState)
         val hasShared = intent.hasExtra(EXTRA_COVER_ROTATION)
+        LogUtils.d(transLogTag) { "B onCreate hasShared=$hasShared restored=${savedInstanceState != null} finishing=$isFinishing" }
         if (hasShared) {
             postponeEnterTransition()
         }
@@ -277,6 +293,11 @@ class ImmersiveListenActivity :
         // 先取封面屏幕矩形，再做归位：归位会把封面搬回老 UI 几何，
         // 提前采样才能保留当前真实落点，避免返回动画起点偏到原位。
         val coverBounds = coverBoundsOnScreen()
+        LogUtils.d(transLogTag) {
+            "B finish used=$usedCoverTransition hasShared=$hasSharedElement list=$onSubtitleList " +
+                "bounds=[${coverBounds[0]},${coverBounds[1]},${coverBounds[2]},${coverBounds[3]}] " +
+                "finishing=$isFinishing destroyed=$isDestroyed"
+        }
         // 仅共享元素返回时做最小归位；无共享元素时保持新 UI 原样退出，与老 UI 动画一致
         if (usedCoverTransition) qualityUi.prepareForSharedReturn()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
@@ -284,6 +305,7 @@ class ImmersiveListenActivity :
         val returnAngle = coverRotationController?.currentAngle ?: 0f
         lastReturnAngle = returnAngle
         fun doFinish(angle: Float) {
+            LogUtils.d(transLogTag) { "B doFinish finishing=$isFinishing destroyed=$isDestroyed" }
             if (isFinishing || isDestroyed) return
             val data = Intent()
                 .putExtra(EXTRA_COVER_ROTATION, angle)
@@ -369,6 +391,7 @@ class ImmersiveListenActivity :
 
     override fun onResume() {
         super.onResume()
+        LogUtils.d(transLogTag) { "B onResume finishing=$isFinishing" }
         coverRotationController?.sync()
         qualityUi.onNightChanged()
         qualityUi.applyQualityMode(false)
@@ -383,15 +406,18 @@ class ImmersiveListenActivity :
 
     override fun onPause() {
         super.onPause()
+        LogUtils.d(transLogTag) { "B onPause finishing=$isFinishing destroyed=$isDestroyed" }
         ReadBook.saveRead()
     }
 
     override fun onStop() {
         super.onStop()
+        LogUtils.d(transLogTag) { "B onStop finishing=$isFinishing destroyed=$isDestroyed" }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        LogUtils.d(transLogTag) { "B onDestroy finishing=$isFinishing" }
         clearPendingStart()
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
         coverBorderFadeAnimator?.let {

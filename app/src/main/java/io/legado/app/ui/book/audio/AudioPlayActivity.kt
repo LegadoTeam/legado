@@ -55,6 +55,7 @@ import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.invisible
+import io.legado.app.utils.LogUtils
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.postEvent
@@ -109,6 +110,7 @@ class AudioPlayActivity :
     private var lyricTimes: List<Long> = emptyList()
     private var lyricOn = false
     private var oldLyric: String? = null
+    private val lyricLogTag = "QMDebugLyric"
     private var coverRotationController: CoverRotationController? = null
     private var menuCustomBtn: MenuItem? = null
     private var pendingAudioCacheAction: (() -> Unit)? = null
@@ -169,6 +171,9 @@ class AudioPlayActivity :
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name
             val lyric = AudioPlay.durChapter?.getVariable("lyric")?.takeIf { it.isNotBlank() }
+            LogUtils.d(lyricLogTag) {
+                "chVar=${lyric?.take(80)} durLyric=${AudioPlay.durLyric?.take(80)}"
+            }
             upLyric(lyric ?: AudioPlay.durLyric)
         }
         viewModel.coverData.observe(this) {
@@ -555,6 +560,9 @@ class AudioPlayActivity :
         // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
         val lyric = normalizeLyric(rawLyric)
+        LogUtils.d(lyricLogTag) {
+            "upLyric rawLen=${rawLyric?.length} raw=${rawLyric?.take(100)} normalized=${lyric?.take(100)}"
+        }
         if (oldLyric == lyric) return
         oldLyric = lyric
         lyricViewX.gone()
@@ -576,7 +584,13 @@ class AudioPlayActivity :
             // 结果已过期：新的换章流程会自己收尾
             if (oldLyric != lyric) return@launch
             // 过滤空行与缺失占位（null/nil/none/undefined）：解析出的无效条目不能同时进列表与 LyricViewX
-            val lyricEntries = parsed.orEmpty().filter { !isBlankLyricText(it.text) }
+            val allEntries = parsed.orEmpty()
+            val lyricEntries = allEntries.filter { !isBlankLyricText(it.text) }
+            LogUtils.d(lyricLogTag) {
+                "parsed=${allEntries.size} kept=${lyricEntries.size} " +
+                    "dropped=${allEntries.filter { isBlankLyricText(it.text) }.map { it.text?.take(40) }} " +
+                    "entries=${lyricEntries.take(8).map { it.text?.take(30) }}"
+            }
             // 本章没有时间轴：这时才退回封面页
             if (lyricEntries.isNullOrEmpty()) {
                 subtitlePager.setSubtitles(emptyList())
