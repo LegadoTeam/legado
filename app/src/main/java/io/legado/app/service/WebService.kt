@@ -31,6 +31,7 @@ import io.legado.app.utils.toastOnUi
 import io.legado.app.web.HttpServer
 import io.legado.app.web.WebAccess
 import io.legado.app.web.WebAddresses
+import io.legado.app.web.WebBinding
 import io.legado.app.web.WebSocketServer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -97,6 +98,8 @@ class WebService : BaseService() {
     @Volatile
     private var stopping = false
     private var terminalStopJob: Job? = null
+    private var boundBinding: WebBinding? = null
+    private val addresses by lazy { WebAddresses(connectivityManager) }
     private val networkChangedListener by lazy {
         NetworkChangedListener(this, includeDetailedChanges = true, includeLanChanges = true)
     }
@@ -112,10 +115,15 @@ class WebService : BaseService() {
         }
         isRun = true
         upTile(true)
-        networkChangedListener.onNetworkChanged = {
-            lifecycleScope.launch {
-                val current = access ?: return@launch
-                if (!stopping && current.address != listenAddress()) upWebServer()
+        addresses.refresh()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            // Android 6 只有广播接收器，网络变化时重新读取系统网络列表
+            networkChangedListener.onNetworkChanged = {
+                refreshBinding { addresses.refresh() }
+            }
+        } else {
+            networkChangedListener.onNetworkEvent = { event ->
+                refreshBinding { handleNetworkEvent(event) }
             }
         }
         networkChangedListener.register()
@@ -184,6 +192,7 @@ class WebService : BaseService() {
     private fun stopServers() {
         access?.close()
         access = null
+        boundBinding = null
         if (httpServer?.isAlive == true) {
             httpServer?.stop()
         }
@@ -194,19 +203,57 @@ class WebService : BaseService() {
         webSocketServer = null
     }
 
-    private fun listenAddress(): String {
-        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, true)) {
-            return WebAddresses.LOOPBACK
+    private fun refreshBinding(resolve: () -> WebBinding) {
+        lifecycleScope.launch {
+            val binding = lanSwitchAwareBinding(resolve())
+            if (stopping || access == null) return@launch
+            if (binding != boundBinding) upWebServer()
         }
-        return WebAddresses.listenAddress(connectivityManager)
+    }
+
+    private fun handleNetworkEvent(event: NetworkChangedListener.NetworkEvent): WebBinding {
+        if (event.source == NetworkChangedListener.NetworkSource.DEFAULT) {
+            // 默认网络变化时只按现有跟踪结果重新确认当前网络，避免把仍连接的局域网网络移除
+            return addresses.current()
+        }
+        return when (event.type) {
+            NetworkChangedListener.NetworkEventType.AVAILABLE -> addresses.onAvailable(event.network)
+            NetworkChangedListener.NetworkEventType.LINK_PROPERTIES_CHANGED -> addresses.onLinkPropertiesChanged(event.network)
+            NetworkChangedListener.NetworkEventType.LOST -> addresses.onLost(event.network)
+        }
+    }
+
+    private fun currentBinding(): WebBinding = lanSwitchAwareBinding(addresses.current())
+
+    private fun lanSwitchAwareBinding(binding: WebBinding): WebBinding {
+        if (!ServiceAutoStart.preferences(this).getBoolean(PreferKey.webLanAccess, true)) {
+            return WebBinding(null, WebAddresses.LOOPBACK)
+        }
+        return binding
     }
 
     private fun upWebServer() {
         if (stopping) return
         stopServers()
+        val binding = currentBinding()
+        var error = startServers(binding)
+        if (error == null) return
+        if (binding.address != WebAddresses.LOOPBACK) {
+            stopServers()
+            val fallbackError = startServers(WebBinding(null, WebAddresses.LOOPBACK))
+            if (fallbackError == null) return
+            error = fallbackError
+        }
+        stopServers()
+        toastOnUi(error.localizedMessage ?: "")
+        error.printOnDebug()
+        stopSelf()
+    }
+
+    private fun startServers(binding: WebBinding): IOException? {
         val loginEnabled = ServiceAutoStart.preferences(this).getBoolean(PreferKey.webAuthEnabled, false)
         val guard = WebAccess(
-            listenAddress(), getPort(),
+            binding.address, getPort(),
             lifetimeSeconds = if (loginEnabled) AppConfig.webSessionMinutes * 60 else 0,
             loginEnabled = loginEnabled,
             sourceProtection = { AppConfig.jsSourceApiTokenRequired },
@@ -214,19 +261,18 @@ class WebService : BaseService() {
         access = guard
         httpServer = HttpServer(guard)
         webSocketServer = WebSocketServer(guard)
-        try {
+        return try {
             httpServer?.start()
             webSocketServer?.start(1000 * 30)
+            boundBinding = binding
             hostAddress = getString(R.string.http_ip, guard.address, guard.port)
             notificationList = mutableListOf(hostAddress)
             isRun = true
             postEvent(EventBus.WEB_SERVICE, hostAddress)
             refreshForegroundNotification()
+            null
         } catch (error: IOException) {
-            stopServers()
-            toastOnUi(error.localizedMessage ?: "")
-            error.printOnDebug()
-            stopSelf()
+            error
         }
     }
 

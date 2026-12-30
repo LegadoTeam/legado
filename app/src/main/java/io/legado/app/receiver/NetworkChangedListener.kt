@@ -23,7 +23,30 @@ class NetworkChangedListener(
     private val includeLanChanges: Boolean = false,
 ) {
 
+    enum class NetworkSource {
+        DEFAULT,
+        LAN,
+    }
+
+    enum class NetworkEventType {
+        AVAILABLE,
+        LINK_PROPERTIES_CHANGED,
+        LOST,
+    }
+
+    data class NetworkEvent(
+        val network: Network,
+        val source: NetworkSource,
+        val type: NetworkEventType,
+    )
+
     var onNetworkChanged: (() -> Unit)? = null
+
+    /**
+     * 携带网络对象和来源的详细事件。
+     * DEFAULT 来自默认网络回调（API 24+），LAN 来自非 VPN Wi-Fi/以太网回调。
+     */
+    var onNetworkEvent: ((NetworkEvent) -> Unit)? = null
 
     private val receiver: NetworkChangedReceiver? by lazy {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) NetworkChangedReceiver() else null
@@ -33,17 +56,20 @@ class NetworkChangedListener(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             return@lazy object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.DEFAULT, NetworkEventType.AVAILABLE))
                     onNetworkChanged?.invoke()
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                     if (includeDetailedChanges) {
+                        onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.DEFAULT, NetworkEventType.LINK_PROPERTIES_CHANGED))
                         onNetworkChanged?.invoke()
                     }
                 }
 
                 override fun onLost(network: Network) {
                     if (includeDetailedChanges) {
+                        onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.DEFAULT, NetworkEventType.LOST))
                         onNetworkChanged?.invoke()
                     }
                 }
@@ -67,15 +93,15 @@ class NetworkChangedListener(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && includeLanChanges) {
             return@lazy object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onNetworkChanged?.invoke()
+                    onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.LAN, NetworkEventType.AVAILABLE))
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                    onNetworkChanged?.invoke()
+                    onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.LAN, NetworkEventType.LINK_PROPERTIES_CHANGED))
                 }
 
                 override fun onLost(network: Network) {
-                    onNetworkChanged?.invoke()
+                    onNetworkEvent?.invoke(NetworkEvent(network, NetworkSource.LAN, NetworkEventType.LOST))
                 }
             }
         }
