@@ -890,7 +890,8 @@ class ImmersiveListenActivity :
     }
 
     private fun upTimerText() {
-        if (qualityUi.isTimerHiddenByList) return
+        // 完整字幕页期间也照常刷新气泡：封面页已滑出屏幕，后台静默落位即可，
+        // 避免定时到点被压制到滑回封面页才处理、届时圆和字幕再补一次上移动画
         val chapter = BaseReadAloudService.chapterToStop
         val minute = BaseReadAloudService.timeMinute
         when {

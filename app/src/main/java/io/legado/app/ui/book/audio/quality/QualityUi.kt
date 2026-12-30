@@ -309,11 +309,11 @@ class QualityUi(
         pager.onPageChanged = { showingList ->
             showingSubtitleList = showingList
             applyChapterVisibility()
-            // 完整字幕页不显示定时气泡；切回封面页后按定时状态刷新恢复（仅新皮肤）
+            // 气泡随封面页一起左右滑出，不必手动 GONE：GONE 会让圆顶锚点退化到页顶，
+            // 翻页时圆与字幕上下弹一次；只压制文本刷新，切回封面页再刷新文字
             if (quality) {
                 if (showingList) {
                     timerHiddenByList = true
-                    binding.tvTimer.visibility = View.GONE
                 } else {
                     timerHiddenByList = false
                     onTimerRefresh?.invoke()
@@ -903,7 +903,8 @@ class QualityUi(
         val newHasSub = pager.hasSubtitleLines
         val changed = newHasSub != hasSubtitle
         hasSubtitle = newHasSub
-        cachedGeomSignature = null
+        // 仅有无字幕翻转才影响几何；普通字幕推进不改容器高度，不失效早退缓存
+        if (changed) cachedGeomSignature = null
         val textChanged = cur != lastSubCur || next != lastSubNext
         if (quality && !animating && !changed && newHasSub && textChanged) {
             // 逐行推进：整段字幕块按 MD3 AnimatedContent 交叉淡入 + 上下 1/3 位移切换
@@ -958,6 +959,10 @@ class QualityUi(
                         swapped = true
                         cb.qualitySubCurrent.text = cur.orEmpty()
                         cb.qualitySubNext.text = next.orEmpty()
+                        // 换文本后行数可能变化，主动重测避免动画期间沿用旧 1 行高度
+                        cb.qualitySubCurrent.requestLayout()
+                        cb.qualitySubNext.requestLayout()
+                        container.requestLayout()
                     }
                     val p = (t - 0.5f) / 0.5f
                     container.alpha = p
@@ -1091,11 +1096,16 @@ class QualityUi(
         setStatusBarLight(if (isQuality) !AppConfig.isNightTheme else origLightStatusBars)
     }
 
-    private fun setState(target: Boolean, deferEnterLayout: Boolean = false) {
+    private fun setState(
+        target: Boolean,
+        deferEnterLayout: Boolean = false,
+        geometrySettled: Boolean = false,
+    ) {
         quality = target
         animator = null
         bottomHidden = false
-        cachedGeomSignature = null
+        // 老→新动画落定时几何已在 completeEnterTransition 就位，不清缓存，避免末尾重复重算
+        if (!(geometrySettled && target)) cachedGeomSignature = null
         bottomHandler.removeCallbacks(restoreBottom)
         bottomHideAnimator?.cancel()
         binding.qualityBottom.alpha = 1f
@@ -1133,21 +1143,28 @@ class QualityUi(
                 it.alpha = 1f
             }
             qualityViews().forEach {
-                it.visibility = if (target) View.VISIBLE else View.GONE
+                // 字幕容器按已应用档位保持可见性：无字幕时不要翻回 VISIBLE 再翻 GONE，
+                // 否则动画结束 setState(true) 会重排整条链，让圆从动画终点再跳到最终落点
+                val show = if (it === pager.coverBinding.qualityTextContainer) {
+                    target && showSubtitleApplied != false
+                } else target
+                it.visibility = if (show) View.VISIBLE else View.GONE
                 it.alpha = 1f
             }
             pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
             pager.coverBinding.lyricViewX.alpha = 1f
-            applySubTitleLayout()
-            applyPagerBottom(target)
-            applyChapterVisibility()
-            if (target) {
-                refreshQualityGeometry()
-                syncOrientation()
-            } else {
-                binding.playerPager.visibility = View.VISIBLE
-                restoreCoverLayout()
-                timerHiddenByList = false
+            if (!(geometrySettled && target)) {
+                applySubTitleLayout()
+                applyPagerBottom(target)
+                applyChapterVisibility()
+                if (target) {
+                    refreshQualityGeometry()
+                    syncOrientation()
+                } else {
+                    binding.playerPager.visibility = View.VISIBLE
+                    restoreCoverLayout()
+                    timerHiddenByList = false
+                }
             }
         }
         pager.setQualityMode(target, colors)
@@ -1256,16 +1273,24 @@ class QualityUi(
     }
 
     private fun applySubtitlePlan(plan: SubtitlePlan) {
-        // [早退已注释，抓日志用] 恢复时取消下面两行注释
-        // if (appliedSubtitlePlan == plan && showSubtitleApplied == plan.show) return
-        // appliedSubtitlePlan = plan
-        val cb = pager.coverBinding
+        if (appliedSubtitlePlan == plan && showSubtitleApplied == plan.show) return
+        val showChanged = appliedSubtitlePlan?.show != plan.show
+        appliedSubtitlePlan = plan
         showSubtitleApplied = plan.show
+        val cb = pager.coverBinding
         cb.qualityTextContainer.visibility = if (plan.show) View.VISIBLE else View.GONE
         cb.qualitySubCurrent.maxLines = plan.currentLines.coerceAtLeast(1)
         cb.qualitySubNext.maxLines = plan.nextLines.coerceAtLeast(1)
         cb.qualitySubCurrent.visibility = if (plan.currentLines > 0) View.VISIBLE else View.GONE
         cb.qualitySubNext.visibility = if (plan.nextLines > 0) View.VISIBLE else View.GONE
+        // 无字幕→有字幕时容器从 GONE 恢复、maxLines 从 1 放宽，需主动重测，
+        // 否则 wrap_content 的 TextView 会沿用 1 行旧高度，长字幕被裁到只剩 1 行。
+        if (showChanged && plan.show) {
+            cb.qualityTextContainer.requestLayout()
+            cb.qualitySubCurrent.requestLayout()
+            cb.qualitySubNext.requestLayout()
+            forceLayoutCover()
+        }
     }
 
     companion object {
@@ -1470,20 +1495,31 @@ class QualityUi(
             "bottomH=${binding.qualityBottom.height}|oldBottomH=$cachedOldBottomH"
     }
 
+    // [临时排查] 调用栈限流采样：确认每帧是谁触发几何重算，定位后删除
+    private var geomCallerSample = 0
+    private fun logGeomCaller(entry: String) {
+        if (geomCallerSample++ % 120 != 0) return
+        val chain = Throwable().stackTrace.take(12).joinToString(" <- ") {
+            "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+        }
+        LogUtils.d(geomLogTag) { "geomCaller $entry #$geomCallerSample | $chain" }
+    }
+
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) {
             return
         }
-        // [早退已注释，抓日志用] 恢复时取消下面两行及末尾 cachedGeomSignature 赋值注释
-        // val sig = geomSignature()
-        // if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
+        logGeomCaller("refreshQualityGeometry")
+        // 早退放在调用栈采样之后：签名未变仍先打栈再返回，既能省掉每帧重算又能抓到调用方
+        val sig = geomSignature()
+        if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
         geometryBusy = true
         try {
             val result = computeGeom() ?: return
             val (g, plan) = result
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
-            // cachedGeomSignature = sig
+            cachedGeomSignature = sig
         } finally {
             geometryBusy = false
         }
@@ -1494,7 +1530,9 @@ class QualityUi(
         if (animating || !quality || geometryBusy) {
             return
         }
-        // val sig = geomSignature()
+        logGeomCaller("refreshGeometryAnimated")
+        val sig = geomSignature()
+        if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
         val result = computeGeom() ?: return
         val gTo = result.first
         val gFrom = appliedGeom
@@ -1507,7 +1545,7 @@ class QualityUi(
                 applyQualityCoverGeometry(gTo)
             }
             applySubtitlePlan(result.second)
-            // cachedGeomSignature = sig
+            cachedGeomSignature = sig
         } finally {
             geometryBusy = false
         }
@@ -1567,7 +1605,9 @@ class QualityUi(
     fun onTimerAppearanceChanged() {
         if (!quality || animating || geometryBusy) return
         cachedGeomSignature = null
-        refreshGeometryAnimated()
+        // 完整字幕页期间封面页不可见：不播 320ms 过渡，直接静默落位；
+        // 定时到点时圆已就位，滑回封面页不会看到动画尾巴
+        if (showingSubtitleList) refreshQualityGeometry() else refreshGeometryAnimated()
     }
 
     private fun animateTo(
@@ -1692,10 +1732,24 @@ class QualityUi(
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         applySubtitlePlan(planNew)
         applyQualityCoverGeometry(gNew)
+        // 容器可见性已按最终档位落定，再强制解算一次整页，确保采到的圆落点是最终稳定值而非中间态
+        if (parentRoot != null && parentRoot.width > 0 && parentRoot.height > 0) {
+            parentRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(parentRoot.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(parentRoot.height, View.MeasureSpec.EXACTLY),
+            )
+            parentRoot.layout(parentRoot.left, parentRoot.top, parentRoot.right, parentRoot.bottom)
+        }
         forceLayoutCover()
-        val dy0 = (gFrom.top + gFrom.size / 2f) - (cover.top + cover.height / 2f)
+        // 无字幕/全藏时容器 GONE，统一链的最终落点是圆在「页顶→章名顶」区间居中（按新页高算，
+        // 不是 gNew.top 的旧页高口径）；若引擎此刻给出中间态落点，以该最终落点为准，避免动画末尾跳变
+        val targetTop = if (isLandscape) newPageH else (newPageH - chapterBarH - timerOffsetH).coerceAtLeast(1)
+        val toTop = if (!gNew.visible) (targetTop - cover.height) / 2 else cover.top
+        val dy0 = (gFrom.top + gFrom.size / 2f) - (toTop + cover.height / 2f)
         val s0 = if (cover.height > 0) gFrom.size.toFloat() / cover.height else 1f
-        LogUtils.d(geomLogTag) { "enterOnce gFrom top=${gFrom.top} size=${gFrom.size} gTo real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
+        LogUtils.d(geomLogTag) { "enterOnce gFrom top=${gFrom.top} size=${gFrom.size} gTo real top=${cover.top} toTop=$toTop h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
+        // 记下已落定的几何签名：动画结束后 setState 不再清缓存，同签名布局回调直接早退
+        cachedGeomSignature = geomSignature()
         startCrossfadeAnimator(true, 0f, dy0, s0)
     }
 
@@ -1756,7 +1810,8 @@ class QualityUi(
                     animating = false
                     resetCoverMotion(cover)
                     container.translationY = 0f
-                    setState(target)
+                    // 老→新几何已在 completeEnterTransition 落定，末尾只做状态落定，不重复重排整条链
+                    setState(target, geometrySettled = target)
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     animating = false
