@@ -151,13 +151,13 @@ object AiProofreadEngine {
             emptyList()
         }
 
-        val pendingChunks = ArrayDeque(AiProofreadProtocol.splitChapterIntoChunks(original))
+        val pendingChunks = ArrayDeque(AiProofreadProtocol.splitChapterIntoProofreadChunks(original))
         var totalChunksPlanned = pendingChunks.size
         var completedChunks = 0
         var lengthSplitRetries = 0
         val maxLengthSplitRetries = 4
 
-        val proofreadParts = ArrayList<String>(totalChunksPlanned)
+        val proofreadParts = ArrayList<ProofreadChunk>(totalChunksPlanned)
         val summaries = ArrayList<String>(totalChunksPlanned)
         val thinkingParts = ArrayList<String>(totalChunksPlanned)
         var runningContext = existingContext
@@ -178,6 +178,7 @@ object AiProofreadEngine {
             }
             onProgress?.invoke(progressText)
 
+            val chunkText = chunk.content
             val chunkPrevExcerpts = if (index == 0) {
                 prevExcerpts
             } else {
@@ -186,7 +187,7 @@ object AiProofreadEngine {
                     PreviousChapterExcerpt(
                         index = chapter.index,
                         title = "${chapter.title}（前段）",
-                        content = proofreadParts.last().takeLast(1200),
+                        content = proofreadParts.last().content.takeLast(1200),
                     )
                 )
             }
@@ -195,7 +196,7 @@ object AiProofreadEngine {
                 bookName = book.name,
                 author = book.author,
                 chapterTitle = chapter.title,
-                chapterContent = chunk,
+                chapterContent = chunkText,
                 settings = settings,
                 existingContext = runningContext,
                 bookMemo = if (index == 0) bookMemo else null,
@@ -209,9 +210,12 @@ object AiProofreadEngine {
                     rawResponse = combinedRaw,
                     extraThinking = combinedThink,
                 )
-                val liveContent = (proofreadParts + previewText)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n")
+                val previewChunks = if (previewText.isNotEmpty()) {
+                    proofreadParts + ProofreadChunk(previewText, chunk.separatorBefore)
+                } else {
+                    proofreadParts
+                }
+                val liveContent = AiProofreadProtocol.joinProofreadChunks(previewChunks)
                 val liveThinking = (thinkingParts + previewThinking)
                     .filter { it.isNotBlank() }
                     .joinToString("\n\n")
@@ -290,14 +294,14 @@ object AiProofreadEngine {
 
             val parsed = AiProofreadProtocol.parseResponse(
                 rawResponse = accumulatedRaw,
-                fallbackOriginal = chunk,
+                fallbackOriginal = chunkText,
                 extraThinking = accumulatedThinking,
                 finishReason = lastFinishReason,
                 streamEndedCleanly = streamEndedCleanly,
             )
             // 断流续写仍未完整、finish_reason=length、正文块不完整或字数异常骤降时拦截；
             // 若长段（> 800 字）仅因 finish_reason=length 被截断，自动二分拆小重试，避免低 max_tokens 后端误失败
-            if (AiProofreadProtocol.isLikelyTruncated(chunk, parsed)) {
+            if (AiProofreadProtocol.isLikelyTruncated(chunkText, parsed)) {
                 val isLengthLimit = lastFinishReason.equals("length", ignoreCase = true)
                 if (isLengthLimit && lengthSplitRetries < maxLengthSplitRetries) {
                     val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
@@ -316,12 +320,12 @@ object AiProofreadEngine {
                     !streamEndedCleanly -> "流式响应中途断开（未正常结束）"
                     parsed.emptyMarkedContent -> "返回了空正文区块"
                     parsed.wasTruncated -> "正文区块标记不完整"
-                    else -> "返回字数异常偏少（原 ${chunk.length} 字 → 返回 ${parsed.proofreadContent.length} 字）"
+                    else -> "返回字数异常偏少（原 ${chunkText.length} 字 → 返回 ${parsed.proofreadContent.length} 字）"
                 }
                 throw NoStackTraceException("AI 校对未完整完成（$segHint：$reason），已保留原正文与档案")
             }
 
-            proofreadParts.add(parsed.proofreadContent)
+            proofreadParts.add(ProofreadChunk(parsed.proofreadContent, chunk.separatorBefore))
             if (parsed.changeSummary.isNotBlank()) {
                 summaries.add(parsed.changeSummary)
             }
@@ -342,7 +346,7 @@ object AiProofreadEngine {
             completedChunks += 1
         }
 
-        val combinedContent = proofreadParts.joinToString("\n")
+        val combinedContent = AiProofreadProtocol.joinProofreadChunks(proofreadParts)
         val meaningfulSummaries = summaries.filterNot { AiProofreadProtocol.isNoChangePlaceholder(it) }
         val aiSummary = when {
             meaningfulSummaries.isNotEmpty() -> meaningfulSummaries.joinToString("\n")

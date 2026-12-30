@@ -102,7 +102,7 @@
     <string name="ai_proofread_backup_failed">原文备份保存失败，已中止写回并保留原正文</string>
     <string name="ai_proofread_confirm_enable_title">开启前确认：%1$s</string>
     <string name="ai_proofread_confirm_enable_ok">确认开启</string>
-    <string name="ai_proofread_confirm_enable_msg">发往服务：%1$s（%2$s）\n处理章节：%3$s\n附带内容：%4$s\n费用与备份提示：请求将发往您配置的 AI 接口，可能按 Token 产生 API 费用。写入校对结果前，会在本机保存当前正文（含手工修改）以便断网直接还原。</string>
+    <string name="ai_proofread_confirm_enable_msg">发往服务：%1$s（%2$s）\n处理章节：%3$s\n附带内容：%4$s\n费用与备份提示：请求将发往您配置的 AI 接口，可能按 Token 产生 API 费用；长章会按分段发送，若触发长度上限每章最多自动拆分重试 4 次（每次拆分增加 2 次调用），断流最多续写 2 次。写入校对结果前，会在本机保存当前正文（含手工修改）以便断网直接还原。</string>
     <string name="ai_proofread_chapters_bg">阅读切章时自动校对当前章并预校对下一章（已校对章节自动跳过）</string>
     <string name="ai_proofread_chapters_manual">仅处理您手动发起校对的章节（若同时开启后台校对，也包含后台预校对章节）</string>
     <string name="ai_proofread_chapters_auto_apply">校对完成后自动写回本机章节缓存（写回前会自动在本机备份原文，可离线还原）</string>

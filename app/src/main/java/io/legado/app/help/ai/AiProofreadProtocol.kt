@@ -13,6 +13,15 @@ data class PreviousChapterExcerpt(
 )
 
 /**
+ * 待校对或已校对的文本分片，同时记录该分片与前一片段在原文中的原始分隔符（如 `"\n"` 或 `""`），
+ * 合并时按原始边界拼回，确保单段拆分或重试拆分不引入多余换行。
+ */
+data class ProofreadChunk(
+    val content: String,
+    val separatorBefore: String = "",
+)
+
+/**
  * AI 单次校对解析结果。
  */
 data class ParsedProofreadResponse(
@@ -309,94 +318,148 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 当单章字数超过单次安全输出上限（默认 2200 字）时，按段落边界（超长单段按句末标点）拆分为多段发送，
-     * 避免触及模型单次输出 max_tokens 限制导致正文截断或漏掉修改说明。
+     * 当单章字数超过单次安全输出上限（默认 2200 字）时，优先按段落换行、其次按句末标点拆分，
+     * 严格避开 UTF-16 代理对边界并记录每处切点的原始分隔符，避免超长单段拆分丢字或凭空多出换行。
      */
-    fun splitChapterIntoChunks(
+    fun splitChapterIntoProofreadChunks(
         content: String,
         maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
-    ): List<String> {
-        val normalized = content.trim()
-        if (normalized.length <= maxChunkChars) return listOf(normalized)
-        val rawParagraphs = normalized.split(Regex("\\r?\\n"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        if (rawParagraphs.isEmpty()) return listOf(normalized)
-
-        val paragraphs = ArrayList<String>(rawParagraphs.size)
-        for (p in rawParagraphs) {
-            if (p.length <= maxChunkChars) {
-                paragraphs.add(p)
-            } else {
-                paragraphs.addAll(splitOversizedParagraph(p, maxChunkChars))
-            }
+    ): List<ProofreadChunk> {
+        if (content.length <= maxChunkChars) {
+            return listOf(ProofreadChunk(content = content, separatorBefore = ""))
         }
-
-        val chunks = ArrayList<String>()
-        val current = StringBuilder()
-        for (p in paragraphs) {
-            if (current.isNotEmpty() && current.length + p.length + 1 > maxChunkChars) {
-                chunks.add(current.toString())
-                current.setLength(0)
+        val chunks = ArrayList<ProofreadChunk>()
+        var start = 0
+        val len = content.length
+        var pendingSeparator = ""
+        while (start < len) {
+            val remaining = len - start
+            if (remaining <= maxChunkChars) {
+                chunks.add(ProofreadChunk(content.substring(start), pendingSeparator))
+                break
             }
-            if (current.isNotEmpty()) current.append('\n')
-            current.append(p)
-        }
-        if (current.isNotEmpty()) {
-            chunks.add(current.toString())
+            val rawLimit = (start + maxChunkChars).coerceAtMost(len)
+            val safeLimit = adjustCutForSurrogatePair(content, rawLimit, start)
+            val minCut = start + (maxChunkChars / 2)
+            val (pieceEnd, nextSeparator, nextStart) = findBestSplitPoint(content, start, minCut, safeLimit)
+            chunks.add(ProofreadChunk(content.substring(start, pieceEnd), pendingSeparator))
+            pendingSeparator = nextSeparator
+            start = nextStart
         }
         return chunks
     }
 
     /**
-     * 当长段（> [minChunkChars] 字）触发 finish_reason=length 时，按段落或句末边界二分拆小重试。
-     * 短章（<= [minChunkChars]）返回 null，交由上层直接判失败以保留截断拦截保护。
+     * 按各分片记录的原始边界分隔符拼接校对结果，保证逐段原样返回时与原文逐字一致。
      */
+    fun joinProofreadChunks(chunks: List<ProofreadChunk>): String = buildString {
+        chunks.forEachIndexed { index, chunk ->
+            if (index > 0) append(chunk.separatorBefore)
+            append(chunk.content)
+        }
+    }
+
+    /**
+     * 兼容调用入口：仅返回分段文本列表。
+     */
+    fun splitChapterIntoChunks(
+        content: String,
+        maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
+    ): List<String> = splitChapterIntoProofreadChunks(content, maxChunkChars).map { it.content }
+
+    /**
+     * 当长段（> [minChunkChars] 字）触发 finish_reason=length 时，避开 UTF-16 代理对二分拆小重试，
+     * 并保留原始边界分隔符。短章（<= [minChunkChars]）返回 null，交由上层直接判失败以保留截断拦截保护。
+     */
+    internal fun splitChunkInHalf(
+        chunk: ProofreadChunk,
+        minChunkChars: Int = 800,
+    ): List<ProofreadChunk>? {
+        val text = chunk.content
+        if (text.length <= minChunkChars) return null
+        val rawMid = (text.length / 2).coerceAtLeast(1)
+        val safeMid = adjustCutForSurrogatePair(text, rawMid, 0)
+        if (safeMid <= 0 || safeMid >= text.length) return null
+        val minCut = (text.length / 4).coerceAtLeast(1)
+        val (pieceEnd, innerSeparator, nextStart) = findBestSplitPoint(text, 0, minCut, safeMid)
+        if (pieceEnd <= 0 || nextStart >= text.length) return null
+        val first = text.substring(0, pieceEnd)
+        val second = text.substring(nextStart)
+        if (first.isEmpty() || second.isEmpty()) return null
+        return listOf(
+            ProofreadChunk(content = first, separatorBefore = chunk.separatorBefore),
+            ProofreadChunk(content = second, separatorBefore = innerSeparator),
+        )
+    }
+
     internal fun splitChunkInHalf(
         chunk: String,
         minChunkChars: Int = 800,
-    ): List<String>? {
-        val trimmed = chunk.trim()
-        if (trimmed.length <= minChunkChars) return null
-        val target = (trimmed.length / 2).coerceAtLeast(minChunkChars / 2)
-        val split = splitChapterIntoChunks(trimmed, maxChunkChars = target)
-        if (split.size >= 2) {
-            val mid = split.size / 2
-            val first = split.subList(0, mid).joinToString("\n").trim()
-            val second = split.subList(mid, split.size).joinToString("\n").trim()
-            if (first.isNotEmpty() && second.isNotEmpty() && first.length < trimmed.length && second.length < trimmed.length) {
-                return listOf(first, second)
-            }
+    ): List<String>? = splitChunkInHalf(ProofreadChunk(chunk), minChunkChars)?.map { it.content }
+
+    /**
+     * 避开 UTF-16 代理对（高代理 + 低代理）切分：若切点落在代理对中间，优先向前退 1 个代码单元，
+     * 确保生僻字/扩展区汉字/Emoji 完整保留在同一分片内。
+     */
+    private fun adjustCutForSurrogatePair(text: String, proposedCut: Int, start: Int): Int {
+        var cut = proposedCut.coerceIn(start + 1, text.length)
+        if (cut < text.length && cut > 0 &&
+            Character.isHighSurrogate(text[cut - 1]) &&
+            Character.isLowSurrogate(text[cut])
+        ) {
+            cut = if (cut - 1 > start) cut - 1 else (cut + 1).coerceAtMost(text.length)
         }
-        return null
+        return cut
     }
 
-    private fun splitOversizedParagraph(paragraph: String, maxChunkChars: Int): List<String> {
-        val result = ArrayList<String>()
-        var start = 0
-        val len = paragraph.length
-        while (start < len) {
-            val remaining = len - start
-            if (remaining <= maxChunkChars) {
-                result.add(paragraph.substring(start).trim())
-                break
-            }
-            val limit = start + maxChunkChars
-            var cut = -1
-            val minCut = start + (maxChunkChars / 2)
-            for (i in limit downTo minCut) {
-                val ch = paragraph[i - 1]
-                if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '.' || ch == '!' || ch == '?') {
-                    cut = i
-                    break
+    private data class SplitPoint(
+        val pieceEnd: Int,
+        val separator: String,
+        val nextStart: Int,
+    )
+
+    /**
+     * 在 `[minCut, safeLimit]` 范围内依次优先选择：段落换行边界 -> 句末标点 -> 代理对安全的硬切点。
+     */
+    private fun findBestSplitPoint(
+        text: String,
+        start: Int,
+        minCut: Int,
+        safeLimit: Int,
+    ): SplitPoint {
+        val effectiveMin = minCut.coerceIn(start + 1, safeLimit)
+        // 1. 优先在段落换行处切分，并记录完整的连续换行作为分隔符
+        for (i in safeLimit downTo effectiveMin) {
+            if (text[i - 1] == '\n') {
+                var sepStart = i - 1
+                while (sepStart > start && (text[sepStart - 1] == '\r' || text[sepStart - 1] == '\n')) {
+                    sepStart--
+                }
+                var sepEnd = i
+                while (sepEnd < text.length && (text[sepEnd] == '\r' || text[sepEnd] == '\n')) {
+                    sepEnd++
+                }
+                if (sepStart > start && sepEnd < text.length) {
+                    return SplitPoint(
+                        pieceEnd = sepStart,
+                        separator = text.substring(sepStart, sepEnd),
+                        nextStart = sepEnd,
+                    )
                 }
             }
-            if (cut <= start) cut = limit
-            val piece = paragraph.substring(start, cut).trim()
-            if (piece.isNotEmpty()) result.add(piece)
-            start = cut
         }
-        return result
+        // 2. 其次在句末标点处切分（不额外插入换行）
+        for (i in safeLimit downTo effectiveMin) {
+            val ch = text[i - 1]
+            if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '.' || ch == '!' || ch == '?') {
+                val safeCut = adjustCutForSurrogatePair(text, i, start)
+                if (safeCut > start && safeCut < text.length) {
+                    return SplitPoint(pieceEnd = safeCut, separator = "", nextStart = safeCut)
+                }
+            }
+        }
+        // 3. 兜底使用已校验 UTF-16 代理对安全的切点（不插入换行）
+        return SplitPoint(pieceEnd = safeLimit, separator = "", nextStart = safeLimit)
     }
 
     /**

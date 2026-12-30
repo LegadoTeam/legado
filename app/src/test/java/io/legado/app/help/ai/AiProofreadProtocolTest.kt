@@ -832,4 +832,53 @@ class AiProofreadProtocolTest {
         assertEquals("user", messages[3].asJsonObject.get("role").asString)
         assertTrue(messages[3].asJsonObject.get("content").asString.endsWith("/no_think"))
     }
+
+    @Test
+    fun chunkSplitAndHalfRetryPreserveSurrogatePairsAndExactBoundariesRoundTrip() {
+        fun assertEchoRoundTrip(original: String, simulateLengthSplitOnFirstChunk: Boolean = false) {
+            val queue = ArrayDeque(AiProofreadProtocol.splitChapterIntoProofreadChunks(original))
+            val echoed = ArrayList<ProofreadChunk>()
+            var didRetrySplit = false
+            while (queue.isNotEmpty()) {
+                val chunk = queue.removeFirst()
+                if (simulateLengthSplitOnFirstChunk && !didRetrySplit) {
+                    didRetrySplit = true
+                    val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
+                    assertTrue("Expected chunk to split in half", halves != null && halves.size == 2)
+                    queue.addFirst(halves!![1])
+                    queue.addFirst(halves[0])
+                    continue
+                }
+                // 模拟经由 UTF-8 JSON 发送并原样返回：若任何分片切裂 UTF-16 代理对，此处会立刻变为替代字符导致断言失败
+                val wireText = String(chunk.content.toByteArray(Charsets.UTF_8), Charsets.UTF_8)
+                assertEquals(chunk.content, wireText)
+                echoed.add(ProofreadChunk(content = wireText, separatorBefore = chunk.separatorBefore))
+            }
+            val merged = AiProofreadProtocol.joinProofreadChunks(echoed)
+            assertEquals(original, merged)
+        }
+
+        // longEcho：2600 字单段，合并后必须仍为 2600 字单段，不得多出换行
+        val longEcho = "甲".repeat(2600)
+        assertEchoRoundTrip(longEcho)
+
+        // longRare：2199 个「甲」+「𠮷」(U+20BB7 代理对跨越 2200 切点) + 399 个「乙」
+        val longRare = "甲".repeat(2199) + "𠮷" + "乙".repeat(399)
+        assertEchoRoundTrip(longRare)
+
+        // retryRare：599 个「甲」+「𠮷」(跨越 600 二分切点) + 599 个「乙」，模拟首次 finish_reason=length 后二分重试
+        val retryRare = "甲".repeat(599) + "𠮷" + "乙".repeat(599)
+        assertEchoRoundTrip(retryRare, simulateLengthSplitOnFirstChunk = true)
+
+        // 普通单段触发二分重试也不得多出换行
+        val retryPlain = "丙".repeat(1200)
+        assertEchoRoundTrip(retryPlain, simulateLengthSplitOnFirstChunk = true)
+
+        // 多段正文（含单换行与空行）经普通分段与二分重试往返后逐字一致
+        val multiPara = (1..30).joinToString("\n") { idx ->
+            "第${idx}段：林清风手持𠮷字令牌沿着青石小径前行，仔细核对沿途记号，不敢有丝毫大意。".repeat(3)
+        }
+        assertEchoRoundTrip(multiPara)
+        assertEchoRoundTrip(multiPara, simulateLengthSplitOnFirstChunk = true)
+    }
 }
