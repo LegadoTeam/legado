@@ -137,7 +137,7 @@ abstract class BaseService : LifecycleService() {
         if (isForeground && !tryStartForegroundNotification()) stopSelf()
     }
 
-    private fun tryStartForegroundNotification(): Boolean {
+    protected open fun tryStartForegroundNotification(): Boolean {
         return runCatching {
             startForegroundNotification()
         }.fold(
