@@ -637,7 +637,8 @@ object Restore {
             }
             val restoreReadDefaults = BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)
             if (!BackupConfig.ignoreReadConfig) {
-                edit.restoreMangaPageDefaults(map.keys, restoreReadDefaults)
+                val lanReadFiltered = lanTransfer && map[BackupConfig.lanReadConfigFilteredKey] == true
+                edit.restoreMangaPageDefaults(map.keys, restoreReadDefaults && !lanReadFiltered)
             }
             if (restoreReadDefaults) {
                 if (PreferKey.showReadTitleChapterNameOnly !in map) {
