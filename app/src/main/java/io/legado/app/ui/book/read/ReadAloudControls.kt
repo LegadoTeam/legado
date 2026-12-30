@@ -43,6 +43,7 @@ import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
+import io.legado.app.utils.LogUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -308,6 +309,9 @@ class ReadAloudControls(
             updateSize(immersive)
             if (!immersive) {
                 val animateLegacy = wasVisible && lastLegacyCompact != null && lastLegacyCompact != showPause
+                LogUtils.d("QMDebugLegacy") {
+                    "updateLegacy showPause=$showPause wasVisible=$wasVisible lastCompact=$lastLegacyCompact oldW=$oldBarWidth longW=$legacyLongWidth barH=$barHeight barW=$barWidth animate=$animateLegacy"
+                }
                 if (animateLegacy) animateLegacyForm(showPause, oldBarWidth) else settleLegacyCompact(showPause)
             }
             position()
@@ -354,7 +358,10 @@ class ReadAloudControls(
         capsuleExpanded = 1f
         immersiveMode = immersive
         updateSize(immersive)
-        if (!immersive) settleLegacyCompact(showPause)
+        if (!immersive) {
+            LogUtils.d("QMDebugLegacy") { "switchMode toLegacy showPause=$showPause lastCompact=$lastLegacyCompact longW=$legacyLongWidth barH=$barHeight" }
+            settleLegacyCompact(showPause)
+        }
         val toWidth = barWidth
         from.isVisible = true
         to.isVisible = true
@@ -562,6 +569,13 @@ class ReadAloudControls(
     private fun animateLegacyForm(targetCompact: Boolean, fromWidth: Int) {
         legacyAnimator?.cancel()
         val toWidth = if (targetCompact) barHeight else legacyLongWidth
+        val early = when {
+            fromWidth <= 0 -> "fromW<=0"
+            toWidth <= 0 -> "toW<=0"
+            fromWidth == toWidth -> "widthEq"
+            else -> "none"
+        }
+        LogUtils.d("QMDebugLegacy") { "animateLegacyForm compact=$targetCompact fromW=$fromWidth toW=$toWidth early=$early" }
         if (fromWidth <= 0 || toWidth <= 0 || fromWidth == toWidth) {
             settleLegacyCompact(targetCompact)
             return
@@ -599,10 +613,15 @@ class ReadAloudControls(
         barWidth = target
         applyBarSize(target, barHeight)
         capsule.updateLayoutParams<FrameLayout.LayoutParams> { this.width = target }
-        // 动画帧内 gravity 固定靠左垂直居中、按钮保持 VISIBLE，透明度/缩放/平移连续跟随；
-        // 离散的 GONE 与居中重力推迟到动画端点（onAnimationEnd）一次性落终态，避免帧内重排造成末段卡顿。
-        val collapse = 1f - progress
-        capsule.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+        // 终态直接落位：收起成圆→容器居中、按钮 GONE；展开→靠左、按钮 VISIBLE；
+        // 只有中间过渡帧才靠左/可见做连续插值。终态判断内化在这里，后台重建/刷新绕过动画
+        // end 回调时也不会把居中重力覆盖回 START、把按钮翻回可见，避免收起圆偏左/左缘裁切。
+        val settleCollapsed = collapsed && progress <= 0f
+        capsule.gravity = if (settleCollapsed) {
+            android.view.Gravity.CENTER
+        } else {
+            android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+        }
         val curGap = (capsuleGap * progress).roundToInt()
         // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
         val coverStart = (3.dpToPx() * progress).roundToInt()
@@ -617,24 +636,35 @@ class ReadAloudControls(
         val curPauseLeft = coverStart + capsuleCoverSize + curGap
         val curStopLeft = curPauseLeft + curButtonW + curGap
         val btnScale = progress.coerceAtLeast(0f)
-        binding.ivCapsulePause.visibility = View.VISIBLE
-        binding.ivCapsuleStop.visibility = View.VISIBLE
-        binding.ivCapsulePause.apply {
-            alpha = progress
-            isClickable = progress > .5f
-            translationX = (curPauseLeft - pauseLeftFull).toFloat()
-            scaleX = btnScale
-            scaleY = btnScale
-        }
-        binding.ivCapsuleStop.apply {
-            alpha = progress
-            isClickable = progress > .5f
-            translationX = (curStopLeft - stopLeftFull).toFloat()
-            scaleX = btnScale
-            scaleY = btnScale
+        binding.ivCapsulePause.visibility = if (settleCollapsed) View.GONE else View.VISIBLE
+        binding.ivCapsuleStop.visibility = if (settleCollapsed) View.GONE else View.VISIBLE
+        if (settleCollapsed) {
+            // 收起终态按钮不占位，复位动画属性，避免残留偏移/缩放
+            binding.ivCapsulePause.apply {
+                alpha = 0f; isClickable = false; translationX = 0f; scaleX = 0f; scaleY = 0f
+            }
+            binding.ivCapsuleStop.apply {
+                alpha = 0f; isClickable = false; translationX = 0f; scaleX = 0f; scaleY = 0f
+            }
+        } else {
+            binding.ivCapsulePause.apply {
+                alpha = progress
+                isClickable = progress > .5f
+                translationX = (curPauseLeft - pauseLeftFull).toFloat()
+                scaleX = btnScale
+                scaleY = btnScale
+            }
+            binding.ivCapsuleStop.apply {
+                alpha = progress
+                isClickable = progress > .5f
+                translationX = (curStopLeft - stopLeftFull).toFloat()
+                scaleX = btnScale
+                scaleY = btnScale
+            }
         }
         // capsuleExpanded: 1=展开, 0=收起；collapse 1=收起, 0=展开
         // 质感开启：收起过程封面等比放大到与外圈等大，外圈底色渐透；质感关闭：封面不放大、底色保留
+        val collapse = 1f - progress
         val quality = AppConfig.qualityVisual
         val coverScale = if (quality && capsuleCoverSize > 0) {
             1f + (barHeight.toFloat() / capsuleCoverSize - 1f) * collapse

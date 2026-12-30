@@ -149,7 +149,13 @@ class QualityUi(
     private var pinnedSize = 0
     private val settleHandler = Handler(Looper.getMainLooper())
     private var settleRunnable: Runnable? = null
-    private var settleBottomListener: View.OnLayoutChangeListener? = null
+    private var settleCheckRunnable: Runnable? = null
+    /** 上一帧底栏/字幕容器/章名高度，用于判定整页是否已布局稳定。 */
+    private var settlePrevHeights: IntArray? = null
+    private var settleStableRounds = 0
+    /** 就位轮询间隔与超时上限（ms）：连续两帧高度不变视为整页落定，超时强就位兜底。 */
+    private val settlePollInterval = 16L
+    private val settleTimeout = 300L
 
     /** 封面圆最大直径（px）；宽高同尺寸，按 min(宽,高) 内切裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
@@ -870,6 +876,11 @@ class QualityUi(
     }
 
     fun setSubtitleLines(cur: String?, next: String?) {
+        // [临时排查] 切章字幕档位掉级：记录当前段/下一段文本与切换态
+        LogUtils.d(geomLogTag) {
+            "subtitleLines switching=${pager.isChapterSwitching} hasSub=${pager.hasSubtitleLines} " +
+                "cur=${cur?.take(30)} next=${next?.take(30)}"
+        }
         // 换章中间态字幕会短暂清空，此时不重算几何，避免圆形上下闪
         if (pager.isChapterSwitching) return
         val cb = pager.coverBinding
@@ -1360,12 +1371,21 @@ class QualityUi(
         val prevGeom = lastValidGeom
         val prevPlan = lastValidPlan
         if (stableH != root.height && prevGeom != null && prevPlan != null) {
+            LogUtils.d(geomLogTag) {
+                "geomPin rootH=${root.height} stableH=$stableH reusePrev plan=${prevPlan.currentLines}+${prevPlan.nextLines} hasSub=$hasSubtitle"
+            }
             return prevGeom to prevPlan
         }
         val result = qualityGeom(newPageH, oldPageH, hasSubtitle)
         lastValidRootH = stableH
         lastValidGeom = result.first
         lastValidPlan = result.second
+        // [临时排查] 切章后字幕档位掉到 3~4 行：记录重算帧高度/有字幕/圆直径/最终档位，定位是高度被压小还是钳制沿用旧低档
+        LogUtils.d(geomLogTag) {
+            "geomRecompute rootH=${root.height} stableH=$stableH newPageH=$newPageH oldPageH=$oldPageH " +
+                "hasSub=$hasSubtitle coverD=${result.first.size} plan=${result.second.currentLines}+${result.second.nextLines} " +
+                "containerH=${pager.coverBinding.qualityTextContainer.height}"
+        }
         return result
     }
 
@@ -1533,23 +1553,24 @@ class QualityUi(
         if (target) LogUtils.d(geomLogTag) { "planApplied ${geomAnchorDebug()}" }
         if (target) {
             applyQualityCoverGeometry(gNew)
-            // 约束链落地位置与公式坐标不一致：强制解算一次，取引擎真实落点作为终点
-            forceLayoutCover()
-            if (enterPin) {
-                // 挂链后立刻把圆钉回快照原位，脱离中间态撑高重排；章名先透明，就位后随圆一起显现
-                pinCoverInPlace()
-                binding.tvSubTitle.alpha = 0f
-                scheduleEnterSettle(gFrom, gNew)
-            }
         }
-        val gTo = if (target && cover.height > 0) {
+        // 两个方向都强制整页解算目标链落点：老→新解新链，新→老 setState 已还原老链；
+        // 终点圆心/直径以引擎真实落点为准，oldGeom 公式只作 cover.height=0 兜底
+        forceLayoutCover()
+        if (target && enterPin) {
+            // 挂链后立刻把圆钉回快照原位，脱离中间态撑高重排；章名先透明，就位后随圆一起显现
+            pinCoverInPlace()
+            binding.tvSubTitle.alpha = 0f
+            scheduleEnterSettle(gFrom, gNew)
+        }
+        val gTo = if (cover.height > 0) {
             gToRaw.copy(top = cover.top, size = cover.height, visible = gToRaw.visible,
                 landscapeSplit = gToRaw.landscapeSplit, topAlign = gToRaw.topAlign)
         } else gToRaw
 
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        LogUtils.d(geomLogTag) { "gTo top=${gTo.top} size=${gTo.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin | ${geomAnchorDebug()}" }
+        LogUtils.d(geomLogTag) { "gTo raw top=${gToRaw.top} size=${gToRaw.size} | real top=${gTo.top} size=${gTo.size} view top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin | ${geomAnchorDebug()}" }
         val fromOffsetY = startOffsetY ?: dy0
         val fromScale = startScale ?: s0
         if (target) {
@@ -1662,44 +1683,75 @@ class QualityUi(
         pinnedEnter = true
     }
 
-    /** 撤掉钉死：解绑就位监听与兜底回调，约束链交回 [applyQualityCoverGeometry] 按当前档位挂载。 */
+    /** 撤掉钉死：解绑就位轮询与兜底回调，约束链交回 [applyQualityCoverGeometry] 按当前档位挂载。 */
     private fun releaseCoverPin() {
         if (!pinnedEnter) return
         pinnedEnter = false
         settleRunnable?.let { settleHandler.removeCallbacks(it) }
         settleRunnable = null
-        settleBottomListener?.let { binding.qualityBottom.removeOnLayoutChangeListener(it) }
-        settleBottomListener = null
+        settleCheckRunnable?.let { settleHandler.removeCallbacks(it) }
+        settleCheckRunnable = null
+        settlePrevHeights = null
+        settleStableRounds = 0
     }
 
     /** 底栏就位后：撤钉死，挂新链并从快照位平移缩放到新落点，章名恢复可见。 */
     private fun enterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
         if (!pinnedEnter) return
-        LogUtils.d(geomLogTag) { "enterSettle gFrom top=${gFrom.top} size=${gFrom.size} gNew top=${gNew.top} size=${gNew.size}" }
+        // 等候结束时字幕可能才就位（有无字幕中途翻转），落点几何按当前最新状态重算，不用动画开头的旧档
+        val latest = computeGeom()?.first ?: gNew
+        LogUtils.d(geomLogTag) { "enterSettle gFrom top=${gFrom.top} size=${gFrom.size} gNew top=${latest.top} size=${latest.size}" }
         releaseCoverPin()
-        animateCoverGeometry(gFrom, gNew)
+        animateCoverGeometry(gFrom, latest)
         binding.tvSubTitle.alpha = 1f
     }
 
     /**
-     * 等底栏高度就位（height>0）；下一帧兜底 + 300ms 超时强就位，避免监听漏触发导致圆一直钉住。
+     * 等整页落定再挂链平移：轮询底栏/字幕容器/章名高度，连续两帧不变视为布局稳定；
+     * 超时强就位兜底，避免监听漏触发导致圆一直钉住。
      */
     private fun scheduleEnterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
         val bottom = binding.qualityBottom
-        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (bottom.height > 0) {
-                LogUtils.d(geomLogTag) { "settle listener bottomH=${bottom.height}" }
-                enterSettle(gFrom, gNew)
+        val container = pager.coverBinding.qualityTextContainer
+        val chapter = binding.tvSubTitle
+
+        fun snapshot(): IntArray = intArrayOf(
+            bottom.height,
+            if (container.visibility == View.VISIBLE) container.height else 0,
+            chapter.height,
+        )
+
+        var elapsed = 0L
+        val check = object : Runnable {
+            override fun run() {
+                val cur = snapshot()
+                val ready = bottom.height > 0 && chapter.height > 0
+                val prev = settlePrevHeights
+                val unchanged = ready && prev != null && prev.contentEquals(cur)
+                settleStableRounds = if (unchanged) settleStableRounds + 1 else 0
+                settlePrevHeights = cur
+                if (settleStableRounds >= 2) {
+                    LogUtils.d(geomLogTag) { "settle stable bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]}" }
+                    enterSettle(gFrom, gNew)
+                    return
+                }
+                elapsed += settlePollInterval
+                if (elapsed < settleTimeout) {
+                    LogUtils.d(geomLogTag) { "settle waiting bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]} rounds=$settleStableRounds" }
+                    settleCheckRunnable = this
+                    settleHandler.postDelayed(this, settlePollInterval)
+                } else {
+                    LogUtils.d(geomLogTag) { "settle timeout bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]}" }
+                    enterSettle(gFrom, gNew)
+                }
             }
         }
-        settleBottomListener = listener
-        bottom.addOnLayoutChangeListener(listener)
-        settleRunnable = Runnable {
-            LogUtils.d(geomLogTag) { "settle runnable bottomH=${bottom.height}" }
-            enterSettle(gFrom, gNew)
-        }
-        settleHandler.post(settleRunnable!!)
-        settleHandler.postDelayed(settleRunnable!!, 300L)
+        settleCheckRunnable = check
+        settleHandler.post(check)
+
+        // 超时兜底：轮询漏触发时强就位，避免圆一直钉在快照原位
+        settleRunnable = Runnable { enterSettle(gFrom, gNew) }
+        settleHandler.postDelayed(settleRunnable!!, settleTimeout)
     }
 
     /** 临时排查：输出封面约束锚点（字幕容器/气泡）可见性、实测位置与 cover LP 约束，定位圆贴顶退化。 */

@@ -589,6 +589,7 @@ class AudioPlayActivity :
             LogUtils.d(lyricLogTag) {
                 "parsed=${allEntries.size} kept=${lyricEntries.size} " +
                     "dropped=${allEntries.filter { isBlankLyricText(it.text) }.map { it.text?.take(40) }} " +
+                    "rawTexts=${allEntries.map { it.text?.take(30) }} " +
                     "entries=${lyricEntries.take(8).map { it.text?.take(30) }}"
             }
             // 本章没有时间轴：这时才退回封面页
@@ -767,6 +768,10 @@ class AudioPlayActivity :
             coverRotationController?.sync()
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
+            // [临时排查] 老UI封面行偶发显示字面 null：记录章名推送原始值，定位是否为 "null" 字符串直接入控件
+            LogUtils.d(lyricLogTag) {
+                "subTitle raw=null?=${it == null} blank=${it.isNullOrBlank()} len=${it?.length} text=${it?.take(60)}"
+            }
             binding.tvSubTitle.text = it
             val chapterSize = AudioPlay.simulatedChapterSize
             val chapterTitle = it.orEmpty()

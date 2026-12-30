@@ -2470,10 +2470,23 @@ class ReadBookActivity : BaseReadBookActivity(),
                 duration = 320L
             }
         }
+        val returnTransition = transition().apply {
+            addListener(object : Transition.TransitionListener {
+                override fun onTransitionStart(transition: Transition) =
+                    LogUtils.d(transLogTag) { "A retTransition START" }
+                override fun onTransitionEnd(transition: Transition) =
+                    LogUtils.d(transLogTag) { "A retTransition END" }
+                override fun onTransitionCancel(transition: Transition) =
+                    LogUtils.d(transLogTag) { "A retTransition CANCEL" }
+                override fun onTransitionPause(transition: Transition) = Unit
+                override fun onTransitionResume(transition: Transition) = Unit
+            })
+        }
         window.sharedElementExitTransition = transition()
-        window.sharedElementReturnTransition = transition()
+        window.sharedElementReturnTransition = returnTransition
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
-            override fun onTransitionStart(transition: Transition) = Unit
+            override fun onTransitionStart(transition: Transition) =
+                LogUtils.d(transLogTag) { "A enterTransition START" }
             // 走 finishCoverReturn 而不是直接 onReturnSettled：
             // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
             override fun onTransitionEnd(transition: Transition) {
