@@ -4,6 +4,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.SocketException
+import java.util.Enumeration
 
 internal data class WebAddress(
     val url: String,
@@ -68,25 +70,37 @@ internal object WebAddresses {
         return LAN_INTERFACE_PREFIXES.any { lower.startsWith(it) }
     }
 
-    private fun interfaceCandidates(): List<Candidate> {
-        val result = mutableListOf<Candidate>()
-        val interfaces = try {
+    internal fun interfaceCandidates(
+        interfaces: () -> Enumeration<NetworkInterface>? = {
             NetworkInterface.getNetworkInterfaces()
+        },
+    ): List<Candidate> {
+        val result = mutableListOf<Candidate>()
+        val enumeration = try {
+            interfaces()
         } catch (e: Exception) {
             null
         } ?: return result
-        while (interfaces.hasMoreElements()) {
-            val nif = interfaces.nextElement()
-            if (!nif.isUp || nif.isLoopback) continue
-            val addresses = nif.inetAddresses ?: continue
-            while (addresses.hasMoreElements()) {
-                val address = addresses.nextElement()
-                if (address !is Inet4Address || address.isLoopbackAddress || address.isLinkLocalAddress) {
-                    continue
+        try {
+            while (enumeration.hasMoreElements()) {
+                val nif = enumeration.nextElement()
+                try {
+                    if (!nif.isUp || nif.isLoopback) continue
+                    val addresses = nif.inetAddresses ?: continue
+                    while (addresses.hasMoreElements()) {
+                        val address = addresses.nextElement()
+                        if (address !is Inet4Address || address.isLoopbackAddress || address.isLinkLocalAddress) {
+                            continue
+                        }
+                        val hostAddress = address.hostAddress ?: continue
+                        result.add(Candidate(nif.name, hostAddress, address.isSiteLocalAddress))
+                    }
+                } catch (e: SocketException) {
+                    // 网卡在遍历期间被移除或状态变化，跳过该网卡
                 }
-                val hostAddress = address.hostAddress ?: continue
-                result.add(Candidate(nif.name, hostAddress, address.isSiteLocalAddress))
             }
+        } catch (e: Exception) {
+            // 网卡列表不可用时使用已收集的地址
         }
         return result
     }
