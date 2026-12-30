@@ -17,6 +17,7 @@ import io.legado.app.base.BaseDialogFragment
 import io.legado.app.databinding.DialogAiProofreadConfigBinding
 import io.legado.app.help.ai.AiProofreadClient
 import io.legado.app.help.ai.AiProofreadConfig
+import io.legado.app.help.ai.AiProofreadProtocol
 import io.legado.app.help.ai.AiProofreadProvider
 import io.legado.app.help.ai.AiProofreadSettings
 import io.legado.app.lib.dialogs.selector
@@ -59,6 +60,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
     private val modelsCache = HashMap<String, List<String>>()
     private var selectedIndex = 0
     private var fetchModelsJob: Job? = null
+    private var suppressSwitchConfirm = false
 
     override fun onStart() {
         super.onStart()
@@ -75,14 +77,19 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         selectedIndex = providers.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
 
         binding.run {
+            suppressSwitchConfirm = true
             etPrevChapters.setText(AiProofreadConfig.previousChapterCount.toString())
             etMaxContextChars.setText(AiProofreadConfig.maxContextChars.toString())
             swAutoBackground.isChecked = AiProofreadConfig.autoBackground
             swAutoApply.isChecked = AiProofreadConfig.autoApply
+            swIncludeContext.isChecked = AiProofreadConfig.includeContext
             swAutoExtractContext.isChecked = AiProofreadConfig.autoExtractContext
             swIncludeBookMemo.isChecked = AiProofreadConfig.includeBookMemo
             etCustomPrompt.setText(AiProofreadConfig.customPrompt)
+            suppressSwitchConfirm = false
 
+            updateContextOptionsState()
+            setupConsentSwitches()
             bindCurrentProvider()
 
             tvProviderSelector.onClick {
@@ -180,6 +187,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                 AiProofreadConfig.maxContextChars = settings.maxContextChars
                 AiProofreadConfig.autoBackground = settings.autoBackground
                 AiProofreadConfig.autoApply = settings.autoApply
+                AiProofreadConfig.includeContext = settings.includeContext
                 AiProofreadConfig.autoExtractContext = settings.autoExtractContext
                 AiProofreadConfig.includeBookMemo = settings.includeBookMemo
                 AiProofreadConfig.customPrompt = settings.customPrompt
@@ -188,6 +196,170 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                 dismiss()
             }
         }
+    }
+
+    private fun updateContextOptionsState() = binding.run {
+        val enabled = swIncludeContext.isChecked
+        llContextOptions.alpha = if (enabled) 1f else 0.45f
+        swAutoExtractContext.isEnabled = enabled
+        swIncludeBookMemo.isEnabled = enabled
+        etPrevChapters.isEnabled = enabled
+        etMaxContextChars.isEnabled = enabled
+    }
+
+    private fun setupConsentSwitches() = binding.run {
+        swAutoBackground.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
+            confirmBeforeEnable(
+                featureTitle = getString(R.string.ai_proofread_auto_background_title),
+                chaptersDesc = getString(R.string.ai_proofread_chapters_bg),
+                dataScopeDesc = describeSendingScope(
+                    includeContext = swIncludeContext.isChecked,
+                    autoExtract = swAutoExtractContext.isChecked,
+                    includeMemo = swIncludeBookMemo.isChecked,
+                ),
+                onRevert = {
+                    suppressSwitchConfirm = true
+                    swAutoBackground.isChecked = false
+                    suppressSwitchConfirm = false
+                },
+                onConfirm = {
+                    suppressSwitchConfirm = true
+                    swAutoBackground.isChecked = true
+                    suppressSwitchConfirm = false
+                },
+            )
+        }
+
+        swAutoApply.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
+            confirmBeforeEnable(
+                featureTitle = getString(R.string.ai_proofread_auto_apply_title),
+                chaptersDesc = getString(R.string.ai_proofread_chapters_auto_apply),
+                dataScopeDesc = describeSendingScope(
+                    includeContext = swIncludeContext.isChecked,
+                    autoExtract = swAutoExtractContext.isChecked,
+                    includeMemo = swIncludeBookMemo.isChecked,
+                ),
+                onRevert = {
+                    suppressSwitchConfirm = true
+                    swAutoApply.isChecked = false
+                    suppressSwitchConfirm = false
+                },
+                onConfirm = {
+                    suppressSwitchConfirm = true
+                    swAutoApply.isChecked = true
+                    suppressSwitchConfirm = false
+                },
+            )
+        }
+
+        swIncludeContext.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchConfirm) {
+                updateContextOptionsState()
+                return@setOnCheckedChangeListener
+            }
+            if (!isChecked) {
+                updateContextOptionsState()
+                return@setOnCheckedChangeListener
+            }
+            confirmBeforeEnable(
+                featureTitle = getString(R.string.ai_proofread_include_context_title),
+                chaptersDesc = if (swAutoBackground.isChecked) {
+                    getString(R.string.ai_proofread_chapters_bg)
+                } else {
+                    getString(R.string.ai_proofread_chapters_manual)
+                },
+                dataScopeDesc = describeSendingScope(
+                    includeContext = true,
+                    autoExtract = swAutoExtractContext.isChecked,
+                    includeMemo = swIncludeBookMemo.isChecked,
+                ),
+                onRevert = {
+                    suppressSwitchConfirm = true
+                    swIncludeContext.isChecked = false
+                    suppressSwitchConfirm = false
+                    updateContextOptionsState()
+                },
+                onConfirm = {
+                    suppressSwitchConfirm = true
+                    swIncludeContext.isChecked = true
+                    suppressSwitchConfirm = false
+                    updateContextOptionsState()
+                },
+            )
+        }
+
+        swIncludeBookMemo.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
+            confirmBeforeEnable(
+                featureTitle = getString(R.string.ai_proofread_include_memo_title),
+                chaptersDesc = if (swAutoBackground.isChecked) {
+                    getString(R.string.ai_proofread_chapters_bg)
+                } else {
+                    getString(R.string.ai_proofread_chapters_manual)
+                },
+                dataScopeDesc = describeSendingScope(
+                    includeContext = swIncludeContext.isChecked,
+                    autoExtract = swAutoExtractContext.isChecked,
+                    includeMemo = true,
+                ),
+                onRevert = {
+                    suppressSwitchConfirm = true
+                    swIncludeBookMemo.isChecked = false
+                    suppressSwitchConfirm = false
+                },
+                onConfirm = {
+                    suppressSwitchConfirm = true
+                    swIncludeBookMemo.isChecked = true
+                    suppressSwitchConfirm = false
+                },
+            )
+        }
+    }
+
+    private fun describeSendingScope(
+        includeContext: Boolean,
+        autoExtract: Boolean,
+        includeMemo: Boolean,
+    ): String {
+        if (!includeContext) {
+            return "仅当前章正文（不附带前文、校对档案和书籍备忘录）"
+        }
+        val prevCount = binding.etPrevChapters.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(0, 5) ?: 0
+        val parts = ArrayList<String>()
+        parts.add("当前章正文")
+        if (prevCount > 0) parts.add("前 $prevCount 章原文")
+        if (autoExtract) parts.add("本书校对档案")
+        if (includeMemo) parts.add("本书备忘录")
+        return parts.joinToString("、")
+    }
+
+    private fun confirmBeforeEnable(
+        featureTitle: String,
+        chaptersDesc: String,
+        dataScopeDesc: String,
+        onRevert: () -> Unit,
+        onConfirm: () -> Unit,
+    ) {
+        onRevert()
+        val apiUrl = binding.etApiUrl.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.apiUrl }
+        val model = binding.etModel.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.model }
+        val host = AiProofreadProtocol.formatTargetHost(apiUrl)
+        val message = getString(
+            R.string.ai_proofread_confirm_enable_msg,
+            model,
+            host,
+            chaptersDesc,
+            dataScopeDesc,
+        )
+        AlertDialog.Builder(requireContext())
+            .setTitle(getString(R.string.ai_proofread_confirm_enable_title, featureTitle))
+            .setMessage(message)
+            .setPositiveButton(R.string.ai_proofread_confirm_enable_ok) { _, _ -> onConfirm() }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+            .show()
     }
 
     private fun setupTabs() {
@@ -418,6 +590,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             ?: AiProofreadConfig.DEFAULT_TIMEOUT_SECONDS
         val autoBackground = swAutoBackground.isChecked
         val autoApply = swAutoApply.isChecked
+        val includeContext = swIncludeContext.isChecked
         val autoExtract = swAutoExtractContext.isChecked
         val includeBookMemo = swIncludeBookMemo.isChecked
         val disableThinking = swDisableThinking.isChecked
@@ -444,6 +617,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             maxContextChars = maxChars.coerceIn(500, 20000),
             timeoutSeconds = timeout.coerceIn(15, 300),
             temperature = AiProofreadConfig.DEFAULT_TEMPERATURE,
+            includeContext = includeContext,
             autoExtractContext = autoExtract,
             disableThinking = disableThinking,
             autoBackground = autoBackground,

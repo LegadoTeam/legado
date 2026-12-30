@@ -122,21 +122,25 @@ object AiProofreadEngine {
             ?: throw NoStackTraceException("无法读取当前章节正文，请先加载章节内容")
 
         onProgress?.invoke("正在整理校对上下文…")
-        val existingContext = if (settings.autoExtractContext) {
+        val useExtractContext = settings.effectiveAutoExtractContext
+        val useBookMemo = settings.effectiveIncludeBookMemo
+        val prevChapterCount = settings.effectivePreviousChapterCount
+
+        val existingContext = if (useExtractContext) {
             BookContextMemoryStore.load(book.bookUrl, book.name)
         } else {
             BookProofreadContext(bookUrl = book.bookUrl, bookName = book.name)
         }
-        val bookMemo = if (settings.includeBookMemo) {
+        val bookMemo = if (useBookMemo) {
             runCatching { appDb.bookMemoDao.get(book.bookUrl)?.content }.getOrNull()
         } else {
             null
         }
-        val prevExcerpts = if (settings.previousChapterCount > 0) {
+        val prevExcerpts = if (prevChapterCount > 0) {
             collectPreviousChapters(
                 book = book,
                 currentChapterIndex = chapter.index,
-                count = settings.previousChapterCount,
+                count = prevChapterCount,
                 maxTotalChars = settings.maxContextChars,
             )
         } else {
@@ -144,10 +148,6 @@ object AiProofreadEngine {
         }
 
         val chunks = AiProofreadProtocol.splitChapterIntoChunks(original)
-        val systemPrompt = AiProofreadProtocol.buildSystemPrompt(
-            autoExtractContext = settings.autoExtractContext,
-            customPrompt = settings.customPrompt,
-        )
 
         val proofreadParts = ArrayList<String>(chunks.size)
         val summaries = ArrayList<String>(chunks.size)
@@ -181,12 +181,13 @@ object AiProofreadEngine {
                 )
             }
 
-            val userPrompt = AiProofreadProtocol.buildUserPrompt(
+            val (systemPrompt, userPrompt) = buildRequestPrompts(
                 bookName = book.name,
                 author = book.author,
                 chapterTitle = chapter.title,
                 chapterContent = chunk,
-                bookContext = if (settings.autoExtractContext) runningContext else null,
+                settings = settings,
+                existingContext = runningContext,
                 bookMemo = if (index == 0) bookMemo else null,
                 previousChapters = chunkPrevExcerpts,
                 chunkIndex = index,
@@ -244,7 +245,7 @@ object AiProofreadEngine {
                 val prefix = if (chunks.size > 1) "【第 ${index + 1}/${chunks.size} 段】\n" else ""
                 thinkingParts.add(prefix + parsed.thinkingContent)
             }
-            if (settings.autoExtractContext && !parsed.contextDelta.isEmpty()) {
+            if (useExtractContext && !parsed.contextDelta.isEmpty()) {
                 allCharacters.addAll(parsed.contextDelta.characters)
                 allRelationships.addAll(parsed.contextDelta.relationships)
                 allLocations.addAll(parsed.contextDelta.locations)
@@ -280,7 +281,7 @@ object AiProofreadEngine {
             items = allItems,
             plotSummary = plotParts.joinToString(" "),
         )
-        val mergedContext = if (settings.autoExtractContext) {
+        val mergedContext = if (useExtractContext) {
             existingContext.merge(combinedDelta, chapter.index)
         } else {
             existingContext
@@ -332,8 +333,9 @@ object AiProofreadEngine {
         }
         val targetChapter = currentChapter ?: chapter
         val backupSource = currentRaw ?: expectedSourceRaw
-        if (!backupSource.isNullOrEmpty()) {
-            BookOriginalBackupStore.saveOriginalIfAbsent(
+        if (!backupSource.isNullOrEmpty() && backupSource.trim() != proofreadContent.trim()) {
+            // 每次应用校对结果前均备份当前本机正文（含读者手工修改），确保断网也能恢复到本次校对前状态
+            BookOriginalBackupStore.saveBackup(
                 bookUrl = book.bookUrl,
                 chapterIndex = targetChapter.index,
                 rawContent = backupSource,
@@ -360,6 +362,51 @@ object AiProofreadEngine {
         BookContextMemoryStore.unmarkChapterProofread(book.bookUrl, chapter.index)
         BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index)
         return true
+    }
+
+    /**
+     * 根据当前开关构造最终发往模型的 systemPrompt 与 userPrompt。
+     * 关闭“附带上下文”总开关时，强制清空前文、校对档案和书籍备忘录，仅发送当前章正文。
+     */
+    internal fun buildRequestPrompts(
+        bookName: String,
+        author: String,
+        chapterTitle: String,
+        chapterContent: String,
+        settings: AiProofreadSettings,
+        existingContext: BookProofreadContext?,
+        bookMemo: String?,
+        previousChapters: List<PreviousChapterExcerpt>,
+        chunkIndex: Int = 0,
+        totalChunks: Int = 1,
+    ): Pair<String, String> {
+        val useExtractContext = settings.effectiveAutoExtractContext
+        val useBookMemo = settings.effectiveIncludeBookMemo
+        val effectivePrevChapters = if (chunkIndex == 0) {
+            if (settings.effectivePreviousChapterCount > 0) {
+                previousChapters.takeLast(settings.effectivePreviousChapterCount)
+            } else {
+                emptyList()
+            }
+        } else {
+            previousChapters
+        }
+        val systemPrompt = AiProofreadProtocol.buildSystemPrompt(
+            autoExtractContext = useExtractContext,
+            customPrompt = settings.customPrompt,
+        )
+        val userPrompt = AiProofreadProtocol.buildUserPrompt(
+            bookName = bookName,
+            author = author,
+            chapterTitle = chapterTitle,
+            chapterContent = chapterContent,
+            bookContext = if (useExtractContext) existingContext else null,
+            bookMemo = if (useBookMemo) bookMemo else null,
+            previousChapters = effectivePrevChapters,
+            chunkIndex = chunkIndex,
+            totalChunks = totalChunks,
+        )
+        return systemPrompt to userPrompt
     }
 
     /**

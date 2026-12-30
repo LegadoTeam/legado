@@ -432,7 +432,7 @@ object AiProofreadTaskManager {
                 chapter = chapter,
                 proofreadContent = outcome.proofreadContent,
                 extractedDelta = outcome.extractedDelta,
-                saveContext = AiProofreadConfig.autoExtractContext,
+                saveContext = AiProofreadConfig.includeContext && AiProofreadConfig.autoExtractContext,
                 expectedChapterUrl = outcome.chapterUrl,
                 expectedSourceRaw = outcome.sourceRawSnapshot,
                 forceOverwrite = false,

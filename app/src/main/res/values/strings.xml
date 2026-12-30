@@ -84,6 +84,8 @@
     <string name="ai_proofread_thinking_empty">No thinking content returned for this chapter (thinking mode is disabled or not provided by the model).</string>
     <string name="ai_proofread_auto_applied_status">Proofread &amp; auto-applied · Referenced %1$d prev chapters, %2$d book entities</string>
     <string name="ai_proofread_already_done_status">Already proofread · %1$d saved entities (tap Re-proofread to run again)</string>
+    <string name="ai_proofread_include_context_title">Include context (previous chapters / memory / memo)</string>
+    <string name="ai_proofread_include_context_desc">Master switch for sending previous chapters, context memory, or book memo to the AI (off by default)</string>
     <string name="ai_proofread_include_memo_title">Include book memo</string>
     <string name="ai_proofread_include_memo_desc">Send your personal book memo to the AI as extra reference (off by default)</string>
     <string name="ai_proofread_send_scope_status">Target: %1$s (%2$s) · Scope: current chapter (%3$d chars), %4$d prev chapters, memory: %5$s, memo: %6$s</string>
@@ -98,6 +100,12 @@
     <string name="ai_proofread_restore_original">Restore Original</string>
     <string name="ai_proofread_restored_original">Restored pre-proofread original chapter text</string>
     <string name="ai_proofread_no_original_backup">No pre-proofread original backup found for this chapter</string>
+    <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>
+    <string name="ai_proofread_confirm_enable_ok">Enable</string>
+    <string name="ai_proofread_confirm_enable_msg">Target service: %1$s (%2$s)\nChapters processed: %3$s\nData sent: %4$s\nCost notice: Requests are sent to your configured AI endpoint and may incur API token charges. Before any writeback, the current chapter text (including manual edits) is backed up locally for offline restore.</string>
+    <string name="ai_proofread_chapters_bg">Current chapter and next chapter automatically while reading (skipping already proofread chapters)</string>
+    <string name="ai_proofread_chapters_manual">Only chapters you manually proofread (or background chapters if background proofreading is enabled)</string>
+    <string name="ai_proofread_chapters_auto_apply">Automatically writes completed proofread results to local chapter cache (with pre-write local backup for offline restore)</string>
     <!--App-->
     <string name="app_name">Legado</string>
     <string name="app_name_a">Legado·A</string>

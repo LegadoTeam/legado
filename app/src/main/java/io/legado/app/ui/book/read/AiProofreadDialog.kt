@@ -19,6 +19,7 @@ import io.legado.app.help.ai.AiProofreadTaskManager
 import io.legado.app.help.ai.AiProofreadTaskState
 import io.legado.app.help.ai.ApplyResultStatus
 import io.legado.app.help.ai.BookContextMemoryStore
+import io.legado.app.help.ai.BookOriginalBackupStore
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
@@ -109,6 +110,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             AiProofreadTaskManager.cancel(targetBookUrl, targetChapterIndex)
             dismiss()
         }
+        binding.tvRestore.onClick {
+            restoreOriginalContent()
+        }
         binding.tvStart.onClick {
             startProofread()
         }
@@ -116,6 +120,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             applyAndSave()
         }
 
+        refreshRestoreButtonVisibility()
         observeTaskState()
         loadInitialPreviewAndMaybeStart()
     }
@@ -220,6 +225,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                             )
                         }
                         setLoadingState(false, statusMessage)
+                        refreshRestoreButtonVisibility()
                     }
 
                     AiProofreadTaskState.Status.FAILED -> {
@@ -288,20 +294,31 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 binding.tvStart.text = getString(R.string.ai_proofread_retry)
                 binding.tvStart.onClick { startProofread() }
             } else {
+                val settings = AiProofreadConfig.snapshot()
                 val onLabel = getString(R.string.ai_proofread_scope_on)
                 val offLabel = getString(R.string.ai_proofread_scope_off)
                 binding.tvStatus.text = getString(
                     R.string.ai_proofread_send_scope_status,
-                    AiProofreadConfig.model,
-                    AiProofreadProtocol.formatTargetHost(AiProofreadConfig.apiUrl),
+                    settings.model,
+                    AiProofreadProtocol.formatTargetHost(settings.apiUrl),
                     loaded.content.length,
-                    AiProofreadConfig.previousChapterCount,
-                    if (AiProofreadConfig.autoExtractContext) onLabel else offLabel,
-                    if (AiProofreadConfig.includeBookMemo) onLabel else offLabel,
+                    settings.effectivePreviousChapterCount,
+                    if (settings.effectiveAutoExtractContext) onLabel else offLabel,
+                    if (settings.effectiveIncludeBookMemo) onLabel else offLabel,
                 )
                 binding.tvStart.text = getString(R.string.ai_proofread_start)
                 binding.tvStart.onClick { startProofread() }
             }
+            refreshRestoreButtonVisibility()
+        }
+    }
+
+    private fun refreshRestoreButtonVisibility() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val hasBackup = withContext(IO) {
+                BookOriginalBackupStore.hasBackup(targetBookUrl, targetChapterIndex)
+            }
+            binding.tvRestore.isVisible = hasBackup
         }
     }
 
@@ -433,7 +450,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         chapter = chapter,
                         proofreadContent = finalContent,
                         extractedDelta = outcome.extractedDelta,
-                        saveContext = AiProofreadConfig.autoExtractContext,
+                        saveContext = AiProofreadConfig.includeContext && AiProofreadConfig.autoExtractContext,
                         expectedChapterUrl = outcome.chapterUrl.takeIf { it.isNotEmpty() },
                         expectedSourceRaw = outcome.sourceRawSnapshot,
                         forceOverwrite = forceOverwrite,

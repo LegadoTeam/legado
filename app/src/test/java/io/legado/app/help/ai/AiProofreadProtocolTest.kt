@@ -417,4 +417,158 @@ class AiProofreadProtocolTest {
         assertTrue(PreferKey.aiProofreadProviders in lanTransferIgnoredPrefKeys)
         assertTrue(PreferKey.aiProofreadApiKey in lanTransferIgnoredPrefKeys)
     }
+
+    @Test
+    fun legacySettingsUpgradeResetsBackgroundContextAndMemo() {
+        val legacySettings = AiProofreadSettings(
+            apiUrl = "https://example.com/v1/chat/completions",
+            apiKey = "sk-legacy",
+            model = "demo-model",
+            previousChapterCount = 2,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = true,
+            autoExtractContext = true,
+            autoBackground = true,
+            autoApply = true,
+            includeBookMemo = true,
+            customPrompt = "",
+        )
+        val migrated = AiProofreadConfig.migrateLegacySettings(legacySettings, savedConsentVersion = 0)
+        assertFalse(migrated.autoBackground)
+        assertFalse(migrated.autoApply)
+        assertFalse(migrated.includeContext)
+        assertFalse(migrated.autoExtractContext)
+        assertFalse(migrated.includeBookMemo)
+        assertEquals(0, migrated.previousChapterCount)
+        assertEquals("sk-legacy", migrated.apiKey)
+        assertEquals("demo-model", migrated.model)
+
+        val alreadyMigrated = AiProofreadConfig.migrateLegacySettings(
+            legacySettings,
+            savedConsentVersion = AiProofreadConfig.CURRENT_CONSENT_VERSION,
+        )
+        assertTrue(alreadyMigrated.autoBackground)
+        assertTrue(alreadyMigrated.includeContext)
+    }
+
+    @Test
+    fun fourBackgroundAndContextSwitchCombinationsControlRequestPayload() {
+        val fictionalChapter = "虚构正文：林青风站在青云桥头。"
+        val fictionalPrev = listOf(
+            PreviousChapterExcerpt(index = 0, title = "虚构前章", content = "虚构前文：昨夜暴雨倾盆。")
+        )
+        val fictionalContext = BookProofreadContext(
+            bookUrl = "book://fictional",
+            bookName = "虚构测试书",
+            characters = listOf("虚构档案角色：林清风"),
+        )
+        val fictionalMemo = "虚构备忘录：主角名应写作林清风"
+
+        val base = AiProofreadSettings(
+            apiUrl = "https://example.com/v1/chat/completions",
+            apiKey = "sk-test",
+            model = "demo-model",
+            previousChapterCount = 2,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = false,
+            autoExtractContext = true,
+            autoBackground = false,
+            autoApply = false,
+            includeBookMemo = true,
+            customPrompt = "",
+        )
+
+        // 1) 后台关闭 + 上下文关闭：即使子项为开启，最终请求也绝不包含前文、备忘录或校对档案
+        val (sys1, usr1) = AiProofreadEngine.buildRequestPrompts(
+            bookName = "虚构测试书",
+            author = "作者",
+            chapterTitle = "第二章",
+            chapterContent = fictionalChapter,
+            settings = base.copy(autoBackground = false, includeContext = false),
+            existingContext = fictionalContext,
+            bookMemo = fictionalMemo,
+            previousChapters = fictionalPrev,
+        )
+        assertTrue(usr1.contains(fictionalChapter))
+        assertFalse(usr1.contains("虚构前文"))
+        assertFalse(usr1.contains("虚构备忘录"))
+        assertFalse(usr1.contains("虚构档案角色"))
+        assertFalse(sys1.contains(AiProofreadProtocol.CONTEXT_START))
+
+        // 2) 后台开启 + 上下文关闭：开启后台绝不自动授权发送前文、备忘录或校对档案
+        val (sys2, usr2) = AiProofreadEngine.buildRequestPrompts(
+            bookName = "虚构测试书",
+            author = "作者",
+            chapterTitle = "第二章",
+            chapterContent = fictionalChapter,
+            settings = base.copy(autoBackground = true, includeContext = false),
+            existingContext = fictionalContext,
+            bookMemo = fictionalMemo,
+            previousChapters = fictionalPrev,
+        )
+        assertTrue(usr2.contains(fictionalChapter))
+        assertFalse(usr2.contains("虚构前文"))
+        assertFalse(usr2.contains("虚构备忘录"))
+        assertFalse(usr2.contains("虚构档案角色"))
+        assertFalse(sys2.contains(AiProofreadProtocol.CONTEXT_START))
+
+        // 3) 后台关闭 + 上下文开启（未勾备忘录）：仅按子开关附带前文与档案，不附带备忘录
+        val (sys3, usr3) = AiProofreadEngine.buildRequestPrompts(
+            bookName = "虚构测试书",
+            author = "作者",
+            chapterTitle = "第二章",
+            chapterContent = fictionalChapter,
+            settings = base.copy(autoBackground = false, includeContext = true, includeBookMemo = false),
+            existingContext = fictionalContext,
+            bookMemo = fictionalMemo,
+            previousChapters = fictionalPrev,
+        )
+        assertTrue(usr3.contains("虚构前文"))
+        assertTrue(usr3.contains("虚构档案角色"))
+        assertFalse(usr3.contains("虚构备忘录"))
+        assertTrue(sys3.contains(AiProofreadProtocol.CONTEXT_START))
+
+        // 4) 后台开启 + 上下文开启（含备忘录）：完整按读者选择附带前文、档案与备忘录
+        val (sys4, usr4) = AiProofreadEngine.buildRequestPrompts(
+            bookName = "虚构测试书",
+            author = "作者",
+            chapterTitle = "第二章",
+            chapterContent = fictionalChapter,
+            settings = base.copy(autoBackground = true, includeContext = true, includeBookMemo = true),
+            existingContext = fictionalContext,
+            bookMemo = fictionalMemo,
+            previousChapters = fictionalPrev,
+        )
+        assertTrue(usr4.contains("虚构前文"))
+        assertTrue(usr4.contains("虚构档案角色"))
+        assertTrue(usr4.contains("虚构备忘录"))
+        assertTrue(sys4.contains(AiProofreadProtocol.CONTEXT_START))
+    }
+
+    @Test
+    fun offlineOriginalBackupPreservesManualEditsAcrossRestart() {
+        val tempDir = java.nio.file.Files.createTempDirectory("legado_ai_backup_test").toFile()
+        try {
+            val bookUrl = "book://offline-restore"
+            val chapterIndex = 7
+            val manualEditedOriginal = "原文加上读者手工修改的批注内容。"
+
+            // 应用校对前写入本机备份（含读者手工修改）
+            BookOriginalBackupStore.saveBackupToDir(tempDir, bookUrl, chapterIndex, manualEditedOriginal)
+
+            // 模拟应用重启与断网状态：直接从磁盘目录回读备份
+            val restored = BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex)
+            assertEquals(manualEditedOriginal, restored)
+
+            // 还原完成后清理备份文件
+            BookOriginalBackupStore.deleteBackupFromDir(tempDir, bookUrl, chapterIndex)
+            assertEquals(null, BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex))
+        } finally {
+            tempDir.deleteRecursively().let { }
+        }
+    }
 }

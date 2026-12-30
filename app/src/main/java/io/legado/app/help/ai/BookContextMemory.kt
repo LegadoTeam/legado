@@ -446,6 +446,16 @@ object BookOriginalBackupStore {
     }
 
     @Synchronized
+    fun saveBackup(bookUrl: String, chapterIndex: Int, rawContent: String) {
+        if (bookUrl.isBlank() || chapterIndex < 0 || rawContent.isEmpty()) return
+        try {
+            saveBackupToDir(rootDir, bookUrl, chapterIndex, rawContent)
+        } catch (e: Throwable) {
+            AppLog.put("备份 AI 校对章节原文失败: ${e.localizedMessage}", e)
+        }
+    }
+
+    @Synchronized
     fun saveOriginalIfAbsent(bookUrl: String, chapterIndex: Int, rawContent: String) {
         if (bookUrl.isBlank() || chapterIndex < 0 || rawContent.isEmpty()) return
         try {
@@ -462,8 +472,7 @@ object BookOriginalBackupStore {
     fun loadOriginal(bookUrl: String, chapterIndex: Int): String? {
         if (bookUrl.isBlank() || chapterIndex < 0) return null
         return try {
-            val file = fileFor(bookUrl, chapterIndex)
-            if (file.exists()) file.readText() else null
+            loadBackupFromDir(rootDir, bookUrl, chapterIndex)
         } catch (e: Throwable) {
             AppLog.put("读取 AI 校对章节原文备份失败: ${e.localizedMessage}", e)
             null
@@ -480,10 +489,26 @@ object BookOriginalBackupStore {
     fun deleteBackup(bookUrl: String, chapterIndex: Int) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
         try {
-            val file = fileFor(bookUrl, chapterIndex)
-            if (file.exists()) file.delete().let { }
+            deleteBackupFromDir(rootDir, bookUrl, chapterIndex)
         } catch (e: Throwable) {
             AppLog.put("删除 AI 校对章节原文备份失败: ${e.localizedMessage}", e)
         }
+    }
+
+    internal fun saveBackupToDir(baseDir: File, bookUrl: String, chapterIndex: Int, rawContent: String) {
+        val bookDir = File(baseDir, MD5Utils.md5Encode(bookUrl)).apply {
+            if (!exists()) mkdirs().let { }
+        }
+        File(bookDir, "$chapterIndex.txt").writeText(rawContent)
+    }
+
+    internal fun loadBackupFromDir(baseDir: File, bookUrl: String, chapterIndex: Int): String? {
+        val file = File(File(baseDir, MD5Utils.md5Encode(bookUrl)), "$chapterIndex.txt")
+        return if (file.exists()) file.readText() else null
+    }
+
+    internal fun deleteBackupFromDir(baseDir: File, bookUrl: String, chapterIndex: Int) {
+        val file = File(File(baseDir, MD5Utils.md5Encode(bookUrl)), "$chapterIndex.txt")
+        if (file.exists()) file.delete().let { }
     }
 }

@@ -88,6 +88,7 @@ data class AiProofreadSettings(
     val maxContextChars: Int,
     val timeoutSeconds: Int,
     val temperature: Float,
+    val includeContext: Boolean = false,
     val autoExtractContext: Boolean = false,
     val disableThinking: Boolean = true,
     val autoBackground: Boolean = false,
@@ -97,6 +98,18 @@ data class AiProofreadSettings(
 ) {
     val isConfigured: Boolean
         get() = apiUrl.isNotBlank() && model.isNotBlank()
+
+    /**
+     * 关闭“附带上下文”总开关时，统一阻断前文、校对档案和书籍备忘录，避免仅关掉档案提取却仍发送其他上下文。
+     */
+    val effectiveAutoExtractContext: Boolean
+        get() = includeContext && autoExtractContext
+
+    val effectiveIncludeBookMemo: Boolean
+        get() = includeContext && includeBookMemo
+
+    val effectivePreviousChapterCount: Int
+        get() = if (includeContext) previousChapterCount.coerceIn(0, 5) else 0
 }
 
 /**
@@ -110,12 +123,53 @@ object AiProofreadConfig {
     const val DEFAULT_MAX_CONTEXT_CHARS = 4000
     const val DEFAULT_TIMEOUT_SECONDS = 90
     const val DEFAULT_TEMPERATURE = 0.2f
+    const val DEFAULT_INCLUDE_CONTEXT = false
     const val DEFAULT_AUTO_EXTRACT_CONTEXT = false
     const val DEFAULT_AUTO_BACKGROUND = false
     const val DEFAULT_AUTO_APPLY = false
     const val DEFAULT_INCLUDE_BOOK_MEMO = false
+    const val CURRENT_CONSENT_VERSION = 2
+
+    @Volatile
+    private var consentMigrationChecked = false
+
+    /**
+     * 首次配置或从旧设置升级时，将后台校对、自动写回和附带上下文统一重置为关闭，
+     * 等待读者阅读说明后分别主动开启。
+     */
+    @Synchronized
+    fun ensureSafeDefaultsMigrated() {
+        if (consentMigrationChecked) return
+        val savedVersion = appCtx.getPrefInt(PreferKey.aiProofreadConsentVersion, 0)
+        if (savedVersion < CURRENT_CONSENT_VERSION) {
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoApply, DEFAULT_AUTO_APPLY)
+            appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeContext, DEFAULT_INCLUDE_CONTEXT)
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoExtractContext, DEFAULT_AUTO_EXTRACT_CONTEXT)
+            appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, DEFAULT_INCLUDE_BOOK_MEMO)
+            appCtx.putPrefInt(PreferKey.aiProofreadPrevChapters, DEFAULT_PREVIOUS_CHAPTER_COUNT)
+            appCtx.putPrefInt(PreferKey.aiProofreadConsentVersion, CURRENT_CONSENT_VERSION)
+        }
+        consentMigrationChecked = true
+    }
+
+    internal fun migrateLegacySettings(
+        settings: AiProofreadSettings,
+        savedConsentVersion: Int,
+    ): AiProofreadSettings {
+        if (savedConsentVersion >= CURRENT_CONSENT_VERSION) return settings
+        return settings.copy(
+            autoBackground = DEFAULT_AUTO_BACKGROUND,
+            autoApply = DEFAULT_AUTO_APPLY,
+            includeContext = DEFAULT_INCLUDE_CONTEXT,
+            autoExtractContext = DEFAULT_AUTO_EXTRACT_CONTEXT,
+            includeBookMemo = DEFAULT_INCLUDE_BOOK_MEMO,
+            previousChapterCount = DEFAULT_PREVIOUS_CHAPTER_COUNT,
+        )
+    }
 
     fun getProviders(): List<AiProofreadProvider> {
+        ensureSafeDefaultsMigrated()
         val raw = appCtx.getPrefString(PreferKey.aiProofreadProviders)?.trim().orEmpty()
         val parsed = if (raw.isNotEmpty()) parseProvidersJson(raw) else emptyList()
         if (parsed.isNotEmpty()) return parsed
@@ -186,15 +240,31 @@ object AiProofreadConfig {
     val disableThinking: Boolean
         get() = activeProvider.disableThinking
 
+    var includeContext: Boolean
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(PreferKey.aiProofreadIncludeContext, DEFAULT_INCLUDE_CONTEXT)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeContext, value)
+        }
+
     var previousChapterCount: Int
-        get() = appCtx.getPrefInt(
-            PreferKey.aiProofreadPrevChapters,
-            DEFAULT_PREVIOUS_CHAPTER_COUNT
-        ).coerceIn(0, 5)
-        set(value) = appCtx.putPrefInt(
-            PreferKey.aiProofreadPrevChapters,
-            value.coerceIn(0, 5)
-        )
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefInt(
+                PreferKey.aiProofreadPrevChapters,
+                DEFAULT_PREVIOUS_CHAPTER_COUNT
+            ).coerceIn(0, 5)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefInt(
+                PreferKey.aiProofreadPrevChapters,
+                value.coerceIn(0, 5)
+            )
+        }
 
     var maxContextChars: Int
         get() = appCtx.getPrefInt(
@@ -207,20 +277,44 @@ object AiProofreadConfig {
         )
 
     var autoExtractContext: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoExtractContext, DEFAULT_AUTO_EXTRACT_CONTEXT)
-        set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoExtractContext, value)
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(PreferKey.aiProofreadAutoExtractContext, DEFAULT_AUTO_EXTRACT_CONTEXT)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoExtractContext, value)
+        }
 
     var autoBackground: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
-        set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, value)
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, value)
+        }
 
     var autoApply: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoApply, DEFAULT_AUTO_APPLY)
-        set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoApply, value)
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(PreferKey.aiProofreadAutoApply, DEFAULT_AUTO_APPLY)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoApply, value)
+        }
 
     var includeBookMemo: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, DEFAULT_INCLUDE_BOOK_MEMO)
-        set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, value)
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, DEFAULT_INCLUDE_BOOK_MEMO)
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, value)
+        }
 
     var customPrompt: String
         get() = appCtx.getPrefString(PreferKey.aiProofreadCustomPrompt)?.trim().orEmpty()
@@ -238,11 +332,12 @@ object AiProofreadConfig {
             return appCtx.getString(
                 R.string.ai_proofread_config_summary,
                 "${provider.displayName} (${provider.model})",
-                previousChapterCount
+                if (includeContext) previousChapterCount else 0
             )
         }
 
     fun snapshot(): AiProofreadSettings {
+        ensureSafeDefaultsMigrated()
         val provider = activeProvider
         return AiProofreadSettings(
             apiUrl = provider.apiUrl.trim().ifEmpty { DEFAULT_API_URL },
@@ -252,6 +347,7 @@ object AiProofreadConfig {
             maxContextChars = maxContextChars,
             timeoutSeconds = provider.timeoutSeconds.coerceIn(15, 300),
             temperature = DEFAULT_TEMPERATURE,
+            includeContext = includeContext,
             autoExtractContext = autoExtractContext,
             disableThinking = provider.disableThinking,
             autoBackground = autoBackground,
