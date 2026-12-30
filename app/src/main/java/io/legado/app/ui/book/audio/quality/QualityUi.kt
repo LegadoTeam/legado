@@ -134,6 +134,9 @@ class QualityUi(
     private var bottomVeil: View? = null
     /** 几何重排重入保护：布局回调/动画回调并发进入时直接跳过，避免同步递归栈溢出。 */
     private var geometryBusy = false
+    /** 入场第一轮布局是否已稳定：未稳定前冻结字幕上滑动画，避免动画中的测量打乱约束链。 */
+    private var entryLayoutSettled = false
+    private var entrySettleCheckPosted = false
     /** 定时气泡实测高度（px）；为 0 表示气泡未占位。 */
     private var timerBarH = 0
     private val timerTopMargin get() = dp(10f)
@@ -886,12 +889,18 @@ class QualityUi(
         // 仅有无字幕翻转才影响几何；普通字幕推进不改容器高度，不失效早退缓存
         if (changed) cachedGeomSignature = null
         val textChanged = cur != lastSubCur || next != lastSubNext
-        if (quality && !animating && !changed && newHasSub && textChanged) {
+        if (quality && !animating && !changed && newHasSub && textChanged && entryLayoutSettled) {
             // 逐行推进：整段字幕块按 MD3 AnimatedContent 交叉淡入 + 上下 1/3 位移切换
             animateSubtitleTextChange(cur, next)
         } else {
-            cb.qualitySubCurrent.text = cur.orEmpty()
-            cb.qualitySubNext.text = next.orEmpty()
+            if (quality && !changed && textChanged) {
+                // 入场布局未稳定：先冻结上滑动画，直接落文本与归零位移，避免动画重测带动封面链
+                subtitleTextAnimator?.cancel()
+                resetSubtitleMotion(cb.qualityTextContainer, cur, next)
+            } else {
+                cb.qualitySubCurrent.text = cur.orEmpty()
+                cb.qualitySubNext.text = next.orEmpty()
+            }
         }
         lastSubCur = cur
         lastSubNext = next
@@ -1479,6 +1488,7 @@ class QualityUi(
         } finally {
             geometryBusy = false
         }
+        scheduleEntrySettleCheck()
     }
 
     /** 几何相对上次发生变化时，对圆做 320ms 位移/缩放过渡；一致则直接套用。 */
@@ -1819,6 +1829,26 @@ class QualityUi(
         // 改 LP 引发的重入由 refreshQualityGeometry 的 geometryBusy 守卫拦住。
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (quality) refreshQualityGeometry()
+        }
+        scheduleEntrySettleCheck()
+    }
+
+    /** 下一绘制帧校验几何签名未再变化，才认为入场布局稳定并放开字幕上滑动画。 */
+    private fun scheduleEntrySettleCheck() {
+        if (entryLayoutSettled || entrySettleCheckPosted || !quality) return
+        val root = coverPage ?: return
+        entrySettleCheckPosted = true
+        root.postOnAnimation {
+            entrySettleCheckPosted = false
+            if (entryLayoutSettled || !quality) return@postOnAnimation
+            if (root.width <= 0 || root.height <= 0) return@postOnAnimation
+            val sig = geomSignature()
+            if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) {
+                entryLayoutSettled = true
+            } else {
+                refreshQualityGeometry()
+                scheduleEntrySettleCheck()
+            }
         }
     }
 
