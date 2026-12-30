@@ -4,6 +4,7 @@ import android.animation.AnimatorSet
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -43,6 +44,26 @@ class WebtoonRecyclerView @JvmOverloads constructor(
     var tapListener: ((MotionEvent) -> Unit)? = null
     var longTapListener: ((MotionEvent) -> Boolean)? = null
     var disableMangaScale = false
+    internal var nativePageTurn: MangaPageTurn? = null
+        set(value) {
+            field?.cancel()
+            field = value
+        }
+
+    override fun draw(canvas: Canvas) {
+        super.draw(canvas)
+        nativePageTurn?.onDrawn()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus) nativePageTurn?.cancel()
+        super.onWindowFocusChanged(hasWindowFocus)
+    }
+
+    override fun onDetachedFromWindow() {
+        nativePageTurn?.cancel()
+        super.onDetachedFromWindow()
+    }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         halfWidth = MeasureSpec.getSize(widthSpec) / 2
@@ -56,7 +77,10 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            nativePageTurn?.cancel()
+            requestFocus()
+        }
         return detector.onTouchEvent(e) || super.onTouchEvent(e)
     }
 
@@ -90,6 +114,7 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 
     override fun onScrollStateChanged(state: Int) {
         super.onScrollStateChanged(state)
+        if (state != SCROLL_STATE_IDLE) nativePageTurn?.cancel()
         val layoutManager = layoutManager
         val visibleItemCount = layoutManager?.childCount ?: 0
         val totalItemCount = layoutManager?.itemCount ?: 0

@@ -476,15 +476,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     // ListPreference persists strings. Read both strings and numbers so imported
     // preferences cannot crash rendering or accidentally enable an unknown mode.
     var iReaderPageTurnEffect: Int
-        get() = readIReaderPageTurnChoice(
-            appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnEffect, 1, 1..2,
-        )
+        get() = readIReaderPageTurnEffect(appCtx.defaultSharedPreferences)
         set(value) = appCtx.putPrefString(
             PreferKey.iReaderPageTurnEffect, (value.takeIf { it in 1..2 } ?: 1).toString(),
         )
 
     var iReaderPageTurnSpeed: Int
-        get() = readIReaderPageTurnChoice(appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnSpeed, 1)
+        get() = readIReaderPageTurnSpeed(appCtx.defaultSharedPreferences)
         set(value) = appCtx.putPrefString(PreferKey.iReaderPageTurnSpeed, value.coerceIn(0, 2).toString())
 
     /** -2 delegates cleaning to the system; positive values explicitly add local page cleaning. */
@@ -1293,10 +1291,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.mangaLongClickSaveImage, value)
         }
 
-    var disableMangaPageAnim: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.disableMangaPageAnim, false)
+    var mangaPageAnim: Int
+        get() = readMangaPageAnim(appCtx.defaultSharedPreferences)
         set(value) {
-            appCtx.putPrefBoolean(PreferKey.disableMangaPageAnim, value)
+            appCtx.defaultSharedPreferences.edit()
+                .remove(PreferKey.disableMangaPageAnim)
+                .putInt(PreferKey.mangaPageAnim, value)
+                .apply()
         }
 
     //漫画预加载数量

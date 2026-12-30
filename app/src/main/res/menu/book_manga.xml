@@ -99,10 +99,8 @@
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_disable_manga_page_anim"
-        android:checkable="true"
-        android:checked="false"
-        android:title="@string/disable_manga_page_anim"
+        android:id="@+id/menu_page_anim"
+        android:title="@string/page_anim"
         app:showAsAction="never" />
 
     <item
