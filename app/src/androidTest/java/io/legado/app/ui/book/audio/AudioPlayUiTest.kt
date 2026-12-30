@@ -168,7 +168,7 @@ class AudioPlayUiTest {
                 val density = themed.resources.displayMetrics.density
                 val layout = ActivityAudioPlayBinding.inflate(LayoutInflater.from(themed))
                 with(layout) {
-                    fitPlaybackControls()
+                    fitPlaybackControls { false }
                     tvSpeed.text = "3.0X"
                     tvTimer.text = themed.getString(R.string.audio_stop_chapters, 99)
                     tvTimer.visibility = View.VISIBLE
