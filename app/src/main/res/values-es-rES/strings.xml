@@ -902,6 +902,8 @@
     <string name="background_image_hint">Disabled when 0, enable range from 1 to 25\nThe greater the radius, the stronger the effect of blurring</string>
     <string name="need_login">需登录</string>
     <string name="pref_cronet_summary">使用Cronet网络组件</string>
+    <string name="rss_video_use_cronet">Cronet para vídeos RSS</string>
+    <string name="rss_video_use_cronet_summary">Si lo desactivas, WebView cargará los vídeos de todos los artículos RSS. Los vídeos que requieren cabeceras de solicitud personalizadas podrían no reproducirse.</string>
     <string name="anti_alias">Anti-Aliasing</string>
     <string name="pref_anti_alias_summary">Anti-Aliasing when draw picture</string>
     <string name="upload_url">创建分享链接</string>
