@@ -43,7 +43,6 @@ import io.legado.app.ui.widget.image.CircleImageView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
-import io.legado.app.utils.LogUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -313,9 +312,6 @@ class ReadAloudControls(
                 // 圆↔长条两个方向统一走动画（含长条→圆暂停键）：不再要求 wasVisible 或
                 // lastLegacyCompact 已落定，首次显示/从沉浸页切回时也有宽度插值与交叉淡化。
                 val animateLegacy = lastLegacyCompact != showPause
-                LogUtils.d("QMDebugLegacy") {
-                    "updateLegacy showPause=$showPause wasVisible=$wasVisible lastCompact=$lastLegacyCompact oldW=$oldBarWidth longW=$legacyLongWidth barH=$barHeight barW=$barWidth animate=$animateLegacy"
-                }
                 if (animateLegacy) animateLegacyForm(showPause, oldBarWidth) else settleLegacyCompact(showPause)
             }
             position()
@@ -363,7 +359,6 @@ class ReadAloudControls(
         immersiveMode = immersive
         updateSize(immersive)
         if (!immersive) {
-            LogUtils.d("QMDebugLegacy") { "switchMode toLegacy showPause=$showPause lastCompact=$lastLegacyCompact longW=$legacyLongWidth barH=$barHeight" }
             // 关闭沉浸封面回到长条态时，圆暂停键与「从此页/此处听」两组内容随形态动画一起交叉淡化
             binding.ivPauseAloud.visibility = View.VISIBLE
             longGroup.forEach { it.visibility = View.VISIBLE }
@@ -586,19 +581,11 @@ class ReadAloudControls(
         // 此时 updateSize 已把 barWidth 改成目标宽度，若继续走会因 widthEq 直接落终态掐掉动画。
         // 目标形态相同的动画正在跑就直接忽略，不 cancel 也不 settle。
         if (legacyAnimator?.isRunning == true && legacyAnimatingCompact == targetCompact) {
-            LogUtils.d("QMDebugLegacy") { "animateLegacyForm SKIP duplicated compact=$targetCompact" }
             return
         }
         legacyAnimator?.cancel()
         legacyAnimatingCompact = null
         val toWidth = if (targetCompact) barHeight else legacyLongWidth
-        val early = when {
-            fromWidth <= 0 -> "fromW<=0"
-            toWidth <= 0 -> "toW<=0"
-            fromWidth == toWidth -> "widthEq"
-            else -> "none"
-        }
-        LogUtils.d("QMDebugLegacy") { "animateLegacyForm compact=$targetCompact fromW=$fromWidth toW=$toWidth early=$early" }
         if (fromWidth <= 0 || toWidth <= 0 || fromWidth == toWidth) {
             settleLegacyCompact(targetCompact)
             return

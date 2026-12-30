@@ -55,7 +55,6 @@ import io.legado.app.utils.StartActivityContract
 import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.invisible
-import io.legado.app.utils.LogUtils
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.postEvent
@@ -112,7 +111,6 @@ class AudioPlayActivity :
     private var oldLyric: String? = null
     /** 歌词加载代际：丢弃过期异步解析结果，避免换章/多路径回调竞争导致字幕空白。 */
     private var lyricLoadGeneration = 0
-    private val lyricLogTag = "QMDebugLyric"
     private var coverRotationController: CoverRotationController? = null
     private var menuCustomBtn: MenuItem? = null
     private var pendingAudioCacheAction: (() -> Unit)? = null
@@ -174,9 +172,6 @@ class AudioPlayActivity :
             binding.titleBar.title = name
             val lyric = normalizeLyric(AudioPlay.durChapter?.getVariable("lyric"))
                 ?: normalizeLyric(AudioPlay.durLyric)
-            LogUtils.d(lyricLogTag) {
-                "chVar=${AudioPlay.durChapter?.getVariable("lyric")?.take(80)} durLyric=${AudioPlay.durLyric?.take(80)}"
-            }
             upLyric(lyric)
         }
         viewModel.coverData.observe(this) {
@@ -572,9 +567,6 @@ class AudioPlayActivity :
         // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
         val lyric = normalizeLyric(rawLyric)
-        LogUtils.d(lyricLogTag) {
-            "upLyric rawLen=${rawLyric?.length} raw=${rawLyric?.take(100)} normalized=${lyric?.take(100)}"
-        }
         if (oldLyric == lyric) return
         oldLyric = lyric
         lyricViewX.gone()
@@ -599,12 +591,6 @@ class AudioPlayActivity :
             // 过滤空行与缺失占位（null/nil/none/undefined）：解析出的无效条目不能同时进列表与 LyricViewX
             val allEntries = parsed.orEmpty()
             val lyricEntries = allEntries.filter { !isBlankLyricText(it.text) }
-            LogUtils.d(lyricLogTag) {
-                "parsed=${allEntries.size} kept=${lyricEntries.size} " +
-                    "dropped=${allEntries.filter { isBlankLyricText(it.text) }.map { it.text?.take(40) }} " +
-                    "rawTexts=${allEntries.map { it.text?.take(30) }} " +
-                    "entries=${lyricEntries.take(8).map { it.text?.take(30) }}"
-            }
             // 本章没有时间轴：这时才退回封面页
             if (lyricEntries.isNullOrEmpty()) {
                 subtitlePager.setSubtitles(emptyList())
@@ -782,10 +768,6 @@ class AudioPlayActivity :
             coverRotationController?.sync()
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
-            // [临时排查] 老UI封面行偶发显示字面 null：记录章名推送原始值，定位是否为 "null" 字符串直接入控件
-            LogUtils.d(lyricLogTag) {
-                "subTitle raw=null?=${it == null} blank=${it.isNullOrBlank()} len=${it?.length} text=${it?.take(60)}"
-            }
             binding.tvSubTitle.text = it
             val chapterSize = AudioPlay.simulatedChapterSize
             val chapterTitle = it.orEmpty()

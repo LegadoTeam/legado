@@ -314,7 +314,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         PopupAction(this)
     }
     private var readerOverflowPopup: PopupAction? = null
-    private val transLogTag = "QMDebugTrans"
     override val isInitFinish: Boolean get() = viewModel.isInitFinish
     override val allowNativePageTurnEffect: Boolean
         get() = isInitFinish && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -357,10 +356,6 @@ class ReadBookActivity : BaseReadBookActivity(),
                 true,
             ) != false
             val bounds = data?.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
-            LogUtils.d(transLogTag) {
-                "A launcher used=$used angle=${angle} boundsNull=${bounds == null}" +
-                    (bounds?.let { " bounds=[${it[0]},${it[1]},${it[2]},${it[3]}]" } ?: "")
-            }
             // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
             // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
@@ -393,10 +388,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         // 守卫：快速往返时上一轮遗留的兜底可能在新一轮沉浸页已打开后才到点，
         // 此时沉浸页在前台，不能解冻/重排正参与返回动画的胶囊，只清定时器即可。
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
-            LogUtils.d(transLogTag) { "A finishCoverReturn skipped (immersive in foreground)" }
             return
         }
-        LogUtils.d(transLogTag) { "A finishCoverReturn readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}" }
         aloudControls.onReturnSettled()
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
@@ -904,11 +897,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         val returningFromImmersive =
             BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java
         BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
-        LogUtils.d(transLogTag) {
-            "A onResume returning=$returningFromImmersive finishing=$isFinishing destroyed=$isDestroyed " +
-                "rootVis=${binding.root.isVisible} rootAlpha=${binding.root.alpha} " +
-                "readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}"
-        }
         if (returningFromImmersive) {
             // 角度对齐交给 animateCoverReturn 在封面不可见时完成，这里只清标记
             ImmersiveListenActivity.lastReturnAngle = Float.NaN
@@ -990,7 +978,6 @@ class ReadBookActivity : BaseReadBookActivity(),
         ReadBook.paragraphReaderVisibleSession = 0L
         paragraphReaderSession = 0L
         super.onPause()
-        LogUtils.d(transLogTag) { "A onPause finishing=$isFinishing destroyed=$isDestroyed" }
         binding.readView.cancelPendingNativePageTurn()
         binding.readView.cancelTouchGestures()
         autoPageStop()
@@ -1017,7 +1004,6 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun onStop() {
         super.onStop()
-        LogUtils.d(transLogTag) { "A onStop finishing=$isFinishing destroyed=$isDestroyed" }
         // 沉浸听书已完全盖住阅读页：后台把胶囊展开到位，
         // 返回时宽度与封面圆心就是过渡采样的目标，不再在过渡中变形
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
@@ -2479,31 +2465,16 @@ class ReadBookActivity : BaseReadBookActivity(),
                 duration = 320L
             }
         }
-        val returnTransition = transition().apply {
-            addListener(object : Transition.TransitionListener {
-                override fun onTransitionStart(transition: Transition) =
-                    LogUtils.d(transLogTag) { "A retTransition START" }
-                override fun onTransitionEnd(transition: Transition) =
-                    LogUtils.d(transLogTag) { "A retTransition END" }
-                override fun onTransitionCancel(transition: Transition) =
-                    LogUtils.d(transLogTag) { "A retTransition CANCEL" }
-                override fun onTransitionPause(transition: Transition) = Unit
-                override fun onTransitionResume(transition: Transition) = Unit
-            })
-        }
         window.sharedElementExitTransition = transition()
-        window.sharedElementReturnTransition = returnTransition
+        window.sharedElementReturnTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
-            override fun onTransitionStart(transition: Transition) =
-                LogUtils.d(transLogTag) { "A enterTransition START" }
+            override fun onTransitionStart(transition: Transition) = Unit
             // 走 finishCoverReturn 而不是直接 onReturnSettled：
             // 它先撤掉兜底再落定，正常路径下兜底就不会到点再落定一次、把 3 秒收起重新计时
             override fun onTransitionEnd(transition: Transition) {
-                LogUtils.d(transLogTag) { "A enterTransition END" }
                 finishCoverReturn()
             }
             override fun onTransitionCancel(transition: Transition) {
-                LogUtils.d(transLogTag) { "A enterTransition CANCEL" }
                 finishCoverReturn()
             }
             override fun onTransitionPause(transition: Transition) = Unit

@@ -38,7 +38,6 @@ import io.legado.app.databinding.ActivityAudioPlayBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.getToolbarTextColor
 import io.legado.app.ui.book.audio.AudioSubtitlePager
-import io.legado.app.utils.LogUtils
 import io.legado.app.utils.applyTint
 import io.legado.app.utils.spToPx
 import kotlinx.coroutines.Job
@@ -99,8 +98,6 @@ class QualityUi(
     private var coverOrigin: String? = null
     private var initialized = false
     private var quality = false
-    // QMDEBUG 临时排查日志标签，定位后删除
-    private val geomLogTag = "QMDebugGeom"
     private var animating = false
     private var bottomHidden = false
     /** 歌词列表是否非空（有无字幕）；不看当前两句文本是否空行。空间挤掉字幕由 plan.show 单独判定。 */
@@ -877,24 +874,7 @@ class QualityUi(
         if (binding.tvSubTitle.layoutParams !== orig) binding.tvSubTitle.layoutParams = orig
     }
 
-    /** [临时排查] 切章后圆形下方字幕少行：输出容器位移/透明度与两段实际测量行数。 */
-    private fun subtitleDebugState(): String {
-        val cb = pager.coverBinding
-        val c = cb.qualityTextContainer
-        val cur = cb.qualitySubCurrent
-        val next = cb.qualitySubNext
-        return "container(w=${c.width},h=${c.height},vis=${c.visibility},alpha=${c.alpha},ty=${c.translationY}) " +
-            "cur(h=${cur.height},lines=${cur.lineCount},max=${cur.maxLines},alpha=${cur.alpha},vis=${cur.visibility}) " +
-            "next(h=${next.height},lines=${next.lineCount},max=${next.maxLines},alpha=${next.alpha},vis=${next.visibility})"
-    }
-
     fun setSubtitleLines(cur: String?, next: String?) {
-        // [临时排查] 切章字幕档位掉级：记录当前段/下一段文本与切换态
-        LogUtils.d(geomLogTag) {
-            "subtitleLines switching=${pager.isChapterSwitching} hasSub=${pager.hasSubtitleLines} " +
-                "cur=${cur?.take(30)} next=${next?.take(30)} | ${subtitleDebugState()} " +
-                "textAnim=${subtitleTextAnimator?.isRunning}"
-        }
         // 换章中间态字幕会短暂清空，此时不重算几何，避免圆形上下闪
         if (pager.isChapterSwitching) return
         val cb = pager.coverBinding
@@ -947,9 +927,6 @@ class QualityUi(
             var swapped = false
             addUpdateListener {
                 val t = it.animatedValue as Float
-                if (t <= 0.01f || t in 0.49f..0.51f || t >= 0.99f) {
-                    LogUtils.d(geomLogTag) { "subtitleTextAnim t=$t | ${subtitleDebugState()}" }
-                }
                 if (t < 0.5f) {
                     val p = t / 0.5f
                     container.alpha = 1f - p
@@ -978,14 +955,12 @@ class QualityUi(
     }
 
     private fun resetSubtitleMotion(container: View, cur: String?, next: String?) {
-        LogUtils.d(geomLogTag) { "subtitleReset BEFORE | ${subtitleDebugState()}" }
         container.alpha = 1f
         container.translationY = 0f
         // 动画被打断/取消时兜底落地最终文本，避免新一轮同文本不再触发导致字幕停在旧值
         val cb = pager.coverBinding
         cb.qualitySubCurrent.text = cur.orEmpty()
         cb.qualitySubNext.text = next.orEmpty()
-        LogUtils.d(geomLogTag) { "subtitleReset AFTER | ${subtitleDebugState()}" }
     }
 
     /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
@@ -1457,21 +1432,12 @@ class QualityUi(
         val prevGeom = lastValidGeom
         val prevPlan = lastValidPlan
         if (stableH != root.height && prevGeom != null && prevPlan != null) {
-            LogUtils.d(geomLogTag) {
-                "geomPin rootH=${root.height} stableH=$stableH reusePrev plan=${prevPlan.currentLines}+${prevPlan.nextLines} hasSub=$hasSubtitle"
-            }
             return prevGeom to prevPlan
         }
         val result = qualityGeom(newPageH, oldPageH, hasSubtitle)
         lastValidRootH = stableH
         lastValidGeom = result.first
         lastValidPlan = result.second
-        // [临时排查] 切章后字幕档位掉到 3~4 行：记录重算帧高度/有字幕/圆直径/最终档位，定位是高度被压小还是钳制沿用旧低档
-        LogUtils.d(geomLogTag) {
-            "geomRecompute rootH=${root.height} stableH=$stableH newPageH=$newPageH oldPageH=$oldPageH " +
-                "hasSub=$hasSubtitle coverD=${result.first.size} plan=${result.second.currentLines}+${result.second.nextLines} " +
-                "containerH=${pager.coverBinding.qualityTextContainer.height} | ${subtitleDebugState()}"
-        }
         return result
     }
 
@@ -1497,22 +1463,10 @@ class QualityUi(
             "bottomH=${binding.qualityBottom.height}|oldBottomH=$cachedOldBottomH"
     }
 
-    // [临时排查] 调用栈限流采样：确认每帧是谁触发几何重算，定位后删除
-    private var geomCallerSample = 0
-    private fun logGeomCaller(entry: String) {
-        if (geomCallerSample++ % 120 != 0) return
-        val chain = Throwable().stackTrace.take(12).joinToString(" <- ") {
-            "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
-        }
-        LogUtils.d(geomLogTag) { "geomCaller $entry #$geomCallerSample | $chain" }
-    }
-
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) {
             return
         }
-        logGeomCaller("refreshQualityGeometry")
-        // 早退放在调用栈采样之后：签名未变仍先打栈再返回，既能省掉每帧重算又能抓到调用方
         val sig = geomSignature()
         if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
         geometryBusy = true
@@ -1532,7 +1486,6 @@ class QualityUi(
         if (animating || !quality || geometryBusy) {
             return
         }
-        logGeomCaller("refreshGeometryAnimated")
         val sig = geomSignature()
         if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
         val result = computeGeom() ?: return
@@ -1571,7 +1524,6 @@ class QualityUi(
             visible = gTo.visible, landscapeSplit = gTo.landscapeSplit, topAlign = gTo.topAlign) else gTo
         val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
         val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
-        LogUtils.d(geomLogTag) { "coverAnim gFromReal top=${gFromReal.top} size=${gFromReal.size} gToReal top=${gToReal.top} size=${gToReal.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
         animateCoverDelta(dy0, s0)
     }
 
@@ -1629,7 +1581,6 @@ class QualityUi(
             setState(target)
             return
         }
-        LogUtils.d(geomLogTag) { "animateTo target=$target startQuality=$quality hasSub=$hasSubtitle landscape=$isLandscape w=$w h=$h" }
         // 先算起点几何（切换前状态）
         if (target && cachedOldBottomH < 0) cachedOldBottomH = measureOldBottomH(w)
         val deltaBefore = measureBottomDelta(w)
@@ -1653,7 +1604,6 @@ class QualityUi(
             gFromRaw.copy(top = cover.top, size = cover.height, visible = gFromRaw.visible,
                 landscapeSplit = gFromRaw.landscapeSplit, topAlign = gFromRaw.topAlign)
         } else gFromRaw
-        LogUtils.d(geomLogTag) { "gFrom top=${gFrom.top} size=${gFrom.size} real top=${cover.top} h=${cover.height}" }
 
         // 老→新：不钉圆、不分段。先装填底栏等它量出真实高度，再一次性切底边+挂链+单条补间。
         val enterOnce = target && !quality
@@ -1707,7 +1657,6 @@ class QualityUi(
         } else gToRaw
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        LogUtils.d(geomLogTag) { "gTo raw top=${gToRaw.top} size=${gToRaw.size} | real top=${gTo.top} size=${gTo.size} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
         if (!target) {
             qualityViews().forEach {
                 if (it !== pager.coverBinding.qualityTextContainer) {
@@ -1761,7 +1710,6 @@ class QualityUi(
         val toTop = if (!gNew.visible) (targetTop - cover.height) / 2 else cover.top
         val dy0 = (gFrom.top + gFrom.size / 2f) - (toTop + cover.height / 2f)
         val s0 = if (cover.height > 0) gFrom.size.toFloat() / cover.height else 1f
-        LogUtils.d(geomLogTag) { "enterOnce gFrom top=${gFrom.top} size=${gFrom.size} gTo real top=${cover.top} toTop=$toTop h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
         // 记下已落定的几何签名：动画结束后 setState 不再清缓存，同签名布局回调直接早退
         cachedGeomSignature = geomSignature()
         startCrossfadeAnimator(true, 0f, dy0, s0)
@@ -1848,19 +1796,6 @@ class QualityUi(
 
     /** 是否正在新老切换过渡（供质感开关拦截连续点击）。 */
     fun isTransitioning(): Boolean = animating || animator?.isRunning == true
-
-    /** 临时排查：输出封面约束锚点（字幕容器/气泡）可见性、实测位置与 cover LP 约束，定位圆贴顶退化。 */
-    private fun geomAnchorDebug(): String {
-        val cb = pager.coverBinding
-        val container = cb.qualityTextContainer
-        val timer = binding.tvTimer
-        val cover = cb.ivCover
-        val lp = cover.layoutParams as? ConstraintLayout.LayoutParams
-        fun vis(v: View) = when (v.visibility) { View.VISIBLE -> "V"; View.INVISIBLE -> "I"; else -> "G" }
-        val lpStr = if (lp == null) "lp=null" else
-            "topToBottom=${lp.topToBottom}(timer=${timer.id}) bottomToTop=${lp.bottomToTop}(container=${container.id}) weight=${lp.verticalWeight} bias=${lp.verticalBias}"
-        return "anchor $lpStr | container ${vis(container)} top=${container.top} h=${container.height} | timer ${vis(timer)} top=${timer.top} h=${timer.height}"
-    }
 
     /**
      * 约束链换 LP 后同步解算一次整页，读引擎给封面的真实 top/直径。

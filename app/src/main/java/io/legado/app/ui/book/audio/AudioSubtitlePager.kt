@@ -21,7 +21,6 @@ import io.legado.app.databinding.ViewAudioCoverPageBinding
 import io.legado.app.databinding.ViewAudioSubtitlePageBinding
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.utils.ColorUtils
-import io.legado.app.utils.LogUtils
 import io.legado.app.utils.dpToPx
 import kotlin.math.roundToInt
 
@@ -181,10 +180,6 @@ class AudioSubtitlePager(
 
     fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList()) {
         val cleaned = newLines.map { s -> s.trim().takeUnless { it.isEmpty() || it.equals("null", true) } ?: "" }
-        // [临时排查] 记录字幕列表原始/清洗后文本，定位封面行字面 null 来源
-        LogUtils.d("QMDebugLyric") {
-            "setSubtitles raw=${newLines.map { it.take(30) }} cleaned=${cleaned.map { it.take(30) }}"
-        }
         val cleanedFlags = if (newEntryFlags.size == cleaned.size) newEntryFlags else emptyList()
         if (lines == cleaned && entryFlags == cleanedFlags) return
         lines = cleaned
