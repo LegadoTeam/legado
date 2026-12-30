@@ -55,7 +55,8 @@ internal object RssWebResourceProxy {
         if (url == preloadUrl) return false
 
         val headers = requestHeaders.orEmpty()
-        when (header(headers, "Sec-Fetch-Dest")?.trim()?.lowercase()) {
+        val destination = header(headers, "Sec-Fetch-Dest")?.trim()?.lowercase()
+        when (destination) {
             "video" -> return useCronetForVideo
             "image", "audio" -> return true
         }
@@ -75,8 +76,11 @@ internal object RssWebResourceProxy {
         val path = url.substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
         if (videoExtensions.any(path::endsWith)) return useCronetForVideo
         if (imageAndAudioExtensions.any(path::endsWith)) return true
-        // Some WebViews only send Range for a video URL without a file extension.
-        return useCronetForVideo && !header(headers, "Range").isNullOrBlank()
+        if (header(headers, "Range").isNullOrBlank()) return false
+        // Older WebViews may only send Range for a video stream. Keep explicit
+        // non-media requests (e.g. a PDF reader fetching pages) on their original route.
+        if (useCronetForVideo || (!destination.isNullOrEmpty() && destination != "empty")) return true
+        return accept.any { it.isNotEmpty() && it != "*/*" && it != "application/octet-stream" }
     }
 
     fun requestHeaders(

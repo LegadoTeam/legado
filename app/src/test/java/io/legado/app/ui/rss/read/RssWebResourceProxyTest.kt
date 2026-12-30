@@ -208,6 +208,9 @@ class RssWebResourceProxyTest {
         assertTrue(proxy("cover.webp?from=movie.mp4", range))
         assertTrue(proxy("music.mp3", range))
         assertTrue(proxy("voice.aac", emptyMap()))
+        assertTrue(proxy("document.pdf", range + ("Accept" to "application/pdf, */*")))
+        assertTrue(proxy("asset", range + ("Sec-Fetch-Dest" to "font")))
+        assertFalse(proxy("stream", range + mapOf("Sec-Fetch-Dest" to "empty", "Accept" to "application/octet-stream")))
         assertFalse(proxy("cover.jpg", range, "POST"))
         assertFalse(proxy("player.js", emptyMap()))
         val url = "https://example.com/cover.jpg"
