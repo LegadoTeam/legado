@@ -440,7 +440,7 @@ class QualityUi(
             val s = c?.surface ?: 0xFF191C20.toInt()
             binding.qualityBottom.background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                listOf(0f, 0.25f, 0.58f, 0.83f, 0.90f).map { withAlpha(s, it) }.toIntArray(),
+                listOf(0f, 0.10f, 0.45f, 0.92f).map { withAlpha(s, it) }.toIntArray(),
             )
             return
         }
@@ -470,8 +470,8 @@ class QualityUi(
             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
             shader = LinearGradient(
                 0f, 0f, 0f, panelH.toFloat(),
-                intArrayOf(0x00FFFFFF, 0x40FFFFFF, 0x94FFFFFF.toInt(), 0xD4FFFFFF.toInt(), 0xE6FFFFFF.toInt()),
-                floatArrayOf(0f, 0.08f, 0.33f, 0.67f, 1f),
+                intArrayOf(0x00000000.toInt(), 0xFFFFFFFF.toInt()),
+                floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
@@ -1972,7 +1972,7 @@ class QualityUi(
 
     // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
 
-    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.5s 后自动恢复面板；自动换段跟位、空闲归位等程序滚动不触发隐藏/恢复。 */
+    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.5s 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
         bottomHidden = false
@@ -1981,8 +1981,8 @@ class QualityUi(
 
     fun onSubtitleUserScroll() {
         if (!quality || animating || !showingSubtitleList) return
-        // 只有完整字幕页的用户滚动才隐藏底部栏；AudioSubtitlePager 用 autoScrolling 标记区分
-        // 用户手势与程序滚动（自动换段跟位 / 空闲归位），后者不会进到这里
+        // 只有完整字幕页的用户滚动才隐藏底部栏；AudioSubtitlePager 已区分用户手势与
+        // 程序自动 scrollToActive，后者不会进到这里，因此字幕自动复位不会带出控制栏
         bottomHandler.removeCallbacks(restoreBottom)
         if (!bottomHidden) {
             bottomHidden = true
