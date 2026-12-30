@@ -1138,7 +1138,64 @@ class BackupOptionsTest {
         assertFalse(appDb.bookDao.has(saved.bookUrl))
     }
 
+    @Test fun filteredReadingAndCoverSettingsKeepLocalValuesAcrossDevices() = runBlocking(Dispatchers.IO) {
+        val local = mapOf(
+            PreferKey.mangaRightToLeft to true,
+            PreferKey.showReadTitleChapterNameOnly to true,
+            PreferKey.coverTitleAdaptive to false,
+            PreferKey.coverCustomFontSize to true,
+            PreferKey.coverFont to File("/system/fonts").listFiles().orEmpty().first { it.extension == "ttf" }.path,
+            PreferKey.readRecordCover to "light.png",
+            PreferKey.readRecordCoverDark to "dark.png",
+        )
+        preferences.edit().apply { local.forEach { (key, value) -> putValue(key, value) } }.commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        BackupConfig.ignoreConfig["coverConfig"] = true
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+        ZipFile(archive).use { zip ->
+            val xml = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+            assertTrue(xml.contains(BackupConfig.ignoreConfigBackupKey))
+            local.keys.forEach { assertFalse(xml.contains("name=\"$it\"")) }
+        }
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        BackupConfig.ignoreConfig["coverConfig"] = false
+        preferences.edit().putInt(PreferKey.autoBackupIntervalDays, 1).commit()
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(7, AppConfig.autoBackupIntervalDays)
+        assertEquals(false, BackupConfig.ignoreConfig["readConfig"])
+        assertEquals(false, BackupConfig.ignoreConfig["coverConfig"])
+        assertEquals(local, preferences.all.filterKeys { it in local })
+    }
+
+    @Test fun onlyExplicitlyFilteredMissingSettingsSkipLegacyDefaults() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "partial")
+        BackupConfig.ignoreConfig["readConfig"] = false
+        BackupConfig.ignoreConfig["coverConfig"] = false
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true,"coverConfig":"true"}""")
+            putBoolean(PreferKey.showReadTitleChapterNameOnly, false)
+        }
+        preferences.edit().putBoolean(PreferKey.mangaRightToLeft, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true)
+            .putBoolean(PreferKey.coverTitleAdaptive, false).commit()
+        Restore.restoreLocked(source.path)
+        assertTrue(AppConfig.mangaRightToLeft)
+        assertFalse(AppConfig.showReadTitleChapterNameOnly)
+        assertTrue(preferences.getBoolean(PreferKey.coverTitleAdaptive, false))
+
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertFalse("LAN transfers do not use the backup ignore list", AppConfig.mangaRightToLeft)
+
+        preferences.edit().putBoolean(PreferKey.mangaRightToLeft, true).commit()
+        writePreferenceSnapshot(context, source.path, "config") {}
+        Restore.restoreLocked(source.path)
+        assertFalse(AppConfig.mangaRightToLeft)
+    }
+
     @Test fun ignoreSelectionRestoresOrdinaryOptionsOnly() {
+        fun restore(json: String?) = BackupConfig.restoreIgnoreConfig(BackupConfig.parseIgnoreSelection(json))
         val config = BackupConfig.ignoreConfig
         val local = listOf(
             BackupConfig.localBookContentKey, BackupConfig.readingFontContentKey,
@@ -1152,25 +1209,25 @@ class BackupOptionsTest {
         assertTrue(local.none { it in saved })
         assertTrue(BackupConfig.contentKeys.none { it in saved })
         config["readConfig"] = false
-        BackupConfig.restoreIgnoreConfig(snapshot)
+        restore(snapshot)
         assertFalse(BackupConfig.ignoreReadConfig)
         config.remove("readConfig")
-        BackupConfig.restoreIgnoreConfig(snapshot)
+        restore(snapshot)
         assertTrue(BackupConfig.ignoreReadConfig)
 
         val expected = HashMap(config)
         val legacy = local.associateWith { false } + ("unknown" to true)
-        BackupConfig.restoreIgnoreConfig(GSON.toJson(legacy))
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
-        BackupConfig.restoreIgnoreConfig("invalid")
-        BackupConfig.restoreIgnoreConfig(null)
+        restore(GSON.toJson(legacy))
+        restore("""{"readConfig":"false"}""")
+        restore("invalid")
+        restore(null)
         assertEquals(expected, config)
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        restore("""{"readConfig":false}""")
         assertTrue(BackupConfig.ignoreReadConfig)
         config.remove("readConfig")
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
+        restore("""{"readConfig":"false"}""")
         assertFalse("Reject non-boolean settings", config.containsKey("readConfig"))
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        restore("""{"readConfig":false}""")
         assertEquals(false, config["readConfig"])
         assertTrue(local.all { config[it] == true })
     }
