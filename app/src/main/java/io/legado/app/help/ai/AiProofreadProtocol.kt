@@ -34,7 +34,7 @@ object AiProofreadProtocol {
     const val SUMMARY_END = "<<<END_CHANGE_SUMMARY>>>"
     const val CONTEXT_START = "<<<CONTEXT_UPDATE>>>"
     const val CONTEXT_END = "<<<END_CONTEXT_UPDATE>>>"
-    const val DEFAULT_MAX_CHUNK_CHARS = 3500
+    const val DEFAULT_MAX_CHUNK_CHARS = 2200
 
     private val gson = Gson()
     private val thinkBlockRegex = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
@@ -306,7 +306,7 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 当单章字数超过单次安全输出上限（默认 3500 字）时，按段落边界拆分为多段发送，
+     * 当单章字数超过单次安全输出上限（默认 2200 字）时，按段落边界（超长单段按句末标点）拆分为多段发送，
      * 避免触及模型单次输出 max_tokens 限制导致正文截断或漏掉修改说明。
      */
     fun splitChapterIntoChunks(
@@ -315,10 +315,19 @@ object AiProofreadProtocol {
     ): List<String> {
         val normalized = content.trim()
         if (normalized.length <= maxChunkChars) return listOf(normalized)
-        val paragraphs = normalized.split(Regex("\\r?\\n"))
+        val rawParagraphs = normalized.split(Regex("\\r?\\n"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-        if (paragraphs.isEmpty()) return listOf(normalized)
+        if (rawParagraphs.isEmpty()) return listOf(normalized)
+
+        val paragraphs = ArrayList<String>(rawParagraphs.size)
+        for (p in rawParagraphs) {
+            if (p.length <= maxChunkChars) {
+                paragraphs.add(p)
+            } else {
+                paragraphs.addAll(splitOversizedParagraph(p, maxChunkChars))
+            }
+        }
 
         val chunks = ArrayList<String>()
         val current = StringBuilder()
@@ -334,6 +343,57 @@ object AiProofreadProtocol {
             chunks.add(current.toString())
         }
         return chunks
+    }
+
+    /**
+     * 当长段（> [minChunkChars] 字）触发 finish_reason=length 时，按段落或句末边界二分拆小重试。
+     * 短章（<= [minChunkChars]）返回 null，交由上层直接判失败以保留截断拦截保护。
+     */
+    internal fun splitChunkInHalf(
+        chunk: String,
+        minChunkChars: Int = 800,
+    ): List<String>? {
+        val trimmed = chunk.trim()
+        if (trimmed.length <= minChunkChars) return null
+        val target = (trimmed.length / 2).coerceAtLeast(minChunkChars / 2)
+        val split = splitChapterIntoChunks(trimmed, maxChunkChars = target)
+        if (split.size >= 2) {
+            val mid = split.size / 2
+            val first = split.subList(0, mid).joinToString("\n").trim()
+            val second = split.subList(mid, split.size).joinToString("\n").trim()
+            if (first.isNotEmpty() && second.isNotEmpty() && first.length < trimmed.length && second.length < trimmed.length) {
+                return listOf(first, second)
+            }
+        }
+        return null
+    }
+
+    private fun splitOversizedParagraph(paragraph: String, maxChunkChars: Int): List<String> {
+        val result = ArrayList<String>()
+        var start = 0
+        val len = paragraph.length
+        while (start < len) {
+            val remaining = len - start
+            if (remaining <= maxChunkChars) {
+                result.add(paragraph.substring(start).trim())
+                break
+            }
+            val limit = start + maxChunkChars
+            var cut = -1
+            val minCut = start + (maxChunkChars / 2)
+            for (i in limit downTo minCut) {
+                val ch = paragraph[i - 1]
+                if (ch == '。' || ch == '！' || ch == '？' || ch == '；' || ch == '.' || ch == '!' || ch == '?') {
+                    cut = i
+                    break
+                }
+            }
+            if (cut <= start) cut = limit
+            val piece = paragraph.substring(start, cut).trim()
+            if (piece.isNotEmpty()) result.add(piece)
+            start = cut
+        }
+        return result
     }
 
     /**

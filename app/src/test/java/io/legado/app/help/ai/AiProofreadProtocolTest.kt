@@ -571,4 +571,23 @@ class AiProofreadProtocolTest {
             tempDir.deleteRecursively().let { }
         }
     }
+
+    @Test
+    fun splitChunkInHalfHandlesLongParagraphsAndRefusesShortChapters() {
+        val shortText = "白纸上写着甲。".repeat(15)
+        assertEquals(null, AiProofreadProtocol.splitChunkInHalf(shortText))
+
+        val longMultiPara = (1..40).joinToString("\n") { idx ->
+            "第${idx}段：林清风沿着青石小径前行，仔细核对沿途记号，不敢有丝毫大意。"
+        }
+        val halves = AiProofreadProtocol.splitChunkInHalf(longMultiPara)
+        assertTrue(halves != null && halves.size == 2)
+        assertTrue(halves!![0].length < longMultiPara.length)
+        assertTrue(halves[1].length < longMultiPara.length)
+
+        val giantSinglePara = "林清风沿着青石小径前行，仔细核对沿途记号。".repeat(150)
+        val splitGiant = AiProofreadProtocol.splitChapterIntoChunks(giantSinglePara, maxChunkChars = 1000)
+        assertTrue(splitGiant.size >= 3)
+        assertTrue(splitGiant.all { it.length <= 1000 })
+    }
 }

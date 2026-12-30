@@ -147,11 +147,15 @@ object AiProofreadEngine {
             emptyList()
         }
 
-        val chunks = AiProofreadProtocol.splitChapterIntoChunks(original)
+        val pendingChunks = ArrayDeque(AiProofreadProtocol.splitChapterIntoChunks(original))
+        var totalChunksPlanned = pendingChunks.size
+        var completedChunks = 0
+        var lengthSplitRetries = 0
+        val maxLengthSplitRetries = 4
 
-        val proofreadParts = ArrayList<String>(chunks.size)
-        val summaries = ArrayList<String>(chunks.size)
-        val thinkingParts = ArrayList<String>(chunks.size)
+        val proofreadParts = ArrayList<String>(totalChunksPlanned)
+        val summaries = ArrayList<String>(totalChunksPlanned)
+        val thinkingParts = ArrayList<String>(totalChunksPlanned)
         var runningContext = existingContext
         val allCharacters = ArrayList<String>()
         val allRelationships = ArrayList<String>()
@@ -159,10 +163,12 @@ object AiProofreadEngine {
         val allItems = ArrayList<String>()
         val plotParts = ArrayList<String>()
 
-        chunks.forEachIndexed { index, chunk ->
+        while (pendingChunks.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
-            val progressText = if (chunks.size > 1) {
-                "正在请求 AI 校对（第 ${index + 1}/${chunks.size} 段）…"
+            val chunk = pendingChunks.removeFirst()
+            val index = completedChunks
+            val progressText = if (totalChunksPlanned > 1) {
+                "正在请求 AI 校对（第 ${index + 1}/$totalChunksPlanned 段）…"
             } else {
                 "正在请求 AI 校对当前章节…"
             }
@@ -191,7 +197,7 @@ object AiProofreadEngine {
                 bookMemo = if (index == 0) bookMemo else null,
                 previousChapters = chunkPrevExcerpts,
                 chunkIndex = index,
-                totalChunks = chunks.size,
+                totalChunks = totalChunksPlanned,
             )
 
             val completion = AiProofreadClient.chatCompletion(
@@ -213,7 +219,7 @@ object AiProofreadEngine {
                     onStreamPreview?.invoke(liveContent, liveThinking)
                     val receivedChars = liveContent.length + liveThinking.length
                     if (receivedChars > 0) {
-                        val segLabel = if (chunks.size > 1) "（第 ${index + 1}/${chunks.size} 段）" else ""
+                        val segLabel = if (totalChunksPlanned > 1) "（第 ${index + 1}/$totalChunksPlanned 段）" else ""
                         onProgress?.invoke("正在流式接收 AI 校对$segLabel · 已接收 $receivedChars 字…")
                     }
                 },
@@ -225,11 +231,24 @@ object AiProofreadEngine {
                 finishReason = completion.finishReason,
                 streamEndedCleanly = completion.streamEndedCleanly,
             )
-            // 断流、finish_reason=length、正文块不完整或字数异常骤降时直接失败，保留原缓存和档案
+            // 断流、finish_reason=length、正文块不完整或字数异常骤降时拦截；
+            // 若长段（> 800 字）仅因 finish_reason=length 被截断，自动二分拆小重试一次，避免低 max_tokens 后端误失败
             if (AiProofreadProtocol.isLikelyTruncated(chunk, parsed)) {
-                val segHint = if (chunks.size > 1) "第 ${index + 1}/${chunks.size} 段" else "当前章节"
+                val isLengthLimit = completion.finishReason.equals("length", ignoreCase = true)
+                if (isLengthLimit && lengthSplitRetries < maxLengthSplitRetries) {
+                    val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
+                    if (halves != null) {
+                        lengthSplitRetries += 1
+                        pendingChunks.addFirst(halves[1])
+                        pendingChunks.addFirst(halves[0])
+                        totalChunksPlanned += 1
+                        onProgress?.invoke("输出触发长度上限，自动拆分为更小片段重试（共 $totalChunksPlanned 段）…")
+                        continue
+                    }
+                }
+                val segHint = if (totalChunksPlanned > 1) "第 ${index + 1}/$totalChunksPlanned 段" else "当前章节"
                 val reason = when {
-                    completion.finishReason.equals("length", ignoreCase = true) -> "输出触发长度上限（finish_reason=length）"
+                    isLengthLimit -> "输出触发长度上限（finish_reason=length）"
                     !completion.streamEndedCleanly -> "流式响应中途断开（未正常结束）"
                     parsed.wasTruncated -> "正文区块标记不完整"
                     else -> "返回字数异常偏少（原 ${chunk.length} 字 → 返回 ${parsed.proofreadContent.length} 字）"
@@ -242,7 +261,7 @@ object AiProofreadEngine {
                 summaries.add(parsed.changeSummary)
             }
             if (parsed.thinkingContent.isNotBlank()) {
-                val prefix = if (chunks.size > 1) "【第 ${index + 1}/${chunks.size} 段】\n" else ""
+                val prefix = if (totalChunksPlanned > 1) "【第 ${index + 1}/$totalChunksPlanned 段】\n" else ""
                 thinkingParts.add(prefix + parsed.thinkingContent)
             }
             if (useExtractContext && !parsed.contextDelta.isEmpty()) {
@@ -255,6 +274,7 @@ object AiProofreadEngine {
                 }
                 runningContext = runningContext.merge(parsed.contextDelta, chapter.index)
             }
+            completedChunks += 1
         }
 
         val combinedContent = proofreadParts.joinToString("\n")
