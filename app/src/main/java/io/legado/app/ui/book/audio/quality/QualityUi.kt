@@ -130,6 +130,9 @@ class QualityUi(
     private var origTimerPadding: IntArray? = null
     private var appliedGeom: CoverGeom? = null
     private var showSubtitleApplied: Boolean? = null
+    private var appliedSubtitlePlan: SubtitlePlan? = null
+    /** 几何输入签名：root/字幕/气泡/底栏等输入未变时跳过整轮重算，避免布局回调每帧重复 measure。 */
+    private var cachedGeomSignature: String? = null
     private var topVeil: View? = null
     private var bottomVeil: View? = null
     /** 几何重排重入保护：布局回调/动画回调并发进入时直接跳过，避免同步递归栈溢出。 */
@@ -164,6 +167,7 @@ class QualityUi(
         val visible: Boolean = false,   // 字幕块是否可见
         val landscapeSplit: Boolean = false, // 横屏且字幕可见：圆左区、字幕右区
         val topAlign: Boolean = false,  // 横屏字幕紧张：块置顶，避免第一行被居中挤出可视区
+        val timerH: Int = 0,            // 定时气泡可见高度：参与 changed 判定，气泡显隐也能触发圆形过渡
     )
 
     private val density get() = activity.resources.displayMetrics.density
@@ -393,6 +397,7 @@ class QualityUi(
     }
 
     fun applyQualityMode(animate: Boolean) {
+        cachedGeomSignature = null
         val target = AppConfig.qualityVisual
         val durationScale = Settings.Global.getFloat(
             activity.contentResolver,
@@ -846,6 +851,7 @@ class QualityUi(
 
     fun setChapter(text: String?) {
         chapterText = text.orEmpty()
+        cachedGeomSignature = null
         if (quality) {
             binding.tvSubTitle.text = chapterText
             applyChapterVisibility()
@@ -871,11 +877,23 @@ class QualityUi(
         if (binding.tvSubTitle.layoutParams !== orig) binding.tvSubTitle.layoutParams = orig
     }
 
+    /** [临时排查] 切章后圆形下方字幕少行：输出容器位移/透明度与两段实际测量行数。 */
+    private fun subtitleDebugState(): String {
+        val cb = pager.coverBinding
+        val c = cb.qualityTextContainer
+        val cur = cb.qualitySubCurrent
+        val next = cb.qualitySubNext
+        return "container(w=${c.width},h=${c.height},vis=${c.visibility},alpha=${c.alpha},ty=${c.translationY}) " +
+            "cur(h=${cur.height},lines=${cur.lineCount},max=${cur.maxLines},alpha=${cur.alpha},vis=${cur.visibility}) " +
+            "next(h=${next.height},lines=${next.lineCount},max=${next.maxLines},alpha=${next.alpha},vis=${next.visibility})"
+    }
+
     fun setSubtitleLines(cur: String?, next: String?) {
         // [临时排查] 切章字幕档位掉级：记录当前段/下一段文本与切换态
         LogUtils.d(geomLogTag) {
             "subtitleLines switching=${pager.isChapterSwitching} hasSub=${pager.hasSubtitleLines} " +
-                "cur=${cur?.take(30)} next=${next?.take(30)}"
+                "cur=${cur?.take(30)} next=${next?.take(30)} | ${subtitleDebugState()} " +
+                "textAnim=${subtitleTextAnimator?.isRunning}"
         }
         // 换章中间态字幕会短暂清空，此时不重算几何，避免圆形上下闪
         if (pager.isChapterSwitching) return
@@ -885,6 +903,7 @@ class QualityUi(
         val newHasSub = pager.hasSubtitleLines
         val changed = newHasSub != hasSubtitle
         hasSubtitle = newHasSub
+        cachedGeomSignature = null
         val textChanged = cur != lastSubCur || next != lastSubNext
         if (quality && !animating && !changed && newHasSub && textChanged) {
             // 逐行推进：整段字幕块按 MD3 AnimatedContent 交叉淡入 + 上下 1/3 位移切换
@@ -896,10 +915,16 @@ class QualityUi(
         lastSubCur = cur
         lastSubNext = next
         if (quality && !animating) {
-            if (changed) animateCoverForSubtitleChange() else {
+            if (changed) {
+                // 章节有/无字幕切换（圆下来又上去）：复位字幕容器残留动画状态，
+                // 并按最终空间重算一次，与回前台 setState(true)+refreshQualityGeometry 的刷新一致
+                subtitleTextAnimator?.cancel()
+                resetSubtitleMotion(cb.qualityTextContainer, cur, next)
+                animateCoverForSubtitleChange()
                 refreshQualityGeometry()
                 syncOrientation()
             }
+            // 高度不变的正常字幕推进只换文本，不重算几何，避免每句重复测量耗电
         }
     }
 
@@ -921,6 +946,9 @@ class QualityUi(
             var swapped = false
             addUpdateListener {
                 val t = it.animatedValue as Float
+                if (t <= 0.01f || t in 0.49f..0.51f || t >= 0.99f) {
+                    LogUtils.d(geomLogTag) { "subtitleTextAnim t=$t | ${subtitleDebugState()}" }
+                }
                 if (t < 0.5f) {
                     val p = t / 0.5f
                     container.alpha = 1f - p
@@ -945,12 +973,14 @@ class QualityUi(
     }
 
     private fun resetSubtitleMotion(container: View, cur: String?, next: String?) {
+        LogUtils.d(geomLogTag) { "subtitleReset BEFORE | ${subtitleDebugState()}" }
         container.alpha = 1f
         container.translationY = 0f
         // 动画被打断/取消时兜底落地最终文本，避免新一轮同文本不再触发导致字幕停在旧值
         val cb = pager.coverBinding
         cb.qualitySubCurrent.text = cur.orEmpty()
         cb.qualitySubNext.text = next.orEmpty()
+        LogUtils.d(geomLogTag) { "subtitleReset AFTER | ${subtitleDebugState()}" }
     }
 
     /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
@@ -1065,6 +1095,7 @@ class QualityUi(
         quality = target
         animator = null
         bottomHidden = false
+        cachedGeomSignature = null
         bottomHandler.removeCallbacks(restoreBottom)
         bottomHideAnimator?.cancel()
         binding.qualityBottom.alpha = 1f
@@ -1183,36 +1214,51 @@ class QualityUi(
      * 圆的宽高/位置交约束链引擎分配，代码不写直径与顶坐标；本函数只决策字幕能放几行（降级档位）。
      * 横竖屏字幕逐档一致：降到 1+0 再全藏；藏完只显示居中圆。
      * 字幕可见：圆在分配区间内垂直居中；横屏圆左区、字幕右区。
-     * 字幕不可见（无数据 / 全藏）：横竖屏一律水平垂直居中。气泡不参与圆的纵向位置预算。
+     * 字幕不可见（无数据 / 全藏）：横竖屏一律水平垂直居中。气泡高度同步扣除，避免档位偏乐观与显隐漏判。
      */
+    /** 章名占用的底部高度：约束链始终为章名预留这一行，公式同步扣除，避免圆与章名重叠。 */
+    private val chapterBarH: Int
+        get() = binding.tvSubTitle.height.takeIf { it > 0 } ?: (dp(14f) + dp(10f))
+
+    /** 定时气泡占用的顶部高度：气泡 GONE 时为 0，可见时实测高度，与章名一起从可用高度扣除。 */
+    private val timerOffsetH: Int
+        get() = if (binding.tvTimer.visibility == View.VISIBLE) timerBarH else 0
+
     private fun qualityGeom(pageNewH: Int, pageOldH: Int, hasSub: Boolean): Pair<CoverGeom, SubtitlePlan> {
         val A = pageNewH.coerceAtLeast(1)
+        val timerH = timerOffsetH
+        val usable = if (isLandscape) A else (A - chapterBarH - timerH).coerceAtLeast(1)
         val dOld = min(maxCoverD, pageOldH)
         if (hasSub) {
             for (plan in SUBTITLE_PLANS) {
                 val s = subtitleHeight(plan)
                 // 横屏左右并排：封面在左区、字幕在右区，纵向互不叠加，字幕只按右区高度校验；竖屏上下堆叠：圆高 + 字幕高 + 双间隙
                 val needH = if (isLandscape) s + 2 * minGap else dOld + s + 2 * minGap
-                if (needH <= A) {
+                if (needH <= usable) {
                     // 圆在约束链分配的区间内垂直居中，不贴顶；代码只决策字幕档位
-                    val top = (A - dOld) / 2
+                    val top = (usable - dOld) / 2
                     // 横屏右区：块高接近可用高（上下余量不足）时置顶，保证首行可见，不居中裁切
                     val topAlign = isLandscape && s >= A - minGap
-                    val geom = CoverGeom(dOld, top, 0, minGap, minGap, visible = true, landscapeSplit = isLandscape, topAlign = topAlign)
+                    val geom = CoverGeom(dOld, top, 0, minGap, minGap, visible = true, landscapeSplit = isLandscape, topAlign = topAlign, timerH = timerH)
                     return geom to plan
                 }
             }
-            // 字幕全藏完：圆在分配区内居中（无最小直径下限，随高收缩）
-            val d = min(dOld, A)
-            val top = (A - d) / 2
-            return CoverGeom(d, top, visible = false) to SubtitlePlan(0, 0)
+            // 字幕全藏完：圆在「气泡 → 章名顶」区间内居中（已扣气泡与章名高度，随高收缩）
+            val d = min(dOld, usable)
+            val top = (usable - d) / 2
+            return CoverGeom(d, top, visible = false, timerH = timerH) to SubtitlePlan(0, 0)
         }
-        // 无字幕：按老页规则居中，圆优先 260dp、随高收缩（无下限）
-        val topOld = (pageOldH - dOld) / 2
-        return CoverGeom(dOld, topOld, visible = false) to SubtitlePlan(0, 0)
+        // 无字幕：同样为气泡与章名留出高度，圆在其上区间居中、随高收缩
+        val usableOld = if (isLandscape) pageOldH else (pageOldH - chapterBarH - timerH).coerceAtLeast(1)
+        val d = min(dOld, usableOld)
+        val topOld = (usableOld - d) / 2
+        return CoverGeom(d, topOld, visible = false, timerH = timerH) to SubtitlePlan(0, 0)
     }
 
     private fun applySubtitlePlan(plan: SubtitlePlan) {
+        // [早退已注释，抓日志用] 恢复时取消下面两行注释
+        // if (appliedSubtitlePlan == plan && showSubtitleApplied == plan.show) return
+        // appliedSubtitlePlan = plan
         val cb = pager.coverBinding
         showSubtitleApplied = plan.show
         cb.qualityTextContainer.visibility = if (plan.show) View.VISIBLE else View.GONE
@@ -1300,20 +1346,15 @@ class QualityUi(
                 lp.bottomToTop = binding.tvSubTitle.id
                 lp.verticalBias = 0.5f
             }
-            g.visible -> {
-                // 竖屏有字幕：水平居中，圆底边挂字幕容器顶；圆区:字幕区=0.65:0.35 预留高度，260 正圆在圆区内垂直居中
+            else -> {
+                // 竖屏统一一条链：页顶 → 圆 → 字幕容器 → 章名 → 页底。
+                // 字幕容器 GONE 时退化为 0 尺寸点，链自动把圆底连到章名顶，圆在剩余空间居中缩小，
+                // 不会压住贴底章名；无需分叉两套约束。
                 lp.leftToLeft = ConstraintSet.PARENT_ID
                 lp.rightToRight = ConstraintSet.PARENT_ID
                 lp.bottomToTop = container.id
                 lp.verticalBias = 0.5f
                 lp.verticalWeight = 0.65f
-            }
-            else -> {
-                // 字幕不可见（无数据 / 全藏）：水平垂直居中，横屏也不留左区
-                lp.leftToLeft = ConstraintSet.PARENT_ID
-                lp.rightToRight = ConstraintSet.PARENT_ID
-                lp.bottomToBottom = ConstraintSet.PARENT_ID
-                lp.verticalBias = 0.5f
             }
         }
         cover.layoutParams = lp
@@ -1339,8 +1380,8 @@ class QualityUi(
                     clp.topMargin = 0
                     clp.bottomMargin = 0
                 }
-                g.visible -> {
-                    // 竖屏：圆下方到章名之间，g2 圆↔字幕、g3 字幕↔章名；字幕区预留 0.35，块在区内垂直居中
+                else -> {
+                    // 竖屏统一链：圆下方到章名之间；GONE 时链穿过容器点，圆底直接接章名顶
                     clp.width = 0
                     clp.startToStart = ConstraintSet.PARENT_ID
                     clp.endToEnd = ConstraintSet.PARENT_ID
@@ -1350,21 +1391,17 @@ class QualityUi(
                     clp.bottomMargin = g.gapSubChapter
                     clp.verticalWeight = 0.35f
                 }
-                else -> {
-                    clp.topMargin = 0
-                    clp.bottomMargin = 0
-                }
             }
             container.layoutParams = clp
         }
 
-        // 章名：封面页底部通栏；竖屏有字幕时挂字幕容器底，横屏/无字幕贴底
+        // 章名：封面页底部通栏；竖屏统一挂字幕容器底（容器 GONE 时链自动接圆底），横屏分栏贴底
         (binding.tvSubTitle.layoutParams as? ConstraintLayout.LayoutParams)?.let { chp ->
             chp.startToStart = ConstraintSet.PARENT_ID
             chp.endToEnd = ConstraintSet.PARENT_ID
             chp.bottomToBottom = ConstraintSet.PARENT_ID
             chp.topToTop = ConstraintLayout.LayoutParams.UNSET
-            chp.topToBottom = if (g.visible && !g.landscapeSplit) container.id else ConstraintLayout.LayoutParams.UNSET
+            chp.topToBottom = if (g.landscapeSplit) ConstraintLayout.LayoutParams.UNSET else container.id
             chp.bottomMargin = 0
             binding.tvSubTitle.layoutParams = chp
         }
@@ -1377,6 +1414,8 @@ class QualityUi(
         if (cover.layoutParams !== orig) cover.layoutParams = orig
         appliedGeom = null
         showSubtitleApplied = null
+        appliedSubtitlePlan = null
+        cachedGeomSignature = null
     }
 
     private fun computeGeom(): Pair<CoverGeom, SubtitlePlan>? {
@@ -1404,7 +1443,7 @@ class QualityUi(
         LogUtils.d(geomLogTag) {
             "geomRecompute rootH=${root.height} stableH=$stableH newPageH=$newPageH oldPageH=$oldPageH " +
                 "hasSub=$hasSubtitle coverD=${result.first.size} plan=${result.second.currentLines}+${result.second.nextLines} " +
-                "containerH=${pager.coverBinding.qualityTextContainer.height}"
+                "containerH=${pager.coverBinding.qualityTextContainer.height} | ${subtitleDebugState()}"
         }
         return result
     }
@@ -1421,16 +1460,30 @@ class QualityUi(
     private fun heightCeiling(prevH: Int): Int =
         max((prevH * 5) / 4, prevH + dp(120f))
 
+    /** 几何输入签名：任一影响公式或约束的输入变化时都会变，用于跳过无结果的每帧重算。 */
+    private fun geomSignature(): String {
+        val root = coverPage ?: return ""
+        if (root.width <= 0 || root.height <= 0) return ""
+        val cb = pager.coverBinding
+        return "${root.width}x${root.height}|hasSub=$hasSubtitle|land=$isLandscape|" +
+            "chH=${binding.tvSubTitle.height}|timerVis=${binding.tvTimer.visibility}|timerBarH=$timerBarH|" +
+            "bottomH=${binding.qualityBottom.height}|oldBottomH=$cachedOldBottomH"
+    }
+
     private fun refreshQualityGeometry() {
         if (animating || !quality || geometryBusy) {
             return
         }
+        // [早退已注释，抓日志用] 恢复时取消下面两行及末尾 cachedGeomSignature 赋值注释
+        // val sig = geomSignature()
+        // if (sig.isNotEmpty() && sig == cachedGeomSignature && appliedGeom != null) return
         geometryBusy = true
         try {
             val result = computeGeom() ?: return
             val (g, plan) = result
             applyQualityCoverGeometry(g)
             applySubtitlePlan(plan)
+            // cachedGeomSignature = sig
         } finally {
             geometryBusy = false
         }
@@ -1441,6 +1494,7 @@ class QualityUi(
         if (animating || !quality || geometryBusy) {
             return
         }
+        // val sig = geomSignature()
         val result = computeGeom() ?: return
         val gTo = result.first
         val gFrom = appliedGeom
@@ -1453,6 +1507,7 @@ class QualityUi(
                 applyQualityCoverGeometry(gTo)
             }
             applySubtitlePlan(result.second)
+            // cachedGeomSignature = sig
         } finally {
             geometryBusy = false
         }
@@ -1460,7 +1515,8 @@ class QualityUi(
 
     private fun sameGeom(a: CoverGeom, b: CoverGeom): Boolean =
         a.size == b.size && a.top == b.top && a.visible == b.visible &&
-            a.landscapeSplit == b.landscapeSplit && a.topAlign == b.topAlign
+            a.landscapeSplit == b.landscapeSplit && a.topAlign == b.topAlign &&
+            a.timerH == b.timerH
 
     /** 圆几何从 gFrom 平滑过渡到 gTo：translationY 补上下位移、scale 补直径差，结束归位。 */
     private fun animateCoverGeometry(gFrom: CoverGeom, gTo: CoverGeom) {
@@ -1476,6 +1532,12 @@ class QualityUi(
         val dy0 = (gFromReal.top + gFromReal.size / 2f) - (gToReal.top + gToReal.size / 2f)
         val s0 = if (gToReal.size > 0) gFromReal.size.toFloat() / gToReal.size else 1f
         LogUtils.d(geomLogTag) { "coverAnim gFromReal top=${gFromReal.top} size=${gFromReal.size} gToReal top=${gToReal.top} size=${gToReal.size} real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
+        animateCoverDelta(dy0, s0)
+    }
+
+    /** 圆的 320ms translationY + scale 补间，从旧落点差值 dy0/s0 归位；几何切换与气泡显隐共用。 */
+    private fun animateCoverDelta(dy0: Float, s0: Float) {
+        val cover = pager.coverBinding.ivCover
         subtitleChangeAnimator?.cancel()
         cover.translationY = dy0
         cover.scaleX = s0
@@ -1497,8 +1559,14 @@ class QualityUi(
         }
     }
 
-    /** 气泡显隐/文本变化后由 Activity 回调：重测气泡高并重排；关闭气泡时纯函数几何自动回原位。 */
+    /**
+     * 气泡显隐/文本变化后由 Activity 回调：统一走几何刷新链路。
+     * timerH 参与 CoverGeom 与 sameGeom 判定，气泡显隐会触发 animateCoverGeometry 的真实落点差补间，
+     * 同时按新可用高度重算字幕档位；气泡文本变但高度不变时不触发动画。
+     */
     fun onTimerAppearanceChanged() {
+        if (!quality || animating || geometryBusy) return
+        cachedGeomSignature = null
         refreshGeometryAnimated()
     }
 
@@ -1754,6 +1822,7 @@ class QualityUi(
 
     /** 横竖屏切换后刷新几何；不再做左右分栏，封面页/字幕页仍走 pager 上下堆叠。 */
     fun syncOrientation() {
+        cachedGeomSignature = null
         if (quality) refreshQualityGeometry()
     }
 

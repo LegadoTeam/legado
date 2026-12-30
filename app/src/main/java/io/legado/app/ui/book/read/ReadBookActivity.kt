@@ -389,8 +389,14 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     /** 共享元素返回落定：解冻位置、对齐一次并开始收起计时。 */
     private fun finishCoverReturn() {
-        LogUtils.d(transLogTag) { "A finishCoverReturn readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}" }
         handler.removeCallbacks(coverReturnFallback)
+        // 守卫：快速往返时上一轮遗留的兜底可能在新一轮沉浸页已打开后才到点，
+        // 此时沉浸页在前台，不能解冻/重排正参与返回动画的胶囊，只清定时器即可。
+        if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
+            LogUtils.d(transLogTag) { "A finishCoverReturn skipped (immersive in foreground)" }
+            return
+        }
+        LogUtils.d(transLogTag) { "A finishCoverReturn readVis=${binding.readView.isVisible} readAlpha=${binding.readView.alpha}" }
         aloudControls.onReturnSettled()
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
@@ -975,6 +981,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onPause() {
+        // 离开阅读页（含再次进入沉浸页）时取消上一轮返回遗留的兜底落定，
+        // 避免它在下一轮返回动画的节骨眼上解冻并重排胶囊。
+        handler.removeCallbacks(coverReturnFallback)
         if (paragraphModeActive) binding.paragraphReadView.reportTopItem()
         paragraphAloudOnPause = paragraphModeActive && BaseReadAloudService.isRun
         paragraphBookOnPause = ReadBook.book?.bookUrl

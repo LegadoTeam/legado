@@ -255,6 +255,13 @@ class ImmersiveListenActivity :
     }
 
     private var finishingWithTransition = false
+    /** 返回转场卡住时的短超时兜底：时长跟随系统动画倍数，正常转场结束即移除。 */
+    private val exitTransitionFallback = Runnable {
+        if (!isDestroyed) {
+            LogUtils.d(transLogTag) { "B exitTransition fallback finish" }
+            finish()
+        }
+    }
 
     /**
      * 退出过渡期间让大封面的描边跟着缩小一起淡掉，时长、插值都与过渡一致（320ms）。
@@ -312,7 +319,23 @@ class ImmersiveListenActivity :
                 .putExtra(EXTRA_USED_COVER_TRANSITION, usedCoverTransition)
                 .putExtra(EXTRA_COVER_BOUNDS, coverBounds)
             setResult(RESULT_OK, data)
-            if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
+            if (usedCoverTransition) {
+                supportFinishAfterTransition()
+                val scale = android.provider.Settings.Global.getFloat(
+                    contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ).coerceIn(0f, 10f)
+                // 动画缩放为 0（系统关闭动画）时系统立即结束，无需兜底；
+                // 否则略晚于 320ms 基准转场（×1.5），真卡住时提前结束，避免白屏等满系统 1 秒超时。
+                if (scale > 0f) {
+                    binding.root.removeCallbacks(exitTransitionFallback)
+                    binding.root.postDelayed(
+                        exitTransitionFallback,
+                        (320L * scale * 1.5f).toLong().coerceAtLeast(120L),
+                    )
+                }
+            } else super.finish()
         }
         // 共享元素过渡用的就是这颗大封面本身：让它的描边在过渡后半程平滑淡到 0，
         // 落点时正好没有描边，而小封面本来就没有描边，接上就不突兀
@@ -416,6 +439,7 @@ class ImmersiveListenActivity :
     }
 
     override fun onDestroy() {
+        binding.root.removeCallbacks(exitTransitionFallback)
         super.onDestroy()
         LogUtils.d(transLogTag) { "B onDestroy finishing=$isFinishing" }
         clearPendingStart()

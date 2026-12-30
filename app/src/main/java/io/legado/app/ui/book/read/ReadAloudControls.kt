@@ -91,6 +91,8 @@ class ReadAloudControls(
     private var legacyLongWidth = 0
     /** 上一帧长条内部形态：true=仅圆暂停键，false=长条；null 表示首次就位不做过渡。 */
     private var lastLegacyCompact: Boolean? = null
+    /** 正在运行的长条形态动画目标；用于忽略重复 update() 对同一形态动画的打断。 */
+    private var legacyAnimatingCompact: Boolean? = null
     private var lastCoverKey: String? = null
     private val capsuleRotation = CoverRotationController(
         binding.ivCapsuleCover,
@@ -308,8 +310,8 @@ class ReadAloudControls(
             }
             updateSize(immersive)
             if (!immersive) {
-                // 圆↔长条两个方向统一走动画：不再要求 wasVisible 或 lastLegacyCompact 已落定，
-                // 首次显示/从沉浸页切回时圆→长条也有宽度插值与交叉淡化。
+                // 圆↔长条两个方向统一走动画（含长条→圆暂停键）：不再要求 wasVisible 或
+                // lastLegacyCompact 已落定，首次显示/从沉浸页切回时也有宽度插值与交叉淡化。
                 val animateLegacy = lastLegacyCompact != showPause
                 LogUtils.d("QMDebugLegacy") {
                     "updateLegacy showPause=$showPause wasVisible=$wasVisible lastCompact=$lastLegacyCompact oldW=$oldBarWidth longW=$legacyLongWidth barH=$barHeight barW=$barWidth animate=$animateLegacy"
@@ -570,6 +572,7 @@ class ReadAloudControls(
 
     /** 长条内部形态就位：compact=true 仅留圆暂停键，false 显从此页/此处听长条。 */
     private fun settleLegacyCompact(compact: Boolean) {
+        legacyAnimatingCompact = null
         binding.ivPauseAloud.visibility = if (compact) View.VISIBLE else View.GONE
         longGroup.forEach { it.visibility = if (compact) View.GONE else View.VISIBLE }
         binding.ivPauseAloud.alpha = 1f
@@ -579,7 +582,15 @@ class ReadAloudControls(
 
     /** 圆暂停键 ↔ 长条形态过渡：外框宽度插值 + 两组交叉淡化，终态落可见性。 */
     private fun animateLegacyForm(targetCompact: Boolean, fromWidth: Int) {
+        // 重复 update()（readAloudFollow/aloud_state 连发）会在动画刚起 3ms 后再次进入，
+        // 此时 updateSize 已把 barWidth 改成目标宽度，若继续走会因 widthEq 直接落终态掐掉动画。
+        // 目标形态相同的动画正在跑就直接忽略，不 cancel 也不 settle。
+        if (legacyAnimator?.isRunning == true && legacyAnimatingCompact == targetCompact) {
+            LogUtils.d("QMDebugLegacy") { "animateLegacyForm SKIP duplicated compact=$targetCompact" }
+            return
+        }
         legacyAnimator?.cancel()
+        legacyAnimatingCompact = null
         val toWidth = if (targetCompact) barHeight else legacyLongWidth
         val early = when {
             fromWidth <= 0 -> "fromW<=0"
@@ -592,6 +603,7 @@ class ReadAloudControls(
             settleLegacyCompact(targetCompact)
             return
         }
+        legacyAnimatingCompact = targetCompact
         val pauseBtn = binding.ivPauseAloud
         pauseBtn.visibility = View.VISIBLE
         longGroup.forEach { it.visibility = View.VISIBLE }
