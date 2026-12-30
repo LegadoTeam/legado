@@ -1237,10 +1237,17 @@ class QualityUi(
         if (!qualityMode) {
             pv.layoutParams = orig
         } else {
-            val src = orig as? ConstraintLayout.LayoutParams ?: return
+            // 不能从 orig 重建：orig 顶边挂 @id/tv_timer，而此时气泡已搬进封面页，
+            // 顶约束会指向外层已不存在的锚点，pager 被撑高到整屏（实测 3166px）导致圆与字幕乱跳。
+            // 必须保留 placeTimerInCover 设的「顶边贴标题栏下沿」，只改底边。
+            val src = (pv.layoutParams as? ConstraintLayout.LayoutParams)
+                ?: (orig as? ConstraintLayout.LayoutParams) ?: return
             val lp = ConstraintLayout.LayoutParams(src)
             lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
             lp.bottomToTop = target
+            lp.topToTop = ConstraintLayout.LayoutParams.UNSET
+            lp.topToBottom = R.id.title_bar
+            lp.topMargin = 0
             pv.layoutParams = lp
         }
         pagerBottomTarget = target
