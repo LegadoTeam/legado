@@ -584,7 +584,6 @@ class AudioPlayActivity :
             // 无字幕状态恢复前台时会再次上报 null：即使跳过重复解析，也要继续保证旧时间线已清空且隐藏
             if (lyric == null) {
                 clearLyricViewTimeline()
-                subtitlePager.setSubtitles(emptyList())
             }
             return
         }
