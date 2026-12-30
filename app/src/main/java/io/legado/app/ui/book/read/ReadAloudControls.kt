@@ -83,9 +83,6 @@ class ReadAloudControls(
     private var capsuleGap = 0
     private var capsuleCoverSize = 0
     private var capsuleOpacity = 1f
-    /** 收起成圆后的封面居中进度：0=贴左缝 3dp 的收缩基线，1=相对圆心居中。 */
-    private var capsuleCenterProgress = 0f
-    private var capsuleCenterAnimator: ValueAnimator? = null
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: ValueAnimator? = null
@@ -296,7 +293,6 @@ class ReadAloudControls(
                 immersiveMode = immersive
                 collapsed = false
                 capsuleExpanded = 1f
-                resetCapsuleCenter()
                 legacy.isVisible = !immersive
                 capsule.isVisible = immersive
                 updateSize(immersive)
@@ -311,7 +307,6 @@ class ReadAloudControls(
                 collapseAnimator = null
                 collapsed = false
                 capsuleExpanded = 1f
-                resetCapsuleCenter()
             }
             updateSize(immersive)
             if (!immersive) {
@@ -330,7 +325,6 @@ class ReadAloudControls(
             bar.removeCallbacks(autoCollapse)
             collapseAnimator?.cancel()
             collapseAnimator = null
-            resetCapsuleCenter()
         }
     }
 
@@ -366,7 +360,6 @@ class ReadAloudControls(
         collapseAnimator = null
         collapsed = false
         capsuleExpanded = 1f
-        resetCapsuleCenter()
         immersiveMode = immersive
         updateSize(immersive)
         if (!immersive) {
@@ -642,51 +635,6 @@ class ReadAloudControls(
         return barHeight / 2f - (3.dpToPx() + capsuleCoverSize / 2f)
     }
 
-    private fun applyCapsuleCenterTranslation() {
-        binding.ivCapsuleCover.translationX = capsuleCenterShift() * capsuleCenterProgress
-    }
-
-    private fun resetCapsuleCenter() {
-        capsuleCenterAnimator?.cancel()
-        capsuleCenterAnimator = null
-        capsuleCenterProgress = 0f
-        binding.ivCapsuleCover.translationX = 0f
-    }
-
-    /** 收缩/展开末尾的封面居中收尾：从贴左缝状态平滑过渡到圆心，反向时平滑退回左缝。 */
-    private fun animateCapsuleCenter(toCentered: Boolean) {
-        capsuleCenterAnimator?.cancel()
-        capsuleCenterAnimator = null
-        val from = capsuleCenterProgress
-        val to = if (toCentered) 1f else 0f
-        if (from == to) {
-            applyCapsuleCenterTranslation()
-            return
-        }
-        capsuleCenterAnimator = ValueAnimator.ofFloat(from, to).apply {
-            duration = CAPSULE_CENTER_DURATION
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                capsuleCenterProgress = it.animatedValue as Float
-                applyCapsuleCenterTranslation()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (capsuleCenterAnimator === animation) {
-                        capsuleCenterAnimator = null
-                        capsuleCenterProgress = to
-                        applyCapsuleCenterTranslation()
-                    }
-                }
-
-                override fun onAnimationCancel(animation: Animator) {
-                    if (capsuleCenterAnimator === animation) capsuleCenterAnimator = null
-                }
-            })
-            start()
-        }
-    }
-
     private fun applyCapsuleExpansion() {
         if (!immersiveMode) return
         val progress = capsuleExpanded
@@ -746,7 +694,10 @@ class ReadAloudControls(
         } else 1f
         binding.ivCapsuleCover.scaleX = coverScale
         binding.ivCapsuleCover.scaleY = coverScale
-        applyCapsuleCenterTranslation()
+        // 收尾段跟外框同一个 progress 走：速度比恒定，与收缩同时减速落定，不再单独起动画。
+        val centerTail = ((CAPSULE_CENTER_TAIL_START - progress) / CAPSULE_CENTER_TAIL_START)
+            .coerceIn(0f, 1f)
+        binding.ivCapsuleCover.translationX = capsuleCenterShift() * centerTail
         if (quality) {
             // 底色已是不透明定死色：仅质感开启时按收起进度压 drawable alpha；老分支颜色透明度由 setColor 承担，不重复叠
             val bgAlpha = (progress * capsuleOpacity * 255).roundToInt()
@@ -774,13 +725,9 @@ class ReadAloudControls(
         if (!immersiveMode) return
         collapsed = targetCollapsed
         val end = if (targetCollapsed) 0f else 1f
-        capsuleCenterAnimator?.cancel()
-        capsuleCenterAnimator = null
         collapseAnimator?.cancel()
         // 先按起点几何落一次：展开方向从收起终态恢复按钮 VISIBLE+靠左，避免首帧前仍停在 GONE
         applyCapsuleExpansion()
-        // 展开时把居中位移平滑退回左缝；收缩过程保持贴缝基线，居中动画接在收缩结束之后。
-        if (!targetCollapsed) animateCapsuleCenter(false)
         collapseAnimator = ValueAnimator.ofFloat(capsuleExpanded, end).apply {
             duration = 260L
             interpolator = DecelerateInterpolator()
@@ -794,12 +741,7 @@ class ReadAloudControls(
                 override fun onAnimationEnd(animation: Animator) {
                     applyCapsuleSettled()
                     // 已经收起成圆就停表，避免每几秒空跑一次从圆到圆的收起动画
-                    if (targetCollapsed) {
-                        bar.removeCallbacks(autoCollapse)
-                        if (capsuleExpanded <= 0f) animateCapsuleCenter(true)
-                    } else {
-                        resetAutoCollapse()
-                    }
+                    if (targetCollapsed) bar.removeCallbacks(autoCollapse) else resetAutoCollapse()
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     applyCapsuleSettled()
@@ -976,7 +918,6 @@ class ReadAloudControls(
         collapseAnimator = null
         collapsed = false
         capsuleExpanded = 1f
-        resetCapsuleCenter()
         applyCapsuleExpansion()
         position()
         bar.removeCallbacks(autoCollapse)
@@ -1012,7 +953,6 @@ class ReadAloudControls(
         collapseAnimator = null
         collapsed = false
         capsuleExpanded = 1f
-        resetCapsuleCenter()
         updateSize(true)
         applyCapsuleExpansion()
         // 展开会改宽度，按封面圆心对齐，保证返回时的落点就是进入时的圆心
@@ -1177,8 +1117,6 @@ class ReadAloudControls(
         bar.removeCallbacks(followImmersiveAngle)
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
-        capsuleCenterAnimator?.cancel()
-        capsuleCenterAnimator = null
         legacyAnimator?.cancel()
         returnCoverAnimator?.cancel()
         capsuleRotation.dispose()
@@ -1194,8 +1132,8 @@ private const val BAR_LEGACY_DIVISOR = 6f
 private const val MIN_BAR_WIDTH = 120
 /** 默认宽度 196dp，不把长条一路撑到 288dp。 */
 private const val DEFAULT_BAR_WIDTH = 196
-/** 收缩/展开末尾封面退回圆心（或退回左缝）的收尾时长。 */
-private const val CAPSULE_CENTER_DURATION = 120L
+/** 收缩进度进入该阈值后的尾段（Decelerate 下约最后 37ms）同步把封面滑到圆心。 */
+private const val CAPSULE_CENTER_TAIL_START = 0.98f
 
 internal fun readAloudControlWidth(prefs: SharedPreferences): Int = prefs.getInt(
     PreferKey.readAloudControlsWidth,
