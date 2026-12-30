@@ -183,6 +183,8 @@ class AudioSubtitlePager(
 
     fun endChapterSwitch() {
         chapterSwitching = false
+        // 换章结束时补一次字幕刷新，让「加载中/无字幕 → 首次加载出字幕」也走有/无字幕几何动画
+        notifyQualitySubtitle()
     }
 
     fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList()) {
