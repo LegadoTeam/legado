@@ -22,12 +22,20 @@ internal object RhinoWebAssembly {
             val compile = LambdaFunction(scope, "compile", 1) { context, realm, _, args ->
                 compile(context, realm, args.firstOrNull())
             }
+            // Shared source libraries can execute on different threads. Store the compiled
+            // factory on its Module, without a mutable registry shared by unrelated calls.
+            val key = Any()
+            val access = LambdaFunction(scope, "module", 1) { _, _, _, args ->
+                val module = args.firstOrNull() as? ScriptableObject
+                if (args.size == 2) module?.associateValue(key, args[1])
+                else module?.getAssociatedValue(key)
+            }
             val settle = LambdaFunction(scope, "settle", 3) { _, _, _, args ->
                 (args[0] as NativePromise).associateValue(this, Settlement(args[1] == true, args[2]))
                 Undefined.instance
             }
             val factory = cx.evaluateString(scope, FACTORY, "WebAssembly", 1, null) as Function
-            factory.call(cx, scope, top.globalThis, arrayOf(compile, settle))
+            factory.call(cx, scope, top.globalThis, arrayOf(compile, access, settle))
         }
     }
 
@@ -54,14 +62,13 @@ internal object RhinoWebAssembly {
     } catch (e: RhinoException) {
         throw e
     } catch (e: Exception) {
-        throw ScriptRuntime.typeError(e.message ?: "WebAssembly operation failed")
+        throw ScriptRuntime.constructError("Error", e.message ?: "WebAssembly operation failed")
     }
 
     // Fixed source only. Bytes, export names and arguments never become JavaScript source.
     private const val FACTORY = """
-        (function (compile, settle) {
+        (function (compile, access, settle) {
             'use strict';
-            const modules = new WeakMap();
             function errorType(name) {
                 function WasmError(message) { this.message = String(message); }
                 WasmError.prototype = Object.create(Error.prototype);
@@ -74,12 +81,16 @@ internal object RhinoWebAssembly {
             const RuntimeError = errorType('RuntimeError');
             function Module(bytes) {
                 if (!(this instanceof Module)) throw new TypeError('Use new WebAssembly.Module');
-                try { modules.set(this, compile(bytes)); }
-                catch (e) { throw new CompileError(e.message); }
+                try { access(this, compile(bytes)); }
+                catch (e) {
+                    if (e instanceof TypeError) throw e;
+                    throw new CompileError(e.message);
+                }
             }
             function lookup(module) {
-                if (!modules.has(module)) throw new TypeError('Expected a WebAssembly.Module');
-                return modules.get(module);
+                const build = access(module);
+                if (!build) throw new TypeError('Expected a WebAssembly.Module');
+                return build;
             }
             Module.exports = function (module) {
                 return lookup(module).names.map(function (name) { return { name: name, kind: 'function' }; });
@@ -95,15 +106,21 @@ internal object RhinoWebAssembly {
                 Object.keys(functions).forEach(function (name) {
                     exports[name] = function () {
                         try { return functions[name].apply(null, arguments); }
-                        catch (e) { throw new RuntimeError(e.message); }
+                        catch (e) {
+                            if (e instanceof TypeError) throw e;
+                            throw new RuntimeError(e.message);
+                        }
                     };
                 });
                 Object.defineProperty(this, 'exports', { value: Object.freeze(exports) });
             }
             const then = Promise.prototype.then;
             function track(p) {
-                then.call(p, function (v) { settle(p, true, v); },
-                             function (e) { settle(p, false, String(e)); });
+                then.call(p, function (v) { settle(p, true, v); }, function (e) {
+                    let message;
+                    try { message = String(e); } catch (_) { message = 'WebAssembly promise rejected'; }
+                    settle(p, false, message);
+                });
                 Object.defineProperty(p, 'then', { value: function (ok, fail) {
                     return track(then.call(this, ok, fail));
                 } });
@@ -113,14 +130,18 @@ internal object RhinoWebAssembly {
                 Module: Module, Instance: Instance,
                 CompileError: CompileError, LinkError: LinkError, RuntimeError: RuntimeError,
                 validate: function (bytes) {
-                    try { compile(bytes); return true; } catch (e) { return false; }
+                    try { compile(bytes); return true; }
+                    catch (e) {
+                        if (e instanceof TypeError) throw e;
+                        return false;
+                    }
                 },
                 compile: function (bytes) {
                     return track(new Promise(function (resolve) { resolve(new Module(bytes)); }));
                 },
                 instantiate: function (input, imports) {
                     return track(new Promise(function (resolve) {
-                        if (modules.has(input)) return resolve(new Instance(input, imports));
+                        if (access(input)) return resolve(new Instance(input, imports));
                         const module = new Module(input);
                         resolve({ module: module, instance: new Instance(module, imports) });
                     }));

@@ -101,7 +101,6 @@ internal fun verifyBookSourceRequests(engine: CronetEngine): String {
 }
 
 private fun verifyBookSourceWasm(source: BookSource) {
-    // Return the array itself so Rhino's end-of-script microtask checkpoint fills the second slot.
     val results = source.evalJS(
         """
         (function () {
@@ -113,15 +112,14 @@ private fun verifyBookSourceWasm(source: BookSource) {
                 10,9,1,7,0,32,0,32,1,106,11
             ]);
             const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
-            const results = [String(instance.exports.add(19, 23))];
-            WebAssembly.instantiate(bytes).then(function (pair) {
-                results.push(String(pair.instance.exports.add(44, -2)));
+            const sync = instance.exports.add(19, 23);
+            return WebAssembly.instantiate(bytes).then(function (pair) {
+                return sync + "|" + pair.instance.exports.add(44, -2);
             });
-            return results;
         })()
         """.trimIndent()
     )
-    check(results is List<*> && results.toList() == listOf("42", "42")) {
+    check(results == "42|42") {
         "Unexpected WebAssembly results from book source: $results"
     }
 }

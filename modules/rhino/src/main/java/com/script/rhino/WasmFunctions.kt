@@ -132,7 +132,12 @@ internal object WasmFunctions {
                     val arg = args.getOrElse(i) { Undefined.instance }
                     when (params[i]) {
                         ValType.I32 -> ScriptRuntime.toInt32(arg).toLong()
-                        ValType.I64 -> ScriptRuntime.toBigInt(arg).toLong()
+                        ValType.I64 -> {
+                            if (arg is Number && arg !is BigInteger) {
+                                throw ScriptRuntime.typeError("WebAssembly i64 requires BigInt")
+                            }
+                            ScriptRuntime.toBigInt(arg).toLong()
+                        }
                         ValType.F32 -> Value.floatToLong(Context.toNumber(arg).toFloat())
                         ValType.F64 -> Value.doubleToLong(Context.toNumber(arg))
                         else -> throw ScriptRuntime.typeError("Unsupported WebAssembly parameter")
@@ -144,7 +149,7 @@ internal object WasmFunctions {
                         check(usable) { "WebAssembly instance stopped after a trap" }
                         usable = false
                         remaining = MAX_STEPS
-                        fn.apply(*values).also { usable = true }
+                        (fn.apply(*values) ?: LongArray(0)).also { usable = true }
                     }
                 }
                 fun result(i: Int): Any = when (results[i]) {
