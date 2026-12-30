@@ -1364,6 +1364,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             R.id.menu_edit_content -> ContentEditDialog.newInstance()?.let {
                 showDialogFragment(it)
             }
+            R.id.menu_ai_proofread -> AiProofreadDialog.newInstance()?.let {
+                showDialogFragment(it)
+            }
             R.id.menu_reimport_source -> viewModel.prepareSourceReimport()
             R.id.menu_similarity_filter -> openSimilarityFilterFromReader()
             R.id.menu_update_toc -> ReadBook.book?.let {

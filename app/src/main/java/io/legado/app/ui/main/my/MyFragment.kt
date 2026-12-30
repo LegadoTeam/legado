@@ -16,6 +16,7 @@ import io.legado.app.base.BaseFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.FragmentMyConfigBinding
+import io.legado.app.help.ai.AiProofreadConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.lib.dialogs.selector
@@ -32,6 +33,7 @@ import io.legado.app.ui.autoTask.AutoTaskActivity
 import io.legado.app.ui.book.bookmark.AllBookmarkActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.book.toc.rule.TxtTocRuleActivity
+import io.legado.app.ui.config.AiProofreadConfigDialog
 import io.legado.app.ui.config.ConfigActivity
 import io.legado.app.ui.config.ConfigTag
 import io.legado.app.ui.dict.rule.DictRuleActivity
@@ -43,6 +45,7 @@ import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.observeEventSticky
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.putPrefBoolean
+import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showHelp
@@ -208,6 +211,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                     }
                 }
             }
+            findPreference<Preference>(PreferKey.aiProofread)?.summary = AiProofreadConfig.summary
             findPreference<NameListPreference>(PreferKey.themeMode)?.let {
                 it.setOnPreferenceChangeListener { _, _ ->
                     view?.post { ThemeConfig.applyDayNight(requireContext()) }
@@ -225,6 +229,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
             super.onResume()
             preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
             refreshCustomization(preferenceManager.sharedPreferences)
+            findPreference<Preference>(PreferKey.aiProofread)?.summary = AiProofreadConfig.summary
         }
 
         override fun onPause() {
@@ -247,6 +252,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                     }
                 }
 
+                PreferKey.aiProofread -> listView.post {
+                    findPreference<Preference>(PreferKey.aiProofread)?.summary = AiProofreadConfig.summary
+                }
                 "recordLog" -> LogUtils.upLevel()
             }
         }
@@ -256,6 +264,7 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
                 "myMore" -> openMore.launch(
                     Intent(requireContext(), ConfigActivity::class.java).putExtra("configTag", ConfigTag.MY_MORE)
                 )
+                PreferKey.aiProofread -> showDialogFragment<AiProofreadConfigDialog>()
                 "bookSourceManage" -> startActivity<BookSourceActivity>()
                 "autoTaskManage" -> startActivity<AutoTaskActivity>()
                 "replaceManage" -> startActivity<ReplaceRuleActivity>()

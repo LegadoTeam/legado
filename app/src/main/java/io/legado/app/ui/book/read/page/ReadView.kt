@@ -976,13 +976,13 @@ class ReadView(context: Context, attrs: AttributeSet) :
         if (!dragSeek.isActive) return
         val target = aloudTarget
         val chapter = target?.let { cachedAloudChapter(it.chapter) }
-        val paragraph = if (!cancelled && chapter?.isCompleted == true && target != null)
+        val paragraph = if (!cancelled && chapter?.isCompleted == true)
             chapter.getParagraphs(false).firstOrNull {
             it.realNum == target.paragraph && it.text.isNotBlank()
         } else null
         // A paragraph spanning pages must not pull a completed edge turn back to the previous page.
         val firstVisiblePosition = aloudTargets.filter {
-            it.chapter == target?.chapter && it.paragraph == target?.paragraph
+            it.chapter == target?.chapter && it.paragraph == target.paragraph
         }.minOfOrNull { it.position } ?: paragraph?.chapterPosition ?: 0
         val seekPosition = ReadAloudDragSeekSession.seekPosition(
             paragraph?.chapterPosition ?: 0, firstVisiblePosition, aloudPreviewTurned)
@@ -1040,7 +1040,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * 长按选择
      */
     private fun onLongPress() {
-        kotlin.runCatching {
+        try {
             curPage.longPress(startX, startY) { textPos: TextPos ->
                 resetPullBookmarkGesture()
                 isTextSelected = true
@@ -1123,6 +1123,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
                 curPage.selectStartMoveIndex(startPos)
                 curPage.selectEndMoveIndex(endPos)
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -1284,7 +1285,12 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
     @RequiresApi(Build.VERSION_CODES.P)
     private class SelectionMagnifierApi28(view: ReadView) {
-        private val magnifier = Magnifier(view)
+        private val magnifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Magnifier.Builder(view).build()
+        } else {
+            @Suppress("DEPRECATION")
+            Magnifier(view)
+        }
 
         fun show(x: Float, y: Float) = magnifier.show(x, y)
 

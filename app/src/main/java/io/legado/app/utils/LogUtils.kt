@@ -110,7 +110,7 @@ object LogUtils {
     fun logDeviceInfo() {
         d("DeviceInfo") {
             buildString {
-                kotlin.runCatching {
+                try {
                     //获取系统信息
                     append("MANUFACTURER=").append(Build.MANUFACTURER).append("\n")
                     append("BRAND=").append(Build.BRAND).append("\n")
@@ -130,6 +130,7 @@ object LogUtils {
                         append("versionName=").append(it.versionName).append("\n")
                         append("versionCode=").append(it.versionCode).append("\n")
                     }
+                } catch (_: Throwable) {
                 }
             }
         }

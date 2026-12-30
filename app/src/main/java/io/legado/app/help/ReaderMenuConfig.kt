@@ -38,6 +38,7 @@ data class ReaderMenuConfig(
             "bookmark",
             "highlightRule",
             "editContent",
+            "aiProofread",
             "pageAnim",
             "getProgress",
             "coverProgress",

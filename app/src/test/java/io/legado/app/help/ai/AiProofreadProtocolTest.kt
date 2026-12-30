@@ -1,0 +1,317 @@
+package io.legado.app.help.ai
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiProofreadProtocolTest {
+
+    @Test
+    fun normalizeChatCompletionsUrlHandlesBaseAndFullPaths() {
+        assertEquals(
+            "https://example.com/v1/chat/completions",
+            AiProofreadProtocol.normalizeChatCompletionsUrl("https://example.com")
+        )
+        assertEquals(
+            "https://example.com/v1/chat/completions",
+            AiProofreadProtocol.normalizeChatCompletionsUrl("https://example.com/v1/")
+        )
+        assertEquals(
+            "https://example.com/v1/chat/completions",
+            AiProofreadProtocol.normalizeChatCompletionsUrl("https://example.com/v1/chat/completions")
+        )
+    }
+
+    @Test
+    fun buildUserPromptIncludesContextEntitiesMemoAndPreviousChapters() {
+        val context = BookProofreadContext(
+            bookUrl = "book://1",
+            bookName = "青云志",
+            characters = listOf("林清风：青云宗外门弟子"),
+            relationships = listOf("林清风与苏晚晴：同门师姐弟"),
+            locations = listOf("落霞谷：青云宗后山禁地"),
+            items = listOf("玄铁重剑：林清风佩剑"),
+            plotSummary = "林清风在落霞谷偶得残卷。",
+        )
+        val prompt = AiProofreadProtocol.buildUserPrompt(
+            bookName = "青云志",
+            author = "佚名",
+            chapterTitle = "第十章 误入禁地",
+            chapterContent = "林青风握紧玄铁重建，望向落霞古。",
+            bookContext = context,
+            bookMemo = "注意主角名为林清风，非林青风。",
+            previousChapters = listOf(
+                PreviousChapterExcerpt(8, "第九章 山谷风声", "林清风告别苏晚晴，独自踏入落霞谷。")
+            ),
+        )
+        assertTrue(prompt.contains("林清风：青云宗外门弟子"))
+        assertTrue(prompt.contains("林清风与苏晚晴：同门师姐弟"))
+        assertTrue(prompt.contains("落霞谷：青云宗后山禁地"))
+        assertTrue(prompt.contains("玄铁重剑：林清风佩剑"))
+        assertTrue(prompt.contains("读者书籍备忘录"))
+        assertTrue(prompt.contains("第九章 山谷风声"))
+        assertTrue(prompt.contains("林青风握紧玄铁重建"))
+    }
+
+    @Test
+    fun parseResponseExtractsProofreadContentSummaryThinkingAndContextDelta() {
+        val raw = """
+            <think>检查人名与地名一致性...</think>
+            ${AiProofreadProtocol.CONTENT_START}
+            林清风握紧玄铁重剑，望向落霞谷深处。
+            他低声道：“师姐，前面有埋伏。”
+            ${AiProofreadProtocol.CONTENT_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            - [错字] “林青风” -> “林清风”
+            - [错字] “玄铁重建” -> “玄铁重剑”
+            - [错字] “落霞古” -> “落霞谷”
+            ${AiProofreadProtocol.SUMMARY_END}
+            ${AiProofreadProtocol.CONTEXT_START}
+            {
+              "characters": ["林清风：青云宗弟子，持玄铁重剑"],
+              "relationships": ["林清风与苏晚晴：师姐弟"],
+              "locations": ["落霞谷：存在埋伏的山谷"],
+              "items": ["玄铁重剑：林清风的佩剑"],
+              "plotSummary": "林清风在落霞谷发现埋伏并提醒师姐。"
+            }
+            ${AiProofreadProtocol.CONTEXT_END}
+        """.trimIndent()
+
+        val parsed = AiProofreadProtocol.parseResponse(raw, "fallback", extraThinking = "先核对人名")
+        assertEquals(
+            "林清风握紧玄铁重剑，望向落霞谷深处。\n他低声道：“师姐，前面有埋伏。”",
+            parsed.proofreadContent
+        )
+        assertTrue(parsed.changeSummary.contains("林青风"))
+        assertTrue(parsed.thinkingContent.contains("先核对人名"))
+        assertTrue(parsed.thinkingContent.contains("检查人名与地名一致性"))
+        assertEquals(1, parsed.contextDelta.characters.size)
+        assertEquals(1, parsed.contextDelta.items.size)
+        assertTrue(parsed.contextDelta.plotSummary.contains("埋伏"))
+    }
+
+    @Test
+    fun parseResponseFallsBackGracefullyWithoutMarkers() {
+        val raw = "```\n这是一段没有标记的纯文本校对结果。\n```"
+        val parsed = AiProofreadProtocol.parseResponse(raw, "原文")
+        assertEquals("这是一段没有标记的纯文本校对结果。", parsed.proofreadContent)
+        assertTrue(parsed.contextDelta.isEmpty())
+    }
+
+    @Test
+    fun bookContextMergeDeduplicatesByEntityHeadAndKeepsRicherDescription() {
+        val base = BookProofreadContext(
+            bookUrl = "book://1",
+            bookName = "测试",
+            characters = listOf("林清风：弟子"),
+            locations = listOf("落霞谷"),
+        )
+        val merged = base.merge(
+            BookContextDelta(
+                characters = listOf("林清风：青云宗外门弟子，佩玄铁重剑", "苏晚晴：内门师姐"),
+                locations = listOf("落霞谷：青云宗后山禁地"),
+                items = listOf("玄铁重剑：重剑"),
+                plotSummary = "二人进入山谷。",
+            ),
+            chapterIndex = 10,
+            now = 123456L,
+        )
+        assertEquals(2, merged.characters.size)
+        assertEquals("林清风：青云宗外门弟子，佩玄铁重剑", merged.characters[0])
+        assertEquals(1, merged.locations.size)
+        assertEquals("落霞谷：青云宗后山禁地", merged.locations[0])
+        assertEquals(10, merged.lastUpdatedChapterIndex)
+    }
+
+    @Test
+    fun splitChapterIntoChunksPreservesParagraphBoundaries() {
+        val p1 = "甲".repeat(50)
+        val p2 = "乙".repeat(50)
+        val p3 = "丙".repeat(50)
+        val chunks = AiProofreadProtocol.splitChapterIntoChunks("$p1\n$p2\n$p3", maxChunkChars = 110)
+        assertEquals(2, chunks.size)
+        assertEquals("$p1\n$p2", chunks[0])
+        assertEquals(p3, chunks[1])
+    }
+
+    @Test
+    fun buildPayloadSupportsMultiTierDisableThinkingAndNoThinkSuffix() {
+        val baseSettings = AiProofreadSettings(
+            apiUrl = "https://example.com/v1/chat/completions",
+            apiKey = "",
+            model = "demo-model",
+            previousChapterCount = 2,
+            maxContextChars = 4000,
+            timeoutSeconds = 60,
+            temperature = 0.2f,
+            autoExtractContext = true,
+            disableThinking = true,
+            customPrompt = "",
+        )
+        val fullPayload = AiProofreadClient.buildPayload(baseSettings, "sys", "usr", ThinkingDisableMode.FULL)
+        assertEquals(false, fullPayload.get("enable_thinking").asBoolean)
+        assertEquals(false, fullPayload.get("think").asBoolean)
+        assertEquals("none", fullPayload.get("reasoning_effort").asString)
+        assertEquals(false, fullPayload.getAsJsonObject("chat_template_kwargs").get("enable_thinking").asBoolean)
+        assertEquals("disabled", fullPayload.getAsJsonObject("thinking").get("type").asString)
+        assertTrue(fullPayload.getAsJsonArray("messages")[1].asJsonObject.get("content").asString.endsWith("/no_think"))
+
+        val chatTemplateOnly = AiProofreadClient.buildPayload(
+            baseSettings,
+            "sys",
+            "usr",
+            ThinkingDisableMode.CHAT_TEMPLATE_ONLY,
+        )
+        assertEquals(false, chatTemplateOnly.has("thinking"))
+        assertEquals(false, chatTemplateOnly.getAsJsonObject("chat_template_kwargs").get("enable_thinking").asBoolean)
+
+        val enabledPayload = AiProofreadClient.buildPayload(
+            baseSettings.copy(disableThinking = false),
+            "sys",
+            "usr",
+        )
+        assertEquals(false, enabledPayload.has("enable_thinking"))
+        assertEquals(false, enabledPayload.has("chat_template_kwargs"))
+        assertEquals("usr", enabledPayload.getAsJsonArray("messages")[1].asJsonObject.get("content").asString)
+    }
+
+    @Test
+    fun extractAssistantResultCapturesReasoningContent() {
+        val json = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "content": "校对正文",
+                    "reasoning_content": "先检查人物称呼"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val result = AiProofreadClient.extractAssistantResult(json)
+        assertEquals("校对正文", result.content)
+        assertEquals("先检查人物称呼", result.reasoningContent)
+    }
+
+    @Test
+    fun isUnsupportedThinkingErrorDetectsUnknownField400Bodies() {
+        assertTrue(AiProofreadClient.isUnsupportedThinkingError("""{"error":{"message":"Unknown parameter: 'enable_thinking'"}}"""))
+        assertTrue(AiProofreadClient.isUnsupportedThinkingError("""{"error":{"message":"Extra inputs are not permitted: chat_template_kwargs"}}"""))
+        assertEquals(false, AiProofreadClient.isUnsupportedThinkingError("""{"error":{"message":"Invalid API key"}}"""))
+    }
+
+    @Test
+    fun bookContextTracksProofreadChaptersWithoutDuplicates() {
+        val initial = BookProofreadContext(bookUrl = "book://2", bookName = "测试书")
+        assertEquals(false, initial.isChapterProofread(5))
+
+        val marked = initial.markChapterProofread(5, now = 100L)
+            .markChapterProofread(3, now = 200L)
+            .markChapterProofread(5, now = 300L)
+
+        assertTrue(marked.isChapterProofread(3))
+        assertTrue(marked.isChapterProofread(5))
+        assertEquals(listOf(3, 5), marked.proofreadChapterIndices)
+
+        val restored = BookProofreadContext.fromJsonString(marked.toJsonString())
+        assertEquals(listOf(3, 5), restored.proofreadChapterIndices)
+        assertTrue(restored.isChapterProofread(5))
+
+        // 模拟 R8/旧版 JSON 中数字带小数点的场景，确保不会抛出 Double cannot be cast to Integer
+        val legacyJson = """{"bookUrl":"book://2","proofreadChapterIndices":[418.0,419],"lastUpdatedChapterIndex":419}"""
+        val legacyRestored = BookProofreadContext.fromJsonString(legacyJson)
+        assertEquals(listOf(418, 419), legacyRestored.proofreadChapterIndices)
+        assertEquals(listOf(418, 419, 420), legacyRestored.markChapterProofread(420).proofreadChapterIndices)
+    }
+
+    @Test
+    fun providersJsonRoundTripAndModelsEndpointWork() {
+        val list = listOf(
+            AiProofreadProvider(
+                id = "p1",
+                name = "本地模型",
+                apiUrl = "https://example.com/v1/chat/completions",
+                apiKey = "",
+                model = "qwen-demo",
+                timeoutSeconds = 120,
+                disableThinking = true,
+            ),
+            AiProofreadProvider(
+                id = "p2",
+                name = "云端备用",
+                apiUrl = "https://example.org/v1/chat/completions",
+                apiKey = "sk-test",
+                model = "demo-chat",
+                timeoutSeconds = 60,
+                disableThinking = false,
+            ),
+        )
+        val json = AiProofreadConfig.serializeProvidersJson(list)
+        val parsed = AiProofreadConfig.parseProvidersJson(json)
+        assertEquals(2, parsed.size)
+        assertEquals("本地模型", parsed[0].name)
+        assertEquals(120, parsed[0].timeoutSeconds)
+        assertEquals("sk-test", parsed[1].apiKey)
+        assertEquals(false, parsed[1].disableThinking)
+
+        assertEquals(
+            "https://example.com/v1/models",
+            AiProofreadProtocol.normalizeModelsUrl("https://example.com/v1/chat/completions")
+        )
+        assertEquals(
+            "https://example.com/v1/models",
+            AiProofreadProtocol.normalizeModelsUrl("https://example.com")
+        )
+        assertEquals(
+            listOf("alpha", "beta"),
+            AiProofreadClient.extractModelIds("""{"data":[{"id":"beta"},{"id":"alpha"},{"id":"alpha"}]}""")
+        )
+
+        val (deltaContent, deltaThinking) = AiProofreadClient.parseSseDelta(
+            """{"choices":[{"delta":{"content":"林清风","reasoning_content":"核对人名"}}]}"""
+        )
+        assertEquals("林清风", deltaContent)
+        assertEquals("核对人名", deltaThinking)
+    }
+
+    @Test
+    fun truncationDetectionAndLocalDiffDetailsWork() {
+        val original = "林青风走入落霞古，心中暗道不好。".repeat(20)
+        val truncatedRaw = "${AiProofreadProtocol.CONTENT_START}\n${"林清风走入落霞谷。".repeat(5)}"
+        val parsed = AiProofreadProtocol.parseResponse(truncatedRaw, original)
+        assertTrue(parsed.wasTruncated)
+        assertTrue(AiProofreadProtocol.isLikelyTruncated(original, parsed))
+
+        val diffText = AiProofreadProtocol.buildLocalDiffDetails(
+            original = "林青风推开石门。\n他望向落霞古。",
+            proofread = "林清风推开石门。\n他望向落霞谷。",
+        )
+        assertTrue(diffText.contains("林青风"))
+        assertTrue(diffText.contains("林清风"))
+        assertTrue(diffText.contains("落霞古"))
+        assertTrue(diffText.contains("落霞谷"))
+    }
+
+    @Test
+    fun bookContextUsesLruRetentionAndPrioritizesChapterMentionedEntities() {
+        val merged = BookProofreadContext.mergeDistinctItems(
+            existing = listOf("主角林长珩：核心人物", "路人甲：一次性配角", "路人乙：一次性配角"),
+            incoming = listOf("主角林长珩：核心人物，已结丹", "新角色丙：新出场"),
+            maxCount = 3,
+        )
+        assertEquals(3, merged.size)
+        assertTrue(merged.any { it.startsWith("主角林长珩") })
+        assertTrue(merged.any { it.startsWith("新角色丙") })
+        assertEquals(false, merged.any { it.startsWith("路人甲") })
+
+        val largeChars = (1..60).map { idx -> "角色$idx：第$idx 号人物" }
+        val ctx = BookProofreadContext(
+            bookUrl = "book://3",
+            bookName = "长篇测试",
+            characters = largeChars,
+        )
+        val promptText = ctx.toPromptTextForChapter("本章中，角色1 突然现身相助。")
+        assertTrue(promptText.contains("角色1：第1 号人物"))
+    }
+}

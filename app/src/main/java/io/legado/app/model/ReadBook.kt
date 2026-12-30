@@ -1847,6 +1847,12 @@ object ReadBook : CoroutineScope by MainScope() {
             }
 
             publishTextChapterReady(book, textChapter, contentToken)
+            if (!content.failed && chapter.index == durChapterIndex) {
+                io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(
+                    book.bookUrl,
+                    chapter.index,
+                )
+            }
             return@async
         }.onError {
             if (it is CancellationException) {

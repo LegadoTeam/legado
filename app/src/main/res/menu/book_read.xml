@@ -60,6 +60,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_ai_proofread"
+        android:title="@string/ai_proofread"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_page_anim"
         android:title="@string/book_page_anim"
         app:showAsAction="never" />

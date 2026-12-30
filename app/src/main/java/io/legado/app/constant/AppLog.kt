@@ -33,11 +33,15 @@ object AppLog {
             LogUtils.d("AppLog", "$message\n${throwable.stackTraceToString()}")
         }
         mLogs.add(0, Triple(System.currentTimeMillis(), message, throwable))
-        runCatching { postEvent(EventBus.APP_LOG_UPDATED, true) }
+        try {
+            postEvent(EventBus.APP_LOG_UPDATED, true)
+        } catch (_: Throwable) {
+        }
         if (BuildConfig.DEBUG) {
-            runCatching {
+            try {
                 val stackTrace = Thread.currentThread().stackTrace
                 Log.e(stackTrace[3].className, message, throwable)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -52,11 +56,15 @@ object AppLog {
             mLogs.removeLastOrNull()
         }
         mLogs.add(0, Triple(System.currentTimeMillis(), message, throwable))
-        runCatching { postEvent(EventBus.APP_LOG_UPDATED, true) }
+        try {
+            postEvent(EventBus.APP_LOG_UPDATED, true)
+        } catch (_: Throwable) {
+        }
         if (BuildConfig.DEBUG) {
-            runCatching {
+            try {
                 val stackTrace = Thread.currentThread().stackTrace
                 Log.e(stackTrace[3].className, message, throwable)
+            } catch (_: Throwable) {
             }
         }
     }
