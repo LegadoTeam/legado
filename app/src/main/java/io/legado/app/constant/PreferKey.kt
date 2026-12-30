@@ -297,6 +297,8 @@ object PreferKey {
     const val disableMangaScale = "disableMangaScale"
     const val mangaLongClickSaveImage = "mangaLongClickSaveImage"
     const val disableMangaPageAnim = "disableMangaPageAnim"
+    const val mangaPageAnim = "mangaPageAnim"
+    const val mangaIReaderPrefix = "mangaIReader."
     const val paddingDisplayCutouts = "paddingDisplayCutouts"
     const val autoCheckNewBackup = "autoCheckNewBackup"
     const val autoBackup = "autoBackup"

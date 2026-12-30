@@ -369,7 +369,9 @@ object Backup {
             if (!File(it).exists()) preferenceSnapshot[PreferKey.coverFont] = ""
         }
         writePreferenceSnapshot(appCtx, backupPath, "config") {
-            if (!lanTransfer) {
+            if (lanTransfer) {
+                putBoolean(BackupConfig.lanReadConfigFilteredKey, BackupConfig.ignoreReadConfig)
+            } else {
                 putString(BackupConfig.ignoreConfigBackupKey, BackupConfig.ignoreSelectionJson())
             }
             putInt("readRecordSort", LocalConfig.getInt("readRecordSort", 0))
