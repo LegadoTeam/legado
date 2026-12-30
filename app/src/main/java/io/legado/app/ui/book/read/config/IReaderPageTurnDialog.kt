@@ -17,13 +17,17 @@ import io.legado.app.base.BasePrefDialogFragment
 import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.IReaderPageTurnOptions
+import io.legado.app.help.config.MangaIReaderPreferences
 import io.legado.app.help.config.normalizeIReaderPageTurnPreferences
 import io.legado.app.lib.eink.IReaderDisplaySettings
 import io.legado.app.lib.eink.IReaderPageTurnEffect
 import io.legado.app.lib.prefs.fragment.PreferenceFragment
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.manga.ReadMangaActivity
 import io.legado.app.ui.book.read.BaseReadBookActivity
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.sendToClip
 
@@ -68,9 +72,15 @@ class IReaderPageTurnDialog : BasePrefDialogFragment() {
     class EffectPreferences : PreferenceFragment(), SharedPreferences.OnSharedPreferenceChangeListener {
 
         private var displaySettings: IReaderDisplaySettings.Snapshot? = null
+        private var manga: MangaIReaderPreferences? = null
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            preferenceManager.sharedPreferences?.let(::normalizeIReaderPageTurnPreferences)
+            if (activity is ReadMangaActivity) {
+                manga = MangaIReaderPreferences(requireContext().defaultSharedPreferences)
+                preferenceManager.preferenceDataStore = manga
+            } else {
+                preferenceManager.sharedPreferences?.let(::normalizeIReaderPageTurnPreferences)
+            }
             setPreferencesFromResource(R.xml.pref_config_ireader_page_turn, rootKey)
             findPreference<Preference>(PreferKey.iReaderPageTurnEffect)?.setOnPreferenceChangeListener { _, value ->
                 val effect = (value as? String)?.toIntOrNull()
@@ -114,11 +124,13 @@ class IReaderPageTurnDialog : BasePrefDialogFragment() {
                     appendLine("firmware=${Build.DISPLAY}")
                     appendLine("capability=${IReaderPageTurnEffect.capability()}")
                     appendLine("failure=${IReaderPageTurnEffect.failureReason().orEmpty()}")
-                    appendLine("eink=${AppConfig.isEInkMode} pagination=${ReadBook.pageAnim()}")
-                    appendLine("effect=${AppConfig.iReaderPageTurnEffect} speed=${AppConfig.iReaderPageTurnSpeed}")
-                    appendLine("reverse=${AppConfig.iReaderPageTurnReverse}")
-                    appendLine("reverseLandscape=${AppConfig.iReaderPageTurnReverseLandscape}")
-                    appendLine("refreshInterval=${AppConfig.iReaderPageTurnRefreshInterval}")
+                    val pagination = if (manga != null) "manga" else ReadBook.pageAnim().toString()
+                    val options = manga?.options() ?: IReaderPageTurnOptions.text()
+                    appendLine("eink=${AppConfig.isEInkMode} pagination=$pagination")
+                    appendLine("effect=${options.effect} speed=${options.speed}")
+                    appendLine("reverse=${options.reverse}")
+                    appendLine("reverseLandscape=${options.reverseLandscape}")
+                    appendLine("refreshInterval=${options.refreshInterval}")
                     appendLine("display.readRefreshPattern=${settings.readRefreshPattern}")
                     appendLine("display.postMode=${settings.refreshMode}")
                     appendLine("display.waveform=${settings.waveform}")
@@ -146,7 +158,8 @@ class IReaderPageTurnDialog : BasePrefDialogFragment() {
             val status = when {
                 capability == IReaderPageTurnEffect.Capability.FAILED -> getString(R.string.ireader_page_turn_failed)
                 !available -> getString(R.string.ireader_page_turn_unavailable)
-                ReadBook.pageAnim() != PageAnim.ireaderPageAnim -> getString(R.string.ireader_page_turn_not_selected)
+                manga == null && ReadBook.pageAnim() != PageAnim.ireaderPageAnim ->
+                    getString(R.string.ireader_page_turn_not_selected)
                 displaySettings?.effectSupportedBySystemMode == false ->
                     getString(R.string.ireader_page_turn_mode_unsupported)
                 else -> null

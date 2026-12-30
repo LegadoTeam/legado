@@ -30,6 +30,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.BookType
+import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -1167,6 +1168,161 @@ class BackupOptionsTest {
         assertEquals(false, BackupConfig.ignoreConfig["readConfig"])
         assertEquals(false, BackupConfig.ignoreConfig["coverConfig"])
         assertEquals(local, preferences.all.filterKeys { it in local })
+    }
+
+    @Test fun excludedMangaAnimationKeepsBothLocalStorageFormats() = runBlocking(Dispatchers.IO) {
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        BackupConfig.ignoreConfig["readConfig"] = true
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putBoolean(reverse, false).commit()
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+        ZipFile(archive).use { zip ->
+            val xml = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+            assertTrue(xml.contains(BackupConfig.ignoreConfigBackupKey))
+            assertFalse(xml.contains(BackupConfig.lanReadConfigFilteredKey))
+            for (key in listOf(PreferKey.mangaPageAnim, PreferKey.disableMangaPageAnim, reverse)) {
+                assertFalse(xml.contains(key))
+            }
+        }
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        for (legacy in listOf(false, true)) {
+            preferences.edit().remove(PreferKey.mangaPageAnim).remove(PreferKey.disableMangaPageAnim)
+                .putBoolean(reverse, true).apply {
+                    if (legacy) putBoolean(PreferKey.disableMangaPageAnim, true)
+                    else putInt(PreferKey.mangaPageAnim, PageAnim.noAnim)
+                }.commit()
+            Restore.restoreOrThrow(context, archive.toUri())
+            assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+            assertEquals(legacy, preferences.contains(PreferKey.disableMangaPageAnim))
+            assertEquals(!legacy, preferences.contains(PreferKey.mangaPageAnim))
+            assertTrue(preferences.getBoolean(reverse, false))
+        }
+    }
+
+    @Test fun lanTransferKeepsLegacyNoAnimationWithAndWithoutReadFilter() = runBlocking(Dispatchers.IO) {
+        val legacy = PreferKey.disableMangaPageAnim
+        val marker = BackupConfig.lanReadConfigFilteredKey
+        for (filtered in listOf(true, false)) {
+            preferences.edit().remove(PreferKey.mangaPageAnim).putBoolean(legacy, true).commit()
+            BackupConfig.ignoreConfig["readConfig"] = filtered
+            val archive = Backup.backupForLanTransferLocked(context)
+            try {
+                ZipFile(archive).use { zip ->
+                    zip.getInputStream(zip.getEntry("config.xml")).use { input ->
+                        File(directory, "config.xml").outputStream().use { input.copyTo(it) }
+                    }
+                }
+                val config = checkNotNull(readPreferenceSnapshot(context, directory.path, "config"))
+                assertEquals(filtered, config[marker])
+                assertFalse(BackupConfig.ignoreConfigBackupKey in config)
+                assertFalse(PreferKey.mangaPageAnim in config)
+                assertEquals(!filtered, legacy in config)
+
+                BackupConfig.ignoreConfig.remove("readConfig")
+                assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+                Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+                assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+                assertTrue(preferences.getBoolean(legacy, false))
+                assertFalse(preferences.contains(marker))
+                assertFalse("readConfig" in BackupConfig.ignoreConfig)
+            } finally {
+                archive.parentFile!!.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun lanReadFilterOnlyAffectsMissingMangaAnimationSettings() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "lan-settings")
+        val marker = BackupConfig.lanReadConfigFilteredKey
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        writePreferenceSnapshot(context, source.path, "config") {
+            putBoolean(marker, true)
+            putBoolean(PreferKey.disableMangaPageAnim, true)
+        }
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        preferences.edit().putBoolean(reverse, true)
+            .putBoolean(PreferKey.mangaRightToLeft, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true).commit()
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
+        assertTrue(preferences.getBoolean(reverse, false))
+        assertFalse(AppConfig.mangaRightToLeft)
+        assertFalse(AppConfig.showReadTitleChapterNameOnly)
+
+        writePreferenceSnapshot(context, source.path, "config") { putBoolean(marker, true) }
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true}""")
+        }
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+    }
+
+    @Test fun mangaAnimationRestoresExplicitValuesAndUnsetDefaultsUnlessIgnored() = runBlocking(Dispatchers.IO) {
+        val prefix = PreferKey.mangaIReaderPrefix
+        val effect = prefix + PreferKey.iReaderPageTurnEffect
+        val reverse = prefix + PreferKey.iReaderPageTurnReverse
+        BackupConfig.ignoreConfig["readConfig"] = false
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putString(effect, "2").remove(reverse).commit()
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        preferences.edit().putString(effect, "1").putBoolean(reverse, true).commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertEquals("1", preferences.getString(effect, null))
+        assertTrue(preferences.getBoolean(reverse, false))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertEquals("2", preferences.getString(effect, null))
+        assertFalse(preferences.getBoolean(reverse, false))
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+    }
+
+    @Test fun legacyMangaSwitchOverridesLocalModeEvenWithSourceIgnoreRecord() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "legacy-manga")
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true}""")
+            putBoolean(PreferKey.disableMangaPageAnim, true)
+        }
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putBoolean(reverse, true).commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        Restore.restoreLocked(source.path)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertTrue(preferences.getBoolean(reverse, false))
+
+        writePreferenceSnapshot(context, source.path, "config") {}
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
     }
 
     @Test fun onlyExplicitlyFilteredMissingSettingsSkipLegacyDefaults() = runBlocking(Dispatchers.IO) {
