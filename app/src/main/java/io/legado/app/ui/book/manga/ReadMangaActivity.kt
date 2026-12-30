@@ -31,6 +31,7 @@ import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.PageAnim
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
@@ -41,8 +42,10 @@ import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.effectiveMangaPageAnim
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.lib.eink.IReaderPageTurnEffect
 import io.legado.app.model.ReadManga
 import io.legado.app.model.localBook.PdfFile
 import io.legado.app.receiver.NetworkChangedListener
@@ -57,9 +60,11 @@ import io.legado.app.ui.book.manga.entities.BaseMangaPage
 import io.legado.app.ui.book.manga.entities.MangaPage
 import io.legado.app.ui.book.manga.recyclerview.MangaAdapter
 import io.legado.app.ui.book.manga.recyclerview.MangaLayoutManager
+import io.legado.app.ui.book.manga.recyclerview.MangaPageTurn
 import io.legado.app.ui.book.manga.recyclerview.ScrollTimer
 import io.legado.app.ui.book.read.MangaMenu
 import io.legado.app.ui.book.read.ReadBookActivity.Companion.RESULT_DELETED
+import io.legado.app.ui.book.read.config.IReaderPageTurnDialog
 import io.legado.app.ui.book.read.showBookDownloadDialog
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.file.HandleFileContract
@@ -109,6 +114,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     private val mLabelBuilder by lazy { StringBuilder() }
 
     private var mMenu: Menu? = null
+    private var pageAnim = PageAnim.scrollPageAnim
 
     private var mRecyclerViewPreloader: RecyclerViewPreloader<Any>? = null
 
@@ -218,6 +224,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             enableMangaEInk(AppConfig.enableMangaEInk, AppConfig.mangaEInkThreshold)
             enableGray(AppConfig.enableMangaGray)
         }
+        applyPageAnim(AppConfig.mangaPageAnim)
         setHorizontalScroll(AppConfig.enableMangaHorizontalScroll)
         binding.recyclerView.run {
             adapter = mAdapter
@@ -405,6 +412,9 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     override fun onResume() {
         super.onResume()
+        if (binding.recyclerView.nativePageTurn != null && !IReaderPageTurnEffect.isAvailable()) {
+            onNativeTurnFailure()
+        }
         ReadManga.readStartTime = System.currentTimeMillis()
         networkChangedListener.register()
         networkChangedListener.onNetworkChanged = {
@@ -422,6 +432,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun onPause() {
+        binding.recyclerView.nativePageTurn?.cancel()
         super.onPause()
         ReadManga.upReadTime()
         if (ReadManga.inBookshelf) {
@@ -632,8 +643,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
             R.id.menu_enable_horizontal_scroll -> {
                 item.isChecked = !item.isChecked
                 AppConfig.enableMangaHorizontalScroll = item.isChecked
-                mMenu?.findItem(R.id.menu_disable_horizontal_page_snap)?.isVisible =
-                    item.isChecked && !AppConfig.disableMangaPageAnim
+                mMenu?.let(::updatePageSnapMenu)
                 mMenu?.findItem(R.id.menu_manga_right_to_left)?.isVisible = item.isChecked
                 setHorizontalScroll(item.isChecked)
                 mAdapter.notifyDataSetChanged()
@@ -686,13 +696,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                 updatePageSnap()
             }
 
-            R.id.menu_disable_manga_page_anim -> {
-                item.isChecked = !item.isChecked
-                mMenu?.findItem(R.id.menu_disable_horizontal_page_snap)?.isVisible =
-                    AppConfig.enableMangaHorizontalScroll && !item.isChecked
-                AppConfig.disableMangaPageAnim = item.isChecked
-                updatePageSnap()
-            }
+            R.id.menu_page_anim -> showPageAnimConfig()
 
             R.id.menu_gray_manga -> {
                 item.isChecked = !item.isChecked
@@ -716,6 +720,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun upSystemUiVisibility(menuIsVisible: Boolean) {
+        if (menuIsVisible) binding.recyclerView.nativePageTurn?.cancel()
         toggleSystemBar(menuIsVisible)
         if (!menuIsVisible) {
             // Keep focus in touch mode so Android delivers the first page key after a gesture.
@@ -773,6 +778,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     private fun setHorizontalScroll(enable: Boolean) {
         val recycler = binding.recyclerView
+        recycler.nativePageTurn?.cancel()
         val anchor = recycler.currentPagePosition()
         val resumeAutoScroll = enableAutoScroll && !binding.mangaMenu.isVisible
         if (resumeAutoScroll) mScrollTimer.isEnabled = false
@@ -797,9 +803,49 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         }
     }
 
+    private fun showPageAnimConfig() {
+        val options = arrayListOf(
+            PageAnim.scrollPageAnim to R.string.page_anim_scroll,
+            PageAnim.noAnim to R.string.page_anim_none,
+        )
+        if (IReaderPageTurnEffect.isAvailable()) {
+            options.add(PageAnim.ireaderPageAnim to R.string.ireader_page_turn_option)
+        }
+        val labels = options.map { getString(it.second) }.toTypedArray()
+        alert(R.string.page_anim) {
+            singleChoiceItems(labels, options.indexOfFirst { it.first == pageAnim }) { dialog, index ->
+                dialog.dismiss()
+                val animation = options[index].first
+                AppConfig.mangaPageAnim = animation
+                if (animation != pageAnim) {
+                    applyPageAnim(animation)
+                    mMenu?.let(::updatePageSnapMenu)
+                    updatePageSnap()
+                }
+                if (pageAnim == PageAnim.ireaderPageAnim) showDialogFragment(IReaderPageTurnDialog())
+            }
+        }
+    }
+
+    private fun applyPageAnim(requested: Int) {
+        pageAnim = effectiveMangaPageAnim(requested, IReaderPageTurnEffect.isAvailable())
+        val recycler = binding.recyclerView
+        recycler.nativePageTurn = if (pageAnim == PageAnim.ireaderPageAnim) {
+            MangaPageTurn(recycler, mLayoutManager, mAdapter, ::onNativeTurnFailure) {
+                !loadingViewVisible && !binding.mangaMenu.isVisible && !enableAutoScroll
+            }
+        } else null
+    }
+
+    private fun onNativeTurnFailure() {
+        if (isDestroyed) return
+        applyPageAnim(PageAnim.scrollPageAnim)
+        toastOnUi(getString(R.string.ireader_page_turn_failed))
+    }
+
     private fun updatePageSnap() {
         val snap = AppConfig.enableMangaHorizontalScroll && !enableAutoScroll &&
-            !AppConfig.disableHorizontalPageSnap && !AppConfig.disableMangaPageAnim
+            !AppConfig.disableHorizontalPageSnap && pageAnim != PageAnim.noAnim
         mPagerSnapHelper.attachToRecyclerView(if (snap) binding.recyclerView else null)
     }
 
@@ -822,12 +868,16 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         }
         menu.findItem(R.id.menu_epaper_manga).isChecked = AppConfig.enableMangaEInk
         menu.findItem(R.id.menu_epaper_manga_setting).isVisible = AppConfig.enableMangaEInk
-        menu.findItem(R.id.menu_disable_horizontal_page_snap).run {
-            isVisible = AppConfig.enableMangaHorizontalScroll && !AppConfig.disableMangaPageAnim
-            isChecked = AppConfig.disableHorizontalPageSnap || AppConfig.disableMangaPageAnim
-        }
-        menu.findItem(R.id.menu_disable_manga_page_anim).isChecked = AppConfig.disableMangaPageAnim
+        updatePageSnapMenu(menu)
         menu.findItem(R.id.menu_gray_manga).isChecked = AppConfig.enableMangaGray
+    }
+
+    private fun updatePageSnapMenu(menu: Menu) {
+        val disableAnim = pageAnim == PageAnim.noAnim
+        menu.findItem(R.id.menu_disable_horizontal_page_snap).run {
+            isVisible = AppConfig.enableMangaHorizontalScroll && !disableAnim
+            isChecked = AppConfig.disableHorizontalPageSnap || disableAnim
+        }
     }
 
     private fun setDisableMangaScale(disable: Boolean) {
@@ -861,24 +911,22 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     private fun scrollPageTo(direction: Int) {
         if (loadingViewVisible) return
+        val recycler = binding.recyclerView
         var dx = 0
         var dy = 0
         if (AppConfig.enableMangaHorizontalScroll) {
             val physicalDirection = if (mLayoutManager.reverseLayout) -direction else direction
-            if (!binding.recyclerView.canScrollHorizontally(physicalDirection)) return
-            dx = binding.recyclerView.run {
-                width - paddingStart - paddingEnd
-            } * physicalDirection
+            if (!recycler.canScrollHorizontally(physicalDirection)) return
+            dx = (recycler.width - recycler.paddingStart - recycler.paddingEnd) * physicalDirection
         } else {
-            if (!binding.recyclerView.canScrollVertically(direction)) return
-            dy = binding.recyclerView.run {
-                height - paddingTop - paddingBottom
-            } * direction
+            if (!recycler.canScrollVertically(direction)) return
+            dy = (recycler.height - recycler.paddingTop - recycler.paddingBottom) * direction
         }
-        if (AppConfig.disableMangaPageAnim) {
-            binding.recyclerView.scrollBy(dx, dy)
-        } else {
-            binding.recyclerView.smoothScrollBy(dx, dy)
+        val pageTurn = recycler.nativePageTurn
+        when {
+            pageTurn != null -> pageTurn.scrollBy(dx, dy)
+            pageAnim == PageAnim.scrollPageAnim -> recycler.smoothScrollBy(dx, dy)
+            else -> recycler.scrollBy(dx, dy)
         }
     }
 

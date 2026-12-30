@@ -40,7 +40,11 @@ internal class NativePageTurnRefreshSession {
         // Once a draw occurs, its request cannot be credited to some later page.
         // Loading frames before arming are handled by NativePageTurnGate instead.
         if (frame != submission.frame) return
-        if (submission.fullRefresh) {
+        recordDraw(submission.fullRefresh)
+    }
+
+    fun recordDraw(fullRefresh: Boolean) {
+        if (fullRefresh) {
             turnsSinceFullRefresh = 0
         } else if (turnsSinceFullRefresh < Int.MAX_VALUE) {
             turnsSinceFullRefresh++

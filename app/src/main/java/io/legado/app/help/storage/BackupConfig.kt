@@ -149,6 +149,8 @@ object BackupConfig {
         PreferKey.readStyleSelect,
         PreferKey.comicStyleSelect,
         PreferKey.mangaRightToLeft,
+        PreferKey.disableMangaPageAnim,
+        PreferKey.mangaPageAnim,
         PreferKey.showBookMemo,
         PreferKey.shareLayout,
         PreferKey.hideStatusBar,
@@ -214,7 +216,7 @@ object BackupConfig {
         return when {
             key.startsWith(selectionPrefix) -> false
             ignorePrefKeys.contains(key) -> false
-            ignoreReadConfig && readPrefKeys.contains(key) -> false
+            ignoreReadConfig && (key in readPrefKeys || key.startsWith(PreferKey.mangaIReaderPrefix)) -> false
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
             ignoreCoverConfig && coverPrefKeys.contains(key) -> false
             PreferKey.themeMode == key && ignoreThemeMode -> false

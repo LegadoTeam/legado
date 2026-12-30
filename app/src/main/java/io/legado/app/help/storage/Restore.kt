@@ -1,6 +1,7 @@
 package io.legado.app.help.storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
 import android.graphics.Typeface
@@ -89,6 +90,29 @@ import splitties.init.appCtx
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+
+// 显式值由普通偏好恢复流程写入；这里只清理缺失的动画键。
+internal fun SharedPreferences.Editor.restoreMangaPageDefaults(
+    keys: Set<String>,
+    restoreReadDefaults: Boolean,
+) {
+    // 旧版即使排除了阅读配置，也可能写入禁用动画开关，不能让本机新模式遮住它。
+    if (restoreReadDefaults || PreferKey.disableMangaPageAnim in keys || PreferKey.mangaPageAnim in keys) {
+        if (PreferKey.mangaPageAnim !in keys) remove(PreferKey.mangaPageAnim)
+        if (PreferKey.disableMangaPageAnim !in keys) remove(PreferKey.disableMangaPageAnim)
+    }
+    if (!restoreReadDefaults) return
+
+    // 未写入的参数使用漫画自身的默认值，不能沿用接收端的反向、速度等设置。
+    for (option in listOf(
+        PreferKey.iReaderPageTurnEffect, PreferKey.iReaderPageTurnSpeed,
+        PreferKey.iReaderPageTurnReverse, PreferKey.iReaderPageTurnReverseLandscape,
+        PreferKey.iReaderPageTurnRefreshInterval,
+    )) {
+        val key = PreferKey.mangaIReaderPrefix + option
+        if (key !in keys) remove(key)
+    }
+}
 
 internal fun parseCookieBackup(json: String): List<Cookie> {
     return GSONStrict.fromJsonArray<JsonElement>(json).getOrThrow().map { element ->
@@ -611,7 +635,11 @@ object Restore {
                     )
                 }
             }
-            if (BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)) {
+            val restoreReadDefaults = BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)
+            if (!BackupConfig.ignoreReadConfig) {
+                edit.restoreMangaPageDefaults(map.keys, restoreReadDefaults)
+            }
+            if (restoreReadDefaults) {
                 if (PreferKey.showReadTitleChapterNameOnly !in map) {
                     edit.putBoolean(PreferKey.showReadTitleChapterNameOnly, false)
                 }
