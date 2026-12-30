@@ -173,6 +173,9 @@ class QualityUi(
     private val iconTargetDp = 15f
     private val iconBoxDp = 36f
 
+    /** 归一化图标缓存：切换开关时 5 个图标不必重复 4x 超采样逐像素重算，避免主线程卡帧。 */
+    private val normalizedIconCache = HashMap<String, Drawable>()
+
     /**
      * 按矢量真实有效包围盒归一化：超采样渲染 → 扫描非透明像素的 tight 矩形 → 裁掉透明边 →
      * 等比缩放到 [targetDp] → 按图形自身中心居中到 [boxDp] 方形透明位图。
@@ -180,6 +183,8 @@ class QualityUi(
      */
     private fun normalizeIcon(src: Drawable?, targetDp: Float, boxDp: Float, bold: Boolean = false): Drawable? {
         if (src == null) return null
+        val key = "${src.constantState ?: src.hashCode()}|$targetDp|$boxDp|$bold"
+        normalizedIconCache[key]?.let { return it }
         val boxPx = dp(boxDp)
         val iw = src.intrinsicWidth.coerceAtLeast(1)
         val ih = src.intrinsicHeight.coerceAtLeast(1)
@@ -219,7 +224,9 @@ class QualityUi(
         val out = Bitmap.createBitmap(boxPx, boxPx, Bitmap.Config.ARGB_8888)
         val oc = Canvas(out)
         oc.drawBitmap(scaled, (boxPx - nw) / 2f, (boxPx - nh) / 2f, null)
-        return BitmapDrawable(activity.resources, out)
+        val result = BitmapDrawable(activity.resources, out)
+        normalizedIconCache[key] = result
+        return result
     }
 
     /** 8 邻域形态学膨胀：邻接任一不透明像素的透明像素补成不透明，仅用于播放模式图标轻微加粗。 */
@@ -1233,21 +1240,29 @@ class QualityUi(
             !qualityMode -> R.id.tv_sub_title
             else -> R.id.quality_bottom // 章名已进封面页，主链 pager 底边直挂底部栏，翻页不再切边界
         }
-        if (target == pagerBottomTarget) return
-        if (!qualityMode) {
-            pv.layoutParams = orig
-        } else {
-            // 不能从 orig 重建：orig 顶边挂 @id/tv_timer，而此时气泡已搬进封面页，
-            // 顶约束会指向外层已不存在的锚点，pager 被撑高到整屏（实测 3166px）导致圆与字幕乱跳。
-            // 必须保留 placeTimerInCover 设的「顶边贴标题栏下沿」，只改底边。
-            val src = (pv.layoutParams as? ConstraintLayout.LayoutParams)
-                ?: (orig as? ConstraintLayout.LayoutParams) ?: return
-            val lp = ConstraintLayout.LayoutParams(src)
-            lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
-            lp.bottomToTop = target
+        // 顶边锚点统一收敛到标题栏下沿：无论是否早退，直接打开新 UI 与老→新切换都走同一条约束，
+        // 避免从 orig 重建时顶边挂回已搬进封面页的 @id/tv_timer，pager 被撑高到整屏。
+        fun ensureTopAnchor() {
+            val cur = pv.layoutParams as? ConstraintLayout.LayoutParams ?: return
+            if (cur.topToBottom == R.id.title_bar && cur.topMargin == 0) return
+            val lp = ConstraintLayout.LayoutParams(cur)
             lp.topToTop = ConstraintLayout.LayoutParams.UNSET
             lp.topToBottom = R.id.title_bar
             lp.topMargin = 0
+            pv.layoutParams = lp
+        }
+        if (target == pagerBottomTarget) {
+            if (qualityMode) ensureTopAnchor()
+            return
+        }
+        if (!qualityMode) {
+            pv.layoutParams = orig
+        } else {
+            ensureTopAnchor()
+            val src = pv.layoutParams as? ConstraintLayout.LayoutParams ?: return
+            val lp = ConstraintLayout.LayoutParams(src)
+            lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+            lp.bottomToTop = target
             pv.layoutParams = lp
         }
         pagerBottomTarget = target

@@ -308,7 +308,9 @@ class ReadAloudControls(
             }
             updateSize(immersive)
             if (!immersive) {
-                val animateLegacy = wasVisible && lastLegacyCompact != null && lastLegacyCompact != showPause
+                // 圆↔长条两个方向统一走动画：不再要求 wasVisible 或 lastLegacyCompact 已落定，
+                // 首次显示/从沉浸页切回时圆→长条也有宽度插值与交叉淡化。
+                val animateLegacy = lastLegacyCompact != showPause
                 LogUtils.d("QMDebugLegacy") {
                     "updateLegacy showPause=$showPause wasVisible=$wasVisible lastCompact=$lastLegacyCompact oldW=$oldBarWidth longW=$legacyLongWidth barH=$barHeight barW=$barWidth animate=$animateLegacy"
                 }
@@ -360,7 +362,11 @@ class ReadAloudControls(
         updateSize(immersive)
         if (!immersive) {
             LogUtils.d("QMDebugLegacy") { "switchMode toLegacy showPause=$showPause lastCompact=$lastLegacyCompact longW=$legacyLongWidth barH=$barHeight" }
-            settleLegacyCompact(showPause)
+            // 关闭沉浸封面回到长条态时，圆暂停键与「从此页/此处听」两组内容随形态动画一起交叉淡化
+            binding.ivPauseAloud.visibility = View.VISIBLE
+            longGroup.forEach { it.visibility = View.VISIBLE }
+            binding.ivPauseAloud.alpha = if (showPause) 0f else 1f
+            longGroup.forEach { it.alpha = if (showPause) 1f else 0f }
         }
         val toWidth = barWidth
         from.isVisible = true
@@ -381,10 +387,15 @@ class ReadAloudControls(
                 binding.ivCapsulePause.alpha = capsuleAlpha
                 binding.ivCapsuleStop.alpha = capsuleAlpha
                 applyBarSize((fromWidth + (toWidth - fromWidth) * progress).roundToInt(), barHeight)
+                if (!immersiveMode) {
+                    binding.ivPauseAloud.alpha = if (showPause) progress else 1f - progress
+                    longGroup.forEach { it.alpha = if (showPause) 1f - progress else progress }
+                }
                 position()
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    if (!immersiveMode) settleLegacyCompact(showPause)
                     from.isVisible = false
                     from.alpha = 1f
                     from.scaleX = 1f
@@ -398,6 +409,7 @@ class ReadAloudControls(
                 }
 
                 override fun onAnimationCancel(animation: Animator) {
+                    if (!immersiveMode) settleLegacyCompact(showPause)
                     from.isVisible = false
                     from.alpha = 1f
                     from.scaleX = 1f
@@ -613,18 +625,12 @@ class ReadAloudControls(
         barWidth = target
         applyBarSize(target, barHeight)
         capsule.updateLayoutParams<FrameLayout.LayoutParams> { this.width = target }
-        // 终态直接落位：收起成圆→容器居中、按钮 GONE；展开→靠左、按钮 VISIBLE；
-        // 只有中间过渡帧才靠左/可见做连续插值。终态判断内化在这里，后台重建/刷新绕过动画
-        // end 回调时也不会把居中重力覆盖回 START、把按钮翻回可见，避免收起圆偏左/左缘裁切。
+        // 左缝全程恒定：外框从长条收窄成圆时封面贴着 3dp 左缝不动，收成圆正好左右各 3dp 居中；
+        // 质感开启时封面放大的外扩量正好被这 3dp 接住，全程不越界裁切，也不需要最后一帧切换居中。
         val settleCollapsed = collapsed && progress <= 0f
-        capsule.gravity = if (settleCollapsed) {
-            android.view.Gravity.CENTER
-        } else {
-            android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-        }
+        capsule.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
         val curGap = (capsuleGap * progress).roundToInt()
-        // 展开态封面留 3dp 左缝、不压长条左弧；收起态 marginStart=0，交 gravity=CENTER 居中
-        val coverStart = (3.dpToPx() * progress).roundToInt()
+        val coverStart = 3.dpToPx()
         binding.ivCapsuleCover.updateLayoutParams<LinearLayout.LayoutParams> {
             marginStart = coverStart
         }
@@ -678,18 +684,12 @@ class ReadAloudControls(
         }
     }
 
-    /** 动画端点落终态：收起成圆后按钮 GONE 不占位、封面居中；展开态按钮 VISIBLE、靠左。帧内不做此离散切换。 */
+    /** 动画端点落终态：收起成圆后按钮 GONE 不占位；展开态按钮 VISIBLE。封面左缝与重力全程不变，不做离散切换。 */
     private fun applyCapsuleSettled() {
         if (!immersiveMode) return
-        if (collapsed) {
-            capsule.gravity = android.view.Gravity.CENTER
-            binding.ivCapsulePause.visibility = View.GONE
-            binding.ivCapsuleStop.visibility = View.GONE
-        } else {
-            capsule.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
-            binding.ivCapsulePause.visibility = View.VISIBLE
-            binding.ivCapsuleStop.visibility = View.VISIBLE
-        }
+        val vis = if (collapsed) View.GONE else View.VISIBLE
+        binding.ivCapsulePause.visibility = vis
+        binding.ivCapsuleStop.visibility = vis
     }
 
     private fun resetAutoCollapse() {
