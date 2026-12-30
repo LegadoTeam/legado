@@ -1069,8 +1069,13 @@ class QualityUi(
         val oldPageH = newPageH + delta
         val (gFrom, _) = qualityGeom(newPageH, oldPageH, !hasSubtitle)
         val (gTo, planTo) = qualityGeom(newPageH, oldPageH, hasSubtitle)
+        // 先采旧落点，再让字幕容器显隐并强制布局；否则无字幕→有字幕时
+        // applySubtitlePlan 内 forceLayoutCover 已把圆排到终点，起点=终点导致动画位移为 0
+        val cover = pager.coverBinding.ivCover
+        val gFromReal = if (cover.height > 0) gFrom.copy(top = cover.top, size = cover.height,
+            visible = gFrom.visible, landscapeSplit = gFrom.landscapeSplit, topAlign = gFrom.topAlign) else gFrom
         applySubtitlePlan(planTo)
-        animateCoverGeometry(gFrom, gTo)
+        animateCoverGeometry(gFromReal, gTo, fromReal = true)
     }
 
     /** 老背景层保留 iv_bg；新背景层 quality_backdrop 盖在上面，动画期间连续过渡。 */
@@ -1632,10 +1637,10 @@ class QualityUi(
             a.timerH == b.timerH
 
     /** 圆几何从 gFrom 平滑过渡到 gTo：translationY 补上下位移、scale 补直径差，结束归位。 */
-    private fun animateCoverGeometry(gFrom: CoverGeom, gTo: CoverGeom) {
+    private fun animateCoverGeometry(gFrom: CoverGeom, gTo: CoverGeom, fromReal: Boolean = false) {
         val cover = pager.coverBinding.ivCover
         // 起点以上一态真实落点为准；换 LP 前封面仍在旧位置
-        val gFromReal = if (cover.height > 0) gFrom.copy(top = cover.top, size = cover.height,
+        val gFromReal = if (!fromReal && cover.height > 0) gFrom.copy(top = cover.top, size = cover.height,
             visible = gFrom.visible, landscapeSplit = gFrom.landscapeSplit, topAlign = gFrom.topAlign) else gFrom
         applyQualityCoverGeometry(gTo)
         // 约束链落地位置与公式坐标不一致：同步解算一次，终点取引擎真实落点
@@ -1972,7 +1977,7 @@ class QualityUi(
 
     // ---------------- 字幕滚动时底部渐进隐藏（MD3 ReadAloudPlayerScreen） ----------------
 
-    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.5s 后自动恢复面板；字幕自动复位不触发。 */
+    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
         bottomHidden = false
@@ -1988,7 +1993,7 @@ class QualityUi(
             bottomHidden = true
             animateBottomBar(visible = false)
         }
-        bottomHandler.postDelayed(restoreBottom, 1500L)
+        bottomHandler.postDelayed(restoreBottom, 1200L)
     }
 
     private fun animateBottomBar(visible: Boolean) {
