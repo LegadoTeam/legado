@@ -110,6 +110,8 @@ class AudioPlayActivity :
     private var lyricTimes: List<Long> = emptyList()
     private var lyricOn = false
     private var oldLyric: String? = null
+    /** 歌词加载代际：丢弃过期异步解析结果，避免换章/多路径回调竞争导致字幕空白。 */
+    private var lyricLoadGeneration = 0
     private val lyricLogTag = "QMDebugLyric"
     private var coverRotationController: CoverRotationController? = null
     private var menuCustomBtn: MenuItem? = null
@@ -170,11 +172,12 @@ class AudioPlayActivity :
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name
-            val lyric = AudioPlay.durChapter?.getVariable("lyric")?.takeIf { it.isNotBlank() }
+            val lyric = normalizeLyric(AudioPlay.durChapter?.getVariable("lyric"))
+                ?: normalizeLyric(AudioPlay.durLyric)
             LogUtils.d(lyricLogTag) {
-                "chVar=${lyric?.take(80)} durLyric=${AudioPlay.durLyric?.take(80)}"
+                "chVar=${AudioPlay.durChapter?.getVariable("lyric")?.take(80)} durLyric=${AudioPlay.durLyric?.take(80)}"
             }
-            upLyric(lyric ?: AudioPlay.durLyric)
+            upLyric(lyric)
         }
         viewModel.coverData.observe(this) {
             upCover(it)
@@ -551,12 +554,21 @@ class AudioPlayActivity :
         return t.lowercase() in setOf("null", "nil", "none", "undefined")
     }
 
-    /** 归一化歌词入参：空白或缺席、以及英文占位词（null/nil/none/undefined，忽略大小写、忽略包裹标点）都按无歌词处理。 */
+    /**
+     * 过滤书源给出的非法歌词：字面 null/nil/none/undefined（含标点包裹）、弹幕 XML/HTML、
+     * 以及不含 LRC 时间轴的纯元信息，统一按「无字幕」处理，避免显示 "null" 或空列表。
+     */
     private fun normalizeLyric(raw: String?): String? {
-        return raw?.takeUnless { isBlankLyricText(it) }
+        if (raw == null || isBlankLyricText(raw)) return null
+        val text = raw.trim()
+        if (text.lowercase(Locale.ROOT) in invalidLyricLiterals) return null
+        if (text.startsWith("<")) return null
+        if (!lrcTimeRegex.containsMatchIn(text)) return null
+        return text
     }
 
     override fun upLyric(rawLyric: String?) {
+        val generation = ++lyricLoadGeneration
         // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
         val lyric = normalizeLyric(rawLyric)
@@ -582,6 +594,7 @@ class AudioPlayActivity :
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
             // 结果已过期：新的换章流程会自己收尾
+            if (generation != lyricLoadGeneration) return@launch
             if (oldLyric != lyric) return@launch
             // 过滤空行与缺失占位（null/nil/none/undefined）：解析出的无效条目不能同时进列表与 LyricViewX
             val allEntries = parsed.orEmpty()
@@ -620,6 +633,7 @@ class AudioPlayActivity :
             // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
             if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadLyricWhenWide(view: View) {
+                if (generation != lyricLoadGeneration) return
                 if (oldLyric != lyric) return
                 // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.
                 if (view.width <= 32.dpToPx()) {
@@ -871,6 +885,9 @@ class AudioPlayActivity :
         }
     }
 }
+
+private val lrcTimeRegex = Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]")
+private val invalidLyricLiterals = setOf("null", "nil", "none", "undefined")
 
 internal fun ActivityAudioPlayBinding.fitPlaybackControls(isQuality: () -> Boolean) {
     val icons = listOf(ivTimer, ivSkipPrevious, ivSkipNext, ivPlayMode, ivChapter)

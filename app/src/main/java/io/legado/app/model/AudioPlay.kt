@@ -198,6 +198,8 @@ object AudioPlay : CoroutineScope by MainScope() {
     val loadingChapters = arrayListOf<Int>()
     private val playUrlPreloadStore = AudioPlayUrlPreloadStore()
     private val skipCacheOnceKeys = hashSetOf<AudioCacheKey>()
+    private val lrcTimeRegex = Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]")
+    private val invalidLyricLiterals = setOf("null", "nil", "none", "undefined")
     @Volatile
     private var playingCacheKey: AudioCacheKey? = null
     private var playingCacheBookUrl: String? = null
@@ -418,7 +420,7 @@ object AudioPlay : CoroutineScope by MainScope() {
                         }
                         durPlayUrl = cachedAudio.playUrl ?: chapter.resourceUrl.orEmpty()
                         durMediaUrl = cachedAudio.mediaUri
-                        durLyric = chapter.getVariable("lyric")
+                        durLyric = sanitizeLyric(chapter.getVariable("lyric"))
                         removeLoading(index)
                         upLoading(false)
                         callback?.upLyric(durLyric)
@@ -459,7 +461,7 @@ object AudioPlay : CoroutineScope by MainScope() {
         playUrlPreloadStore.consume(preloadKey)?.let { preloaded ->
             durPlayUrl = preloaded.url
             durMediaUrl = preloaded.url
-            durLyric = preloaded.lyric
+            durLyric = sanitizeLyric(preloaded.lyric)
             removeLoading(chapter.index)
             upLoading(false)
             callback?.upLyric(durLyric)
@@ -505,7 +507,7 @@ object AudioPlay : CoroutineScope by MainScope() {
             clearPlayingCache()
             durPlayUrl = content
             durMediaUrl = content
-            durLyric = chapter.getVariable("lyric")
+            durLyric = sanitizeLyric(chapter.getVariable("lyric"))
             upPlayUrl()
             preloadNextPlayUrl(chapter.index)
         }
@@ -972,6 +974,15 @@ object AudioPlay : CoroutineScope by MainScope() {
 
     fun unregisterService() {
         serviceContext = null
+    }
+
+    /** 书源的 lyric 变量可能混入弹幕 XML/HTML 或字面 "null"，统一归一为合法 LRC 或 null。 */
+    private fun sanitizeLyric(raw: String?): String? {
+        val text = raw?.trim().takeUnless { it.isNullOrBlank() } ?: return null
+        if (text.lowercase(java.util.Locale.ROOT) in invalidLyricLiterals) return null
+        if (text.startsWith("<")) return null
+        if (!lrcTimeRegex.containsMatchIn(text)) return null
+        return text
     }
 
     interface CallBack {
