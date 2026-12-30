@@ -30,6 +30,9 @@
 !org.htmlunit.corejs.javascript.tools.**,
 org.htmlunit.corejs.javascript.** { *; }
 
+# RhinoClassShutter matches this namespace in minified builds.
+-keepnames class com.dylibso.chicory.**
+
 -dontwarn org.htmlunit.corejs.javascript.engine.RhinoScriptEngineFactory
 ### 以下内容是更新rhino1.7.14.jar后IDE提示添加的
 -dontwarn java.beans.**
