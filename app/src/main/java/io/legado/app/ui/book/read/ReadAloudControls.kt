@@ -85,6 +85,9 @@ class ReadAloudControls(
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: ValueAnimator? = null
+    /** 当前返回动画的临时封面，仅用于动画交接与界面回归验证。 */
+    internal var returnGhostView: CircleImageView? = null
+        private set
     private var legacyAnimator: ValueAnimator? = null
     /** 长条态（含从此页/此处听）的外框宽度 px，圆键态宽度取 barHeight。 */
     private var legacyLongWidth = 0
@@ -774,7 +777,10 @@ class ReadAloudControls(
         refresh()
     }
 
-    private fun safeBounds(): FloatArray {
+    private fun safeBounds(
+        controlWidth: Int = bar.width,
+        controlHeight: Int = bar.height,
+    ): FloatArray {
         val insets = ViewCompat.getRootWindowInsets(parent)?.getInsets(
             WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
         )
@@ -782,15 +788,19 @@ class ReadAloudControls(
         val top = (insets?.top ?: 0).toFloat()
         return floatArrayOf(
             left, top,
-            (parent.width - (insets?.right ?: 0) - bar.width).toFloat().coerceAtLeast(left),
-            (parent.height - (insets?.bottom ?: 0) - bar.height).toFloat().coerceAtLeast(top),
+            (parent.width - (insets?.right ?: 0) - controlWidth).toFloat().coerceAtLeast(left),
+            (parent.height - (insets?.bottom ?: 0) - controlHeight).toFloat().coerceAtLeast(top),
         )
     }
 
     private fun position() {
         if (positionFrozen) return
-        if (bar.width == 0 || parent.height == 0 || dragging) return
-        val (left, top, right, bottom) = safeBounds()
+        // 展开/收起时会先改目标宽高、后触发重排版；定位必须按目标尺寸算，
+        // 否则会拿上一帧的旧宽度把控件（及返回动画落点）摆错再被下一次定位拉回去。
+        val targetWidth = if (barWidth > 0) barWidth else bar.width
+        val targetHeight = if (barHeight > 0) barHeight else bar.height
+        if (targetWidth == 0 || parent.height == 0 || dragging) return
+        val (left, top, right, bottom) = safeBounds(targetWidth, targetHeight)
         val dock = prefs.getBoolean(PreferKey.readAloudControlsDock, false)
         // Keep the last manually chosen position when dragging is disabled.
         var x = prefs.getFloat(PreferKey.readAloudControlsX, .5f)
@@ -1050,9 +1060,13 @@ class ReadAloudControls(
         // 描边不叠加、照旧画在内侧（每边 inset 掉 borderWidth-1），
         // 补上之后 ghost 里的真实图片在落点正好等于小封面的图片直径，之后不再变
         val borderPx = if (AppConfig.qualityVisual) 0 else 2.dpToPx()
-        // 质感分支收起为铺满正圆，落点直径取外框直径 barHeight；老分支按 LP 直径补描边内缩
-        val endSize = if (AppConfig.qualityVisual) barHeight.toFloat()
-            else minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0f)
+        // 质感分支按展开后封面的实际显示直径落点（收起时放大的只是 scale，展开态回到原始封面尺寸，
+        // 不再取外框高度，避免替身到外框大小后撤掉又缩回真实封面）；老分支按 LP 直径补描边内缩
+        val endSize = if (AppConfig.qualityVisual) {
+            minOf(cover.width * cover.scaleX, cover.height * cover.scaleY).coerceAtLeast(1f)
+        } else {
+            minOf(cover.width, cover.height) + 2f * (borderPx - 1f).coerceAtLeast(0f)
+        }
         // 圆心用不旋转的控件位置算：小封面在转，直接取它旋转后的原点会偏一个半径
         val center = coverCenterOnScreen()
         val ghost = CircleImageView(context).apply {
@@ -1068,6 +1082,7 @@ class ReadAloudControls(
         }
         val overlay = parent.overlay
         overlay.add(ghost)
+        returnGhostView = ghost
         cover.alpha = 0f
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
         // 缩回动画期间只锁定小封面角度，不打开跟随：ghost 的角度由退出时一次性带入，
@@ -1102,6 +1117,7 @@ class ReadAloudControls(
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     overlay.remove(ghost)
+                    if (returnGhostView === ghost) returnGhostView = null
                     cover.alpha = 1f
                     returnCoverAnimator = null
                     // 缩回到位即视为落定：解冻位置、对齐一次并开始收起计时
@@ -1123,6 +1139,7 @@ class ReadAloudControls(
         collapseAnimator?.cancel()
         legacyAnimator?.cancel()
         returnCoverAnimator?.cancel()
+        returnGhostView = null
         capsuleRotation.dispose()
     }
 }
