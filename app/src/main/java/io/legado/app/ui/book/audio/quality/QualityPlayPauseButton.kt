@@ -47,19 +47,22 @@ class QualityPlayPauseButton @JvmOverloads constructor(
         loading = value
         loadingAnimator?.cancel()
         loadingAnimator = null
-        if (value) {
-            loadingAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-                duration = 1200L
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = LinearInterpolator()
-                addUpdateListener {
-                    loadingAngle = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
-        }
+        if (value) startLoadingAnimator()
         invalidate()
+    }
+
+    private fun startLoadingAnimator() {
+        loadingAnimator?.cancel()
+        loadingAnimator = ValueAnimator.ofFloat(loadingAngle, loadingAngle + 360f).apply {
+            duration = 1200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                loadingAngle = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     fun bindColors(value: QualityColors?) {
@@ -157,6 +160,13 @@ class QualityPlayPauseButton @JvmOverloads constructor(
             }
             iconPath.close()
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // 新老切换会 reparent 本视图：onDetachedFromWindow 取消了动画但 loading 仍为 true，
+        // 重新 attach 后若仍处加载态，直接续转，避免出现「圆圈在但不动」。
+        if (loading && loadingAnimator?.isRunning != true) startLoadingAnimator()
     }
 
     override fun onDetachedFromWindow() {

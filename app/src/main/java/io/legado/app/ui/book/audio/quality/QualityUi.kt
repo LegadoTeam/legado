@@ -1420,13 +1420,15 @@ class QualityUi(
             container.layoutParams = clp
         }
 
-        // 章名：封面页底部通栏；竖屏统一挂字幕容器底（容器 GONE 时链自动接圆底），横屏分栏贴底
+        // 章名：封面页底部通栏，始终只挂底边、不挂上锚点：
+        // 高度由自身 wrap_content + maxLines=1 固定，定位不随圆/字幕容器权重链中间态浮动；
+        // 链由字幕容器 bottomToTop=章名顶 维持，仍在同一页内随封面页滑动
         (binding.tvSubTitle.layoutParams as? ConstraintLayout.LayoutParams)?.let { chp ->
             chp.startToStart = ConstraintSet.PARENT_ID
             chp.endToEnd = ConstraintSet.PARENT_ID
             chp.bottomToBottom = ConstraintSet.PARENT_ID
             chp.topToTop = ConstraintLayout.LayoutParams.UNSET
-            chp.topToBottom = if (g.landscapeSplit) ConstraintLayout.LayoutParams.UNSET else container.id
+            chp.topToBottom = ConstraintLayout.LayoutParams.UNSET
             chp.bottomMargin = 0
             binding.tvSubTitle.layoutParams = chp
         }
@@ -1670,7 +1672,19 @@ class QualityUi(
             return
         }
 
-        // 新→老：老布局一步还原到位，直接按真实落点做单条补间。
+        // 新→老：老布局一步还原到位，先同步解算外层主链，使 pager/封面页回到老 UI 最终高度，
+        // 再采 cover.top/height 作为补间终点，避免只解算封面页采到未收敛的中间态而在末尾跳一下。
+        if (!target) {
+            (binding.root as? ConstraintLayout)?.let { parentRoot ->
+                if (parentRoot.width > 0 && parentRoot.height > 0) {
+                    parentRoot.measure(
+                        View.MeasureSpec.makeMeasureSpec(parentRoot.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(parentRoot.height, View.MeasureSpec.EXACTLY),
+                    )
+                    parentRoot.layout(parentRoot.left, parentRoot.top, parentRoot.right, parentRoot.bottom)
+                }
+            }
+        }
         val hAfter = stableRootHeight(root.height)
         val deltaAfter = measureBottomDelta(w)
         val newPageH: Int
