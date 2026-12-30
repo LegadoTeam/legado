@@ -7,8 +7,10 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.SeekBar
 import io.legado.app.R
 
@@ -17,6 +19,8 @@ class QualitySeekBar @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : SeekBar(context, attrs) {
+    /** 读屏查询节点时返回当前时间/百分比文本；只影响无障碍朗读，不参与绘制或布局。 */
+    var accessibilityValueProvider: (() -> CharSequence?)? = null
     var activeColor: Int = Color.BLACK
         set(value) {
             field = value
@@ -61,6 +65,16 @@ class QualitySeekBar @JvmOverloads constructor(
         progressDrawable = ColorDrawable(Color.TRANSPARENT)
         thumb = ColorDrawable(Color.TRANSPARENT)
         contentDescription = context.getString(R.string.audio_play_progress)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        val value = accessibilityValueProvider?.invoke()?.toString()?.takeIf { it.isNotBlank() } ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            info.stateDescription = value
+        } else {
+            info.contentDescription = "${context.getString(R.string.audio_play_progress)}, $value"
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

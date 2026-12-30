@@ -199,6 +199,7 @@
     <string name="audio_play_s">点击打开播放界面</string>
     <string name="audio_play_progress">播放进度</string>
     <string name="audio_subtitle_jump">%1$s，双击跳转到此处朗读</string>
+    <string name="audio_timer_accessibility">定时 %1$s，长按关闭定时</string>
     <string name="audio_pause">播放暂停</string>
     <string name="text_return">返回</string>
     <string name="refresh">刷新</string>

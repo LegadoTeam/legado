@@ -135,6 +135,7 @@ class QualityUi(
     private var origTimerTypeface: Typeface? = null
     private var origTimerCompoundPadding: Int = 0
     private var origTimerPadding: IntArray? = null
+    private var origTimerContentDescription: CharSequence? = null
     private var appliedGeom: CoverGeom? = null
     private var showSubtitleApplied: Boolean? = null
     private var appliedSubtitlePlan: SubtitlePlan? = null
@@ -285,6 +286,7 @@ class QualityUi(
         origTimerTextSize = binding.tvTimer.textSize
         origTimerTypeface = binding.tvTimer.typeface
         origTimerCompoundPadding = binding.tvTimer.compoundDrawablePadding
+        origTimerContentDescription = binding.tvTimer.contentDescription
         // 图标与文字共中线（新老 UI 一致修正，不改字号/颜色）
         binding.tvTimer.gravity = Gravity.CENTER_VERTICAL
         origTimerPadding = intArrayOf(
@@ -315,6 +317,17 @@ class QualityUi(
         })
         // 仅扩大进度条的触摸命中区到 48dp，不改控件高度、间距或任何视觉
         installProgressTouchDelegate()
+        // 读屏聚焦进度条时拼接当前时间/百分比；读取现有文本，不额外改 UI 或刷新频率
+        binding.qualityProgress.accessibilityValueProvider = {
+            val current = binding.tvDurTime.text?.toString().orEmpty()
+            val total = binding.tvAllTime.text?.toString().orEmpty()
+            when {
+                current.isNotBlank() && total.isNotBlank() -> "$current / $total"
+                current.isNotBlank() -> current
+                total.isNotBlank() -> total
+                else -> null
+            }
+        }
         initTypography()
         addHazeVeils()
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
@@ -589,6 +602,20 @@ class QualityUi(
         binding.tvTimer.compoundDrawablesRelative.getOrNull(0)?.setBounds(0, 0, dp(14f), dp(14f))
         val p = dp(8f)
         binding.tvTimer.setPadding(p, dp(3f), p, dp(3f))
+        applyTimerAccessibility()
+    }
+
+    /** 仅新 UI：把当前剩余分钟/集数拼进读屏描述，并提示长按关闭；退出新 UI 还原老描述。 */
+    private fun applyTimerAccessibility() {
+        val timer = binding.tvTimer
+        if (!quality) return
+        val text = timer.text?.toString()?.trim().orEmpty()
+        val desc = if (timer.visibility == View.VISIBLE && text.isNotEmpty()) {
+            activity.getString(R.string.audio_timer_accessibility, text)
+        } else {
+            origTimerContentDescription
+        }
+        if (timer.contentDescription != desc) timer.contentDescription = desc
     }
 
     private fun restoreTimerStyle() {
@@ -603,6 +630,7 @@ class QualityUi(
         origTimerPadding?.let {
             binding.tvTimer.setPadding(it[0], it[1], it[2], it[3])
         }
+        binding.tvTimer.contentDescription = origTimerContentDescription
     }
 
     private fun applyQualityButtonColors(c: QualityColors) {
@@ -1687,6 +1715,7 @@ class QualityUi(
      * 同时按新可用高度重算字幕档位；气泡文本变但高度不变时不触发动画。
      */
     fun onTimerAppearanceChanged() {
+        applyTimerAccessibility()
         if (!quality || animating || geometryBusy) return
         cachedGeomSignature = null
         // 完整字幕页期间封面页不可见：不播 320ms 过渡，直接静默落位；

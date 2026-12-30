@@ -201,6 +201,7 @@
     <string name="audio_play_s">Click to open the Playing</string>
     <string name="audio_play_progress">Playback progress</string>
     <string name="audio_subtitle_jump">%1$s, double tap to jump to this subtitle</string>
+    <string name="audio_timer_accessibility">Timer %1$s, long press to turn off timer</string>
     <string name="audio_pause">Pause</string>
     <string name="text_return">Back</string>
     <string name="refresh">Refresh</string>
