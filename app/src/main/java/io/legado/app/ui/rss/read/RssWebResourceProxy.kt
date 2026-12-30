@@ -15,11 +15,12 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal object RssWebResourceProxy {
 
-    private val mediaDestinations = setOf("image", "video", "audio")
-    private val mediaExtensions = setOf(
-        ".aac", ".avi", ".avif", ".bmp", ".cmfa", ".cmfv", ".flac", ".gif", ".heic", ".heif", ".ico",
-        ".jpeg", ".jpg", ".m4a", ".m4s", ".m4v", ".m3u8", ".mov", ".mp3", ".mp4", ".oga",
-        ".ogg", ".opus", ".png", ".svg", ".ts", ".wav", ".webm", ".webp"
+    private val videoExtensions = setOf(
+        ".avi", ".cmfa", ".cmfv", ".m4s", ".m4v", ".m3u8", ".mov", ".mp4", ".ts", ".webm"
+    )
+    private val imageAndAudioExtensions = setOf(
+        ".aac", ".avif", ".bmp", ".flac", ".gif", ".heic", ".heif", ".ico", ".jpeg", ".jpg",
+        ".m4a", ".mp3", ".oga", ".ogg", ".opus", ".png", ".svg", ".wav", ".webp"
     )
     private val skippedRequestHeaders = setOf(
         "accept-encoding",
@@ -43,7 +44,8 @@ internal object RssWebResourceProxy {
         method: String,
         isForMainFrame: Boolean,
         requestHeaders: Map<String, String>?,
-        preloadUrl: String?
+        preloadUrl: String?,
+        useCronetForVideo: Boolean = true,
     ): Boolean {
         if (isForMainFrame || (!method.equals("GET", ignoreCase = true)
                     && !method.equals("HEAD", ignoreCase = true))
@@ -54,21 +56,31 @@ internal object RssWebResourceProxy {
 
         val headers = requestHeaders.orEmpty()
         val destination = header(headers, "Sec-Fetch-Dest")?.trim()?.lowercase()
-        if (destination in mediaDestinations) return true
-        if (!header(headers, "Range").isNullOrBlank()) return true
+        when (destination) {
+            "video" -> return useCronetForVideo
+            "image", "audio" -> return true
+        }
 
+        // hls.js fetches playlists and segments with an empty destination and often Accept: */*.
         val accept = header(headers, "Accept")
             ?.split(',')
             ?.map { it.substringBefore(';').trim().lowercase() }
             .orEmpty()
         if (accept.any {
-                it.startsWith("image/") || it.startsWith("video/") || it.startsWith("audio/") ||
-                    it == "application/vnd.apple.mpegurl" || it == "application/x-mpegurl"
+                it.startsWith("video/") || it == "application/vnd.apple.mpegurl" ||
+                    it == "application/x-mpegurl" || it == "audio/mpegurl" || it == "audio/x-mpegurl"
             }
-        ) return true
+        ) return useCronetForVideo
+        if (accept.any { it.startsWith("image/") || it.startsWith("audio/") }) return true
 
         val path = url.substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
-        return mediaExtensions.any(path::endsWith)
+        if (videoExtensions.any(path::endsWith)) return useCronetForVideo
+        if (imageAndAudioExtensions.any(path::endsWith)) return true
+        if (header(headers, "Range").isNullOrBlank()) return false
+        // Older WebViews may only send Range for a video stream. Keep explicit
+        // non-media requests (e.g. a PDF reader fetching pages) on their original route.
+        if (useCronetForVideo || (!destination.isNullOrEmpty() && destination != "empty")) return true
+        return accept.any { it.isNotEmpty() && it != "*/*" && it != "application/octet-stream" }
     }
 
     fun requestHeaders(

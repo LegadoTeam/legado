@@ -362,6 +362,58 @@ class MyPageCustomizationTest {
     }
 
     @android.annotation.SuppressLint("RestrictedApi")
+    @Test fun rssVideoCronetChoiceDefaultsOnAndSurvivesDisablingCronet() {
+        scenario?.close()
+        scenario = null
+        val key = PreferKey.rssVideoUseCronet
+        // Seed the master setting before attaching its download listener.
+        prefs.edit().putBoolean(PreferKey.cronet, true).remove(key).commit()
+        assertTrue(AppConfig.rssVideoUseCronet)
+        fun openSettings() = ActivityScenario.launch<ConfigActivity>(
+            Intent(context, ConfigActivity::class.java).putExtra("configTag", ConfigTag.OTHER_CONFIG)
+        )
+        fun ActivityScenario<ConfigActivity>.checkVideo(enabled: Boolean, checked: Boolean) {
+            instrumentation.waitForIdleSync()
+            onActivity {
+                val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                    as OtherConfigFragment
+                val video = fragment.findPreference<SwitchPreference>(key)!!
+                assertEquals(enabled, video.isEnabled)
+                assertEquals(checked, video.isChecked)
+                val list = fragment.listView
+                val adapter = list.adapter as PreferenceGroupAdapter
+                val position = adapter.getPreferenceAdapterPosition(PreferKey.cronet)
+                assertTrue(position >= 0)
+                assertEquals(position + 1, adapter.getPreferenceAdapterPosition(key))
+                (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, list.height / 8)
+            }
+            onView(withText(R.string.rss_video_use_cronet)).check(matches(isCompletelyDisplayed()))
+            assertEquals(enabled, AppConfig.isCronet)
+            assertEquals(checked, AppConfig.rssVideoUseCronet)
+        }
+        openSettings().use { settings ->
+            settings.checkVideo(enabled = true, checked = true)
+            onView(withText(R.string.rss_video_use_cronet)).perform(click())
+            settings.checkVideo(enabled = true, checked = false)
+            screenshot("rss-video-webview")
+            onView(withText("Cronet")).perform(click())
+            settings.checkVideo(enabled = false, checked = false)
+            settings.recreate()
+            settings.checkVideo(enabled = false, checked = false)
+        }
+        prefs.edit().putBoolean(PreferKey.cronet, true).commit()
+        openSettings().use { settings ->
+            settings.checkVideo(enabled = true, checked = false)
+            onView(withText(R.string.rss_video_use_cronet)).perform(click())
+            settings.checkVideo(enabled = true, checked = true)
+            screenshot("rss-video-cronet")
+            onView(withText("Cronet")).perform(click())
+            settings.checkVideo(enabled = false, checked = true)
+            screenshot("rss-video-cronet-disabled")
+        }
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
     @Test fun webSignInAndLanAccessHaveIndependentDefaultsAndNeverStartWeb() {
         val authKey = PreferKey.webAuthEnabled
         val lanKey = PreferKey.webLanAccess

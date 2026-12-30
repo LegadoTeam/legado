@@ -903,6 +903,8 @@
     <string name="check_source_show_debug_message_summary">Hiển thị trạng thái mạng và dấu thời gian trong quá trình kiểm tra nguồn</string>
     <string name="need_login">cần đăng nhập</string>
     <string name="pref_cronet_summary">Sử dụng thành phần mạng Cronet</string>
+    <string name="rss_video_use_cronet">Dùng Cronet cho video RSS</string>
+    <string name="rss_video_use_cronet_summary">Khi tắt, WebView sẽ tải video trong mọi bài viết RSS. Video yêu cầu tiêu đề HTTP tùy chỉnh có thể không phát được.</string>
     <string name="anti_alias">Chống răng cưa</string>
     <string name="pref_anti_alias_summary">Chống răng cưa khi vẽ ảnh</string>
     <string name="upload_url">tải lên url</string>
