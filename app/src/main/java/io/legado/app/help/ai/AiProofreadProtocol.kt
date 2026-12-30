@@ -172,13 +172,32 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 解析 AI 返回的结构化文本；保留 `<think>` 块与接口返回的思考过程，
-     * 若模型未严格遵循标记，仍能优雅降级返回可用正文。
+     * 流式接收过程中的宽松预览解析，仅用于界面实时展示，不用于最终落盘校验。
+     */
+    fun parseStreamPreview(
+        rawResponse: String,
+        extraThinking: String = "",
+    ): Pair<String, String> {
+        val parsed = parseResponse(
+            rawResponse = rawResponse,
+            fallbackOriginal = "",
+            extraThinking = extraThinking,
+            finishReason = null,
+            streamEndedCleanly = true,
+        )
+        return parsed.proofreadContent to parsed.thinkingContent
+    }
+
+    /**
+     * 解析 AI 返回的完整结构化文本；保留 `<think>` 块与接口返回的思考过程，
+     * 并结合 finish_reason、流完整性和正文起止标记判断结果是否被截断。
      */
     fun parseResponse(
         rawResponse: String,
         fallbackOriginal: String,
         extraThinking: String = "",
+        finishReason: String? = null,
+        streamEndedCleanly: Boolean = true,
     ): ParsedProofreadResponse {
         val inlineThinking = thinkBlockRegex.findAll(rawResponse)
             .map { match ->
@@ -196,12 +215,14 @@ object AiProofreadProtocol {
             .joinToString("\n\n")
 
         val cleaned = thinkBlockRegex.replace(rawResponse, "").trim()
+        val lengthCut = finishReason.equals("length", ignoreCase = true)
         if (cleaned.isEmpty()) {
             return ParsedProofreadResponse(
                 proofreadContent = fallbackOriginal,
                 changeSummary = "",
                 contextDelta = BookContextDelta(),
                 thinkingContent = combinedThinking,
+                wasTruncated = lengthCut || !streamEndedCleanly,
             )
         }
 
@@ -216,13 +237,14 @@ object AiProofreadProtocol {
             else -> stripCodeFence(cleaned).ifBlank { fallbackOriginal }
         }
 
+        val incompleteMarkers = (hasContentStart && !hasContentEnd) || (!hasContentStart && hasContentEnd)
         val delta = parseContextDelta(extractedContextJson)
         return ParsedProofreadResponse(
             proofreadContent = finalContent,
             changeSummary = extractedSummary,
             contextDelta = delta,
             thinkingContent = combinedThinking,
-            wasTruncated = hasContentStart && !hasContentEnd,
+            wasTruncated = incompleteMarkers || lengthCut || !streamEndedCleanly,
         )
     }
 
@@ -338,14 +360,29 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 检测单段校对结果是否疑似被模型输出截断（丢字严重或缺少正文结束标记）。
+     * 提取接口地址的主机名用于发送前向读者展示目标。
+     */
+    fun formatTargetHost(apiUrl: String): String {
+        val normalized = normalizeChatCompletionsUrl(apiUrl)
+        return runCatching {
+            val uri = java.net.URI(normalized)
+            val host = uri.host.orEmpty()
+            if (uri.port > 0) "$host:${uri.port}" else host
+        }.getOrDefault(normalized).ifBlank { normalized }
+    }
+
+    /**
+     * 严格检测单段校对结果是否被截断或断流：
+     * - 任意长度章节，只要触发 finish_reason=length、中途 EOF 断流、或正文起止标记不完整，均判定为截断；
+     * - 即使标记完整，只要输出字数异常骤降（不足原文 72%，涵盖短章），也判定为截断。
      */
     fun isLikelyTruncated(originalChunk: String, parsed: ParsedProofreadResponse): Boolean {
+        if (parsed.wasTruncated) return true
         val origLen = originalChunk.trim().length
-        if (origLen < 200) return false
         val outLen = parsed.proofreadContent.trim().length
-        if (outLen < (origLen * 0.72).toInt()) return true
-        if (parsed.wasTruncated && outLen < (origLen * 0.90).toInt()) return true
+        if (origLen == 0) return false
+        if (outLen == 0) return true
+        if (origLen >= 10 && outLen < (origLen * 0.72).toInt()) return true
         return false
     }
 

@@ -14,8 +14,10 @@ import io.legado.app.databinding.DialogAiProofreadBinding
 import io.legado.app.help.ai.AiProofreadConfig
 import io.legado.app.help.ai.AiProofreadEngine
 import io.legado.app.help.ai.AiProofreadOutcome
+import io.legado.app.help.ai.AiProofreadProtocol
 import io.legado.app.help.ai.AiProofreadTaskManager
 import io.legado.app.help.ai.AiProofreadTaskState
+import io.legado.app.help.ai.ApplyResultStatus
 import io.legado.app.help.ai.BookContextMemoryStore
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
@@ -152,6 +154,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.menu_ai_toggle_original -> toggleOriginalView(item)
+            R.id.menu_ai_restore_original -> restoreOriginalContent()
             R.id.menu_ai_context_memory -> showContextMemoryDialog()
             R.id.menu_ai_retry -> startProofread()
             R.id.menu_ai_settings -> showDialogFragment<AiProofreadConfigDialog>()
@@ -202,19 +205,21 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         }
                         binding.tvStart.text = getString(R.string.ai_proofread_retry)
                         binding.tvStart.onClick { startProofread() }
-                        val statusRes = if (state.autoApplied) {
-                            R.string.ai_proofread_auto_applied_status
+                        val statusMessage = if (state.conflictDetected) {
+                            getString(R.string.ai_proofread_conflict_status)
                         } else {
-                            R.string.ai_proofread_done_status
-                        }
-                        setLoadingState(
-                            false,
+                            val statusRes = if (state.autoApplied) {
+                                R.string.ai_proofread_auto_applied_status
+                            } else {
+                                R.string.ai_proofread_done_status
+                            }
                             getString(
                                 statusRes,
                                 outcome.previousChapterCountUsed,
                                 outcome.mergedContext.totalEntityCount,
                             )
-                        )
+                        }
+                        setLoadingState(false, statusMessage)
                     }
 
                     AiProofreadTaskState.Status.FAILED -> {
@@ -283,13 +288,19 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 binding.tvStart.text = getString(R.string.ai_proofread_retry)
                 binding.tvStart.onClick { startProofread() }
             } else {
+                val onLabel = getString(R.string.ai_proofread_scope_on)
+                val offLabel = getString(R.string.ai_proofread_scope_off)
                 binding.tvStatus.text = getString(
-                    R.string.ai_proofread_ready_status,
+                    R.string.ai_proofread_send_scope_status,
                     AiProofreadConfig.model,
+                    AiProofreadProtocol.formatTargetHost(AiProofreadConfig.apiUrl),
+                    loaded.content.length,
                     AiProofreadConfig.previousChapterCount,
-                    loaded.entityCount,
+                    if (AiProofreadConfig.autoExtractContext) onLabel else offLabel,
+                    if (AiProofreadConfig.includeBookMemo) onLabel else offLabel,
                 )
-                startProofread()
+                binding.tvStart.text = getString(R.string.ai_proofread_start)
+                binding.tvStart.onClick { startProofread() }
             }
         }
     }
@@ -372,7 +383,32 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         }
     }
 
-    private fun applyAndSave() {
+    private fun restoreOriginalContent() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val restored = withContext(IO) {
+                val book = ReadBook.book?.takeIf { it.bookUrl == targetBookUrl }
+                    ?: appDb.bookDao.getBook(targetBookUrl)
+                    ?: return@withContext false
+                val chapter = appDb.bookChapterDao.getChapter(targetBookUrl, targetChapterIndex)
+                    ?: return@withContext false
+                AiProofreadEngine.restoreOriginal(book, chapter)
+            }
+            if (restored) {
+                AiProofreadTaskManager.clearState(targetBookUrl, targetChapterIndex)
+                if (ReadBook.book?.bookUrl == targetBookUrl &&
+                    ReadBook.durChapterIndex == targetChapterIndex
+                ) {
+                    ReadBook.loadContent(targetChapterIndex, resetPageOffset = false)
+                }
+                toastOnUi(R.string.ai_proofread_restored_original)
+                dismiss()
+            } else {
+                toastOnUi(R.string.ai_proofread_no_original_backup)
+            }
+        }
+    }
+
+    private fun applyAndSave(forceOverwrite: Boolean = false) {
         val outcome = lastOutcome ?: return
         val finalContent = if (showingOriginal) {
             proofreadDraft
@@ -398,10 +434,25 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         proofreadContent = finalContent,
                         extractedDelta = outcome.extractedDelta,
                         saveContext = AiProofreadConfig.autoExtractContext,
+                        expectedChapterUrl = outcome.chapterUrl.takeIf { it.isNotEmpty() },
+                        expectedSourceRaw = outcome.sourceRawSnapshot,
+                        forceOverwrite = forceOverwrite,
                     )
                 }
             }
-            saved.onSuccess {
+            saved.onSuccess { status ->
+                if (status != ApplyResultStatus.APPLIED) {
+                    binding.tvApply.isEnabled = true
+                    binding.tvStatus.text = getString(R.string.ai_proofread_conflict_status)
+                    alert(titleResource = R.string.ai_proofread_conflict_dialog_title) {
+                        setMessage(R.string.ai_proofread_conflict_dialog_msg)
+                        positiveButton(R.string.ai_proofread_conflict_overwrite) {
+                            applyAndSave(forceOverwrite = true)
+                        }
+                        negativeButton(R.string.ai_proofread_conflict_keep)
+                    }
+                    return@onSuccess
+                }
                 AiProofreadTaskManager.markManuallyApplied(targetBookUrl, targetChapterIndex, finalContent)
                 if (ReadBook.book?.bookUrl == targetBookUrl &&
                     ReadBook.durChapterIndex == targetChapterIndex

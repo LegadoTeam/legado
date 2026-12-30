@@ -143,7 +143,9 @@ object BackupConfig {
         PreferKey.mcpServiceAutoStart,
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
-        PreferKey.audioPlayWakeLock
+        PreferKey.audioPlayWakeLock,
+        PreferKey.aiProofreadProviders,
+        PreferKey.aiProofreadApiKey
     )
 
     //阅读配置

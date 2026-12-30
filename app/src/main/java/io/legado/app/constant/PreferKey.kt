@@ -346,6 +346,7 @@ object PreferKey {
     const val aiProofreadAutoApply = "aiProofreadAutoApply"
     const val aiProofreadProviders = "aiProofreadProviders"
     const val aiProofreadActiveProviderId = "aiProofreadActiveProviderId"
+    const val aiProofreadIncludeBookMemo = "aiProofreadIncludeBookMemo"
     const val aiProofreadCustomPrompt = "aiProofreadCustomPrompt"
     const val readPaddingLargeControls = "readPaddingLargeControls"
     const val showBookMemo = "showBookMemo"

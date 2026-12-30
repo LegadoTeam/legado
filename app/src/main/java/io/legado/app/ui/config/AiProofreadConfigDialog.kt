@@ -80,6 +80,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             swAutoBackground.isChecked = AiProofreadConfig.autoBackground
             swAutoApply.isChecked = AiProofreadConfig.autoApply
             swAutoExtractContext.isChecked = AiProofreadConfig.autoExtractContext
+            swIncludeBookMemo.isChecked = AiProofreadConfig.includeBookMemo
             etCustomPrompt.setText(AiProofreadConfig.customPrompt)
 
             bindCurrentProvider()
@@ -180,6 +181,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                 AiProofreadConfig.autoBackground = settings.autoBackground
                 AiProofreadConfig.autoApply = settings.autoApply
                 AiProofreadConfig.autoExtractContext = settings.autoExtractContext
+                AiProofreadConfig.includeBookMemo = settings.includeBookMemo
                 AiProofreadConfig.customPrompt = settings.customPrompt
                 AiProofreadConfig.notifyChanged()
                 toastOnUi(R.string.ai_proofread_config_saved)
@@ -417,6 +419,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         val autoBackground = swAutoBackground.isChecked
         val autoApply = swAutoApply.isChecked
         val autoExtract = swAutoExtractContext.isChecked
+        val includeBookMemo = swIncludeBookMemo.isChecked
         val disableThinking = swDisableThinking.isChecked
         val customPrompt = etCustomPrompt.text?.toString()?.trim().orEmpty()
 
@@ -445,6 +448,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             disableThinking = disableThinking,
             autoBackground = autoBackground,
             autoApply = autoApply,
+            includeBookMemo = includeBookMemo,
             customPrompt = customPrompt,
         )
     }

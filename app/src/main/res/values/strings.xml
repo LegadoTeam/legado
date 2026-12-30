@@ -84,6 +84,20 @@
     <string name="ai_proofread_thinking_empty">No thinking content returned for this chapter (thinking mode is disabled or not provided by the model).</string>
     <string name="ai_proofread_auto_applied_status">Proofread &amp; auto-applied · Referenced %1$d prev chapters, %2$d book entities</string>
     <string name="ai_proofread_already_done_status">Already proofread · %1$d saved entities (tap Re-proofread to run again)</string>
+    <string name="ai_proofread_include_memo_title">Include book memo</string>
+    <string name="ai_proofread_include_memo_desc">Send your personal book memo to the AI as extra reference (off by default)</string>
+    <string name="ai_proofread_send_scope_status">Target: %1$s (%2$s) · Scope: current chapter (%3$d chars), %4$d prev chapters, memory: %5$s, memo: %6$s</string>
+    <string name="ai_proofread_scope_on">on</string>
+    <string name="ai_proofread_scope_off">off</string>
+    <string name="ai_proofread_conflict_status">Chapter content changed during proofreading; newer text was kept. Review before applying.</string>
+    <string name="ai_proofread_conflict_kept_new">Chapter changed during AI proofreading; kept the newer text without overwriting</string>
+    <string name="ai_proofread_conflict_dialog_title">Chapter Content Changed</string>
+    <string name="ai_proofread_conflict_dialog_msg">The chapter content or source changed after proofreading started. Overwrite with the proofread result anyway?</string>
+    <string name="ai_proofread_conflict_keep">Keep New Text</string>
+    <string name="ai_proofread_conflict_overwrite">Overwrite</string>
+    <string name="ai_proofread_restore_original">Restore Original</string>
+    <string name="ai_proofread_restored_original">Restored pre-proofread original chapter text</string>
+    <string name="ai_proofread_no_original_backup">No pre-proofread original backup found for this chapter</string>
     <!--App-->
     <string name="app_name">Legado</string>
     <string name="app_name_a">Legado·A</string>

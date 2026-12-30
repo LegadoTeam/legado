@@ -726,9 +726,9 @@ object Restore {
         } else {
             null
         }
-        coverRestoreResult.getOrThrow().let {}
-        restoreBackupMediaDirectory(File(path), appCtx.externalFiles, readRecordCoverDirectory).getOrThrow().let {}
-        backgroundRestoreResult?.getOrThrow().let {}
+        coverRestoreResult.getOrThrow()
+        restoreBackupMediaDirectory(File(path), appCtx.externalFiles, readRecordCoverDirectory).getOrThrow()
+        backgroundRestoreResult?.getOrThrow()
         if (!restoredAutoTasks.isNullOrEmpty()) {
             AutoTask.replaceRules(restoredAutoTasks) {
                 appDb.autoTaskRuleDao.upsert(*restoredAutoTasks.toTypedArray())

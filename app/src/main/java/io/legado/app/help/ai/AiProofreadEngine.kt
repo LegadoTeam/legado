@@ -5,9 +5,17 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
-import io.legado.app.help.book.ContentProcessor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+/**
+ * 校对结果写回缓存时的校验状态。
+ */
+enum class ApplyResultStatus {
+    APPLIED,
+    CONFLICT_CHAPTER_CHANGED,
+    CONFLICT_CONTENT_CHANGED,
+}
 
 /**
  * 单次 AI 校对的完整结果，供 UI 预览、思考过程查看、人工微调及最终应用。
@@ -22,34 +30,29 @@ data class AiProofreadOutcome(
     val extractedDelta: BookContextDelta,
     val mergedContext: BookProofreadContext,
     val thinkingContent: String = "",
+    val chapterUrl: String = "",
+    val sourceRawSnapshot: String = originalContent,
 )
 
 /**
  * AI 章节校对核心编排器：
- * 1. 加载当前章节正文（经 ContentProcessor 预处理，与“内容编辑”保持一致）
- * 2. 收集紧邻前 N 章的本地/缓存正文作为上下文参考
- * 3. 加载本书已沉淀的前文档案（人物、关系、地址、物品、剧情概要）及读者书籍备忘录
- * 4. 调用 OpenAI 兼容接口校对（超长章节自动按段落分片）
- * 5. 解析校对结果、思考过程、修改说明与增量实体档案，供自动应用或用户确认后写回章节并更新档案
+ * 1. 直接读取章节原始缓存正文（不应用显示期的替换净化规则，避免写回时重复触发替换）
+ * 2. 按读者开关决定是否附带紧邻前 N 章、前文档案与书籍备忘录
+ * 3. 调用 OpenAI 兼容接口流式校对（长章按段落分片）
+ * 4. 严格区分预览与完整结果：断流、finish_reason=length、标记不完整或任一分段失败时整体失败，保留原缓存与档案
+ * 5. 写回前核对章节身份与原文版本，首次写回前备份原文以支持一键还原
  */
 object AiProofreadEngine {
 
     /**
-     * 读取指定章节用于校对的正文内容。
+     * 读取指定章节用于校对的原始缓存正文（不套用展示期替换净化规则）。
      */
     fun loadChapterText(book: Book, chapter: BookChapter): String? {
-        val raw = BookHelp.getContent(book, chapter) ?: return null
-        val processor = ContentProcessor.get(book.name, book.origin)
-        return processor.getContent(
-            book = book,
-            chapter = chapter,
-            content = raw,
-            includeTitle = false,
-        ).toString().trim()
+        return BookHelp.getContent(book, chapter)?.trim()
     }
 
     /**
-     * 收集当前章节之前的最多 [count] 章已缓存/本地正文，总长度控制在 [maxTotalChars] 以内。
+     * 收集当前章节之前的最多 [count] 章已缓存/本地原始正文，总长度控制在 [maxTotalChars] 以内。
      * 优先保留距离当前章节最近的文本尾部，确保情节衔接紧密。
      */
     fun collectPreviousChapters(
@@ -113,19 +116,32 @@ object AiProofreadEngine {
             throw NoStackTraceException("请先在 AI 校对设置中填写 API Key")
         }
 
+        val rawSnapshot = loadChapterText(book, chapter)
         val original = sourceContent?.trim()?.takeIf { it.isNotEmpty() }
-            ?: loadChapterText(book, chapter)
+            ?: rawSnapshot?.takeIf { it.isNotEmpty() }
             ?: throw NoStackTraceException("无法读取当前章节正文，请先加载章节内容")
 
-        onProgress?.invoke("正在整理前文设定与紧邻章节上下文…")
-        val existingContext = BookContextMemoryStore.load(book.bookUrl, book.name)
-        val bookMemo = runCatching { appDb.bookMemoDao.get(book.bookUrl)?.content }.getOrNull()
-        val prevExcerpts = collectPreviousChapters(
-            book = book,
-            currentChapterIndex = chapter.index,
-            count = settings.previousChapterCount,
-            maxTotalChars = settings.maxContextChars,
-        )
+        onProgress?.invoke("正在整理校对上下文…")
+        val existingContext = if (settings.autoExtractContext) {
+            BookContextMemoryStore.load(book.bookUrl, book.name)
+        } else {
+            BookProofreadContext(bookUrl = book.bookUrl, bookName = book.name)
+        }
+        val bookMemo = if (settings.includeBookMemo) {
+            runCatching { appDb.bookMemoDao.get(book.bookUrl)?.content }.getOrNull()
+        } else {
+            null
+        }
+        val prevExcerpts = if (settings.previousChapterCount > 0) {
+            collectPreviousChapters(
+                book = book,
+                currentChapterIndex = chapter.index,
+                count = settings.previousChapterCount,
+                maxTotalChars = settings.maxContextChars,
+            )
+        } else {
+            emptyList()
+        }
 
         val chunks = AiProofreadProtocol.splitChapterIntoChunks(original)
         val systemPrompt = AiProofreadProtocol.buildSystemPrompt(
@@ -170,7 +186,7 @@ object AiProofreadEngine {
                 author = book.author,
                 chapterTitle = chapter.title,
                 chapterContent = chunk,
-                bookContext = runningContext,
+                bookContext = if (settings.autoExtractContext) runningContext else null,
                 bookMemo = if (index == 0) bookMemo else null,
                 previousChapters = chunkPrevExcerpts,
                 chunkIndex = index,
@@ -183,15 +199,14 @@ object AiProofreadEngine {
                 userPrompt = userPrompt,
                 stream = true,
                 onStreamDelta = { chunkContent, chunkThinking ->
-                    val parsedPreview = AiProofreadProtocol.parseResponse(
+                    val (previewText, previewThinking) = AiProofreadProtocol.parseStreamPreview(
                         rawResponse = chunkContent,
-                        fallbackOriginal = "",
                         extraThinking = chunkThinking,
                     )
-                    val liveContent = (proofreadParts + parsedPreview.proofreadContent)
+                    val liveContent = (proofreadParts + previewText)
                         .filter { it.isNotBlank() }
                         .joinToString("\n")
-                    val liveThinking = (thinkingParts + parsedPreview.thinkingContent)
+                    val liveThinking = (thinkingParts + previewThinking)
                         .filter { it.isNotBlank() }
                         .joinToString("\n\n")
                     onStreamPreview?.invoke(liveContent, liveThinking)
@@ -206,18 +221,24 @@ object AiProofreadEngine {
                 rawResponse = completion.content,
                 fallbackOriginal = chunk,
                 extraThinking = completion.reasoningContent,
+                finishReason = completion.finishReason,
+                streamEndedCleanly = completion.streamEndedCleanly,
             )
+            // 断流、finish_reason=length、正文块不完整或字数异常骤降时直接失败，保留原缓存和档案
             if (AiProofreadProtocol.isLikelyTruncated(chunk, parsed)) {
-                proofreadParts.add(chunk)
                 val segHint = if (chunks.size > 1) "第 ${index + 1}/${chunks.size} 段" else "当前章节"
-                summaries.add(
-                    "- [防截断保护] $segHint AI 输出疑似被截断（原 ${chunk.length} 字 → 返回 ${parsed.proofreadContent.length} 字），已自动保留该段原文"
-                )
-            } else {
-                proofreadParts.add(parsed.proofreadContent)
-                if (parsed.changeSummary.isNotBlank()) {
-                    summaries.add(parsed.changeSummary)
+                val reason = when {
+                    completion.finishReason.equals("length", ignoreCase = true) -> "输出触发长度上限（finish_reason=length）"
+                    !completion.streamEndedCleanly -> "流式响应中途断开（未正常结束）"
+                    parsed.wasTruncated -> "正文区块标记不完整"
+                    else -> "返回字数异常偏少（原 ${chunk.length} 字 → 返回 ${parsed.proofreadContent.length} 字）"
                 }
+                throw NoStackTraceException("AI 校对未完整完成（$segHint：$reason），已保留原正文与档案")
+            }
+
+            proofreadParts.add(parsed.proofreadContent)
+            if (parsed.changeSummary.isNotBlank()) {
+                summaries.add(parsed.changeSummary)
             }
             if (parsed.thinkingContent.isNotBlank()) {
                 val prefix = if (chunks.size > 1) "【第 ${index + 1}/${chunks.size} 段】\n" else ""
@@ -275,11 +296,14 @@ object AiProofreadEngine {
             extractedDelta = combinedDelta,
             mergedContext = mergedContext,
             thinkingContent = combinedThinking,
+            chapterUrl = chapter.url,
+            sourceRawSnapshot = rawSnapshot ?: original,
         )
     }
 
     /**
-     * 将校对后的正文写入书籍缓存，并原子化记录已校对章节索引（按需合并更新前文档案）。
+     * 校验章节身份与原文版本后，将校对后的正文写入书籍缓存，并原子化记录已校对章节索引。
+     * 若请求期间章节已被换源/重写或手工编辑且未开启 [forceOverwrite]，则保留新内容并返回冲突状态。
      */
     fun applyResult(
         book: Book,
@@ -287,14 +311,75 @@ object AiProofreadEngine {
         proofreadContent: String,
         extractedDelta: BookContextDelta?,
         saveContext: Boolean,
-    ) {
-        BookHelp.saveText(book, chapter, proofreadContent)
+        expectedChapterUrl: String? = null,
+        expectedSourceRaw: String? = null,
+        forceOverwrite: Boolean = false,
+    ): ApplyResultStatus {
+        val currentChapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapter.index)
+        val currentRaw = currentChapter?.let { BookHelp.getContent(book, it) }
+        if (!forceOverwrite) {
+            if (expectedChapterUrl != null &&
+                (currentChapter == null || currentChapter.url != expectedChapterUrl)
+            ) {
+                return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
+            }
+            if (expectedSourceRaw != null &&
+                currentRaw != null &&
+                currentRaw.trim() != expectedSourceRaw.trim()
+            ) {
+                return ApplyResultStatus.CONFLICT_CONTENT_CHANGED
+            }
+        }
+        val targetChapter = currentChapter ?: chapter
+        val backupSource = currentRaw ?: expectedSourceRaw
+        if (!backupSource.isNullOrEmpty()) {
+            BookOriginalBackupStore.saveOriginalIfAbsent(
+                bookUrl = book.bookUrl,
+                chapterIndex = targetChapter.index,
+                rawContent = backupSource,
+            )
+        }
+        BookHelp.saveText(book, targetChapter, proofreadContent)
         BookContextMemoryStore.saveProofreadResult(
             bookUrl = book.bookUrl,
             bookName = book.name,
             delta = extractedDelta,
-            chapterIndex = chapter.index,
+            chapterIndex = targetChapter.index,
             saveEntities = saveContext,
         ).let { }
+        return ApplyResultStatus.APPLIED
+    }
+
+    /**
+     * 将指定章节还原为校对前备份的原始缓存正文，并移除已校对标记。
+     */
+    fun restoreOriginal(book: Book, chapter: BookChapter): Boolean {
+        val original = BookOriginalBackupStore.loadOriginal(book.bookUrl, chapter.index)
+            ?: return false
+        BookHelp.saveText(book, chapter, original)
+        BookContextMemoryStore.unmarkChapterProofread(book.bookUrl, chapter.index)
+        BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index)
+        return true
+    }
+
+    /**
+     * 供单元测试验证章节身份与原文版本冲突判断的纯逻辑辅助函数。
+     */
+    internal fun detectWriteConflict(
+        expectedChapterUrl: String?,
+        currentChapterUrl: String?,
+        expectedSourceRaw: String?,
+        currentRaw: String?,
+    ): ApplyResultStatus {
+        if (expectedChapterUrl != null && expectedChapterUrl != currentChapterUrl) {
+            return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
+        }
+        if (expectedSourceRaw != null &&
+            currentRaw != null &&
+            currentRaw.trim() != expectedSourceRaw.trim()
+        ) {
+            return ApplyResultStatus.CONFLICT_CONTENT_CHANGED
+        }
+        return ApplyResultStatus.APPLIED
     }
 }

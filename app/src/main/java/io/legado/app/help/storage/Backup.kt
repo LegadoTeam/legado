@@ -103,6 +103,8 @@ internal val lanTransferIgnoredPrefKeys = setOf(
     PreferKey.webDavAccount,
     PreferKey.webDavPassword,
     PreferKey.webDavDir,
+    PreferKey.aiProofreadProviders,
+    PreferKey.aiProofreadApiKey,
 )
 
 /**

@@ -113,7 +113,7 @@ class App : Application() {
             URL.setURLStreamHandlerFactory(ObsoleteUrlFactory(okHttpClient))
             launch { installGmsTlsProvider(appCtx) }
             //初始化封面
-            BookCover.toString().let {}
+            BookCover.toString()
             //异常中断的书单导入转为导入失败，等待手动处理
             launch { BookListImportCoordinator.recoverInterruptedImports() }
             //清除过期数据

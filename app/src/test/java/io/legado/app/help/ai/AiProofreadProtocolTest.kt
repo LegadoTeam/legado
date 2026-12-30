@@ -1,8 +1,14 @@
 package io.legado.app.help.ai
 
+import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.lanTransferIgnoredPrefKeys
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.StringReader
 
 class AiProofreadProtocolTest {
 
@@ -313,5 +319,102 @@ class AiProofreadProtocolTest {
         )
         val promptText = ctx.toPromptTextForChapter("本章中，角色1 突然现身相助。")
         assertTrue(promptText.contains("角色1：第1 号人物"))
+    }
+
+    @Test
+    fun shortChapterTruncationAndPrematureEofAreRejected() = runBlocking {
+        val shortChapter = "白纸上写着甲。".repeat(15) // ~105 字，小于 200 字
+
+        // 场景 1：SSE 返回 finish_reason=length 且仅有起始标记与单个“甲”
+        val lengthSse = """
+            data: {"choices":[{"delta":{"content":"${AiProofreadProtocol.CONTENT_START}\n甲"}}]}
+            data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+            data: [DONE]
+        """.trimIndent()
+        val lengthResult = AiProofreadClient.readSseStream(BufferedReader(StringReader(lengthSse)), null)
+        assertEquals("length", lengthResult.finishReason)
+        assertFalse(lengthResult.streamEndedCleanly)
+        val parsedLength = AiProofreadProtocol.parseResponse(
+            rawResponse = lengthResult.content,
+            fallbackOriginal = shortChapter,
+            finishReason = lengthResult.finishReason,
+            streamEndedCleanly = lengthResult.streamEndedCleanly,
+        )
+        assertTrue(AiProofreadProtocol.isLikelyTruncated(shortChapter, parsedLength))
+
+        // 场景 2：SSE 中途 EOF（无 finish_reason 且无 [DONE]）
+        val eofSse = """
+            data: {"choices":[{"delta":{"content":"${AiProofreadProtocol.CONTENT_START}\n甲"}}]}
+        """.trimIndent()
+        val eofResult = AiProofreadClient.readSseStream(BufferedReader(StringReader(eofSse)), null)
+        assertFalse(eofResult.streamEndedCleanly)
+        val parsedEof = AiProofreadProtocol.parseResponse(
+            rawResponse = eofResult.content,
+            fallbackOriginal = shortChapter,
+            finishReason = eofResult.finishReason,
+            streamEndedCleanly = eofResult.streamEndedCleanly,
+        )
+        assertTrue(AiProofreadProtocol.isLikelyTruncated(shortChapter, parsedEof))
+    }
+
+    @Test
+    fun cancelInvalidatesTaskTokenAndConflictCheckProtectsNewerContent() {
+        val token = AiProofreadTaskManager.registerTestToken("book://test", 1)
+        assertTrue(AiProofreadTaskManager.isTestTokenActive("book://test", 1, token))
+        AiProofreadTaskManager.cancel("book://test", 1)
+        assertFalse(AiProofreadTaskManager.isTestTokenActive("book://test", 1, token))
+
+        assertEquals(
+            ApplyResultStatus.CONFLICT_CHAPTER_CHANGED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = "ch://1-new",
+                expectedSourceRaw = "原文",
+                currentRaw = "原文",
+            )
+        )
+        assertEquals(
+            ApplyResultStatus.CONFLICT_CONTENT_CHANGED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = "ch://1",
+                expectedSourceRaw = "旧正文",
+                currentRaw = "读者手工编辑后的新正文",
+            )
+        )
+        assertEquals(
+            ApplyResultStatus.APPLIED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = "ch://1",
+                expectedSourceRaw = "原始正文",
+                currentRaw = "原始正文",
+            )
+        )
+    }
+
+    @Test
+    fun safeDefaultsAndBackupExclusionAreEnforced() {
+        assertEquals(0, AiProofreadConfig.DEFAULT_PREVIOUS_CHAPTER_COUNT)
+        assertFalse(AiProofreadConfig.DEFAULT_AUTO_BACKGROUND)
+        assertFalse(AiProofreadConfig.DEFAULT_AUTO_APPLY)
+        assertFalse(AiProofreadConfig.DEFAULT_AUTO_EXTRACT_CONTEXT)
+        assertFalse(AiProofreadConfig.DEFAULT_INCLUDE_BOOK_MEMO)
+
+        val promptWithoutMemo = AiProofreadProtocol.buildUserPrompt(
+            bookName = "测试书",
+            author = "作者",
+            chapterTitle = "第一章",
+            chapterContent = "白纸上写着甲。",
+            bookContext = null,
+            bookMemo = null,
+            previousChapters = emptyList(),
+        )
+        assertFalse(promptWithoutMemo.contains("读者书籍备忘录"))
+        assertFalse(promptWithoutMemo.contains("已记录的前文设定"))
+        assertFalse(promptWithoutMemo.contains("紧邻前文内容参考"))
+
+        assertTrue(PreferKey.aiProofreadProviders in lanTransferIgnoredPrefKeys)
+        assertTrue(PreferKey.aiProofreadApiKey in lanTransferIgnoredPrefKeys)
     }
 }

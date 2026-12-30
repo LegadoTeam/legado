@@ -83,6 +83,20 @@
     <string name="ai_proofread_thinking_empty">本次校对未返回思考过程（已关闭思考模式或模型未输出思考内容）。</string>
     <string name="ai_proofread_auto_applied_status">校对完成并已自动应用 · 已参考前 %1$d 章，累计设定 %2$d 条</string>
     <string name="ai_proofread_already_done_status">本章已校对过 · 累计设定 %1$d 条（如需重校请点击「重新校对」）</string>
+    <string name="ai_proofread_include_memo_title">附带本书备忘录</string>
+    <string name="ai_proofread_include_memo_desc">将读者填写的书籍备忘录发送给 AI 作为参考（默认关闭）</string>
+    <string name="ai_proofread_send_scope_status">发送目标：%1$s（%2$s）· 范围：本章 %3$d 字，前 %4$d 章，档案%5$s，备忘录%6$s</string>
+    <string name="ai_proofread_scope_on">开启</string>
+    <string name="ai_proofread_scope_off">关闭</string>
+    <string name="ai_proofread_conflict_status">校对期间章节正文已发生变化，已保留新内容未覆盖，请核对差异后再决定是否应用</string>
+    <string name="ai_proofread_conflict_kept_new">校对期间章节内容已变化，已保留新内容未覆盖</string>
+    <string name="ai_proofread_conflict_dialog_title">章节内容已变更</string>
+    <string name="ai_proofread_conflict_dialog_msg">自本次校对发起后，该章节的原正文或来源已发生变化。是否仍要用当前校对结果覆盖？</string>
+    <string name="ai_proofread_conflict_keep">保留新内容</string>
+    <string name="ai_proofread_conflict_overwrite">确认覆盖</string>
+    <string name="ai_proofread_restore_original">还原校对前原文</string>
+    <string name="ai_proofread_restored_original">已还原校对前的章节原文并刷新阅读页</string>
+    <string name="ai_proofread_no_original_backup">本章暂无可还原的校对前原文备份</string>
     <!--App-->
     <string name="app_name">阅读</string>
     <string name="app_name_a">阅读·A</string>

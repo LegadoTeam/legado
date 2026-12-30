@@ -25,7 +25,7 @@ fun Context.toastOnUi(message: Int, duration: Int = Toast.LENGTH_SHORT) {
 @Suppress("DEPRECATION")
 fun Context.toastOnUi(message: CharSequence?, duration: Int = Toast.LENGTH_SHORT) {
     runOnUI {
-        try {
+        kotlin.runCatching {
             toast?.cancel()
             toast = Toast(this)
             val isLight = ColorUtils.isColorLight(bottomBackground)
@@ -37,14 +37,13 @@ fun Context.toastOnUi(message: CharSequence?, duration: Int = Toast.LENGTH_SHORT
             }
             toast?.duration = duration
             toast?.show()
-        } catch (_: Throwable) {
         }
     }
 }
 
 fun Context.toastOnUiLegacy(message: CharSequence) {
     runOnUI {
-        try {
+        kotlin.runCatching {
             if (toastLegacy == null || BuildConfig.DEBUG || AppConfig.recordLog) {
                 toastLegacy = Toast.makeText(this, message, Toast.LENGTH_SHORT)
             } else {
@@ -52,7 +51,6 @@ fun Context.toastOnUiLegacy(message: CharSequence) {
                 toastLegacy?.duration = Toast.LENGTH_SHORT
             }
             toastLegacy?.show()
-        } catch (_: Throwable) {
         }
     }
 }
@@ -67,7 +65,7 @@ fun Context.longToastOnUi(message: CharSequence?) {
 
 fun Context.longToastOnUiLegacy(message: CharSequence) {
     runOnUI {
-        try {
+        kotlin.runCatching {
             if (toastLegacy == null || BuildConfig.DEBUG || AppConfig.recordLog) {
                 toastLegacy = Toast.makeText(this, message, Toast.LENGTH_LONG)
             } else {
@@ -75,7 +73,6 @@ fun Context.longToastOnUiLegacy(message: CharSequence) {
                 toastLegacy?.duration = Toast.LENGTH_LONG
             }
             toastLegacy?.show()
-        } catch (_: Throwable) {
         }
     }
 }

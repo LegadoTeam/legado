@@ -88,10 +88,11 @@ data class AiProofreadSettings(
     val maxContextChars: Int,
     val timeoutSeconds: Int,
     val temperature: Float,
-    val autoExtractContext: Boolean,
+    val autoExtractContext: Boolean = false,
     val disableThinking: Boolean = true,
-    val autoBackground: Boolean = true,
-    val autoApply: Boolean = true,
+    val autoBackground: Boolean = false,
+    val autoApply: Boolean = false,
+    val includeBookMemo: Boolean = false,
     val customPrompt: String,
 ) {
     val isConfigured: Boolean
@@ -105,10 +106,14 @@ data class AiProofreadSettings(
 object AiProofreadConfig {
     const val DEFAULT_API_URL = "https://api.openai.com/v1/chat/completions"
     const val DEFAULT_MODEL = "gpt-4o-mini"
-    const val DEFAULT_PREVIOUS_CHAPTER_COUNT = 2
+    const val DEFAULT_PREVIOUS_CHAPTER_COUNT = 0
     const val DEFAULT_MAX_CONTEXT_CHARS = 4000
     const val DEFAULT_TIMEOUT_SECONDS = 90
     const val DEFAULT_TEMPERATURE = 0.2f
+    const val DEFAULT_AUTO_EXTRACT_CONTEXT = false
+    const val DEFAULT_AUTO_BACKGROUND = false
+    const val DEFAULT_AUTO_APPLY = false
+    const val DEFAULT_INCLUDE_BOOK_MEMO = false
 
     fun getProviders(): List<AiProofreadProvider> {
         val raw = appCtx.getPrefString(PreferKey.aiProofreadProviders)?.trim().orEmpty()
@@ -202,16 +207,20 @@ object AiProofreadConfig {
         )
 
     var autoExtractContext: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoExtractContext, true)
+        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoExtractContext, DEFAULT_AUTO_EXTRACT_CONTEXT)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoExtractContext, value)
 
     var autoBackground: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoBackground, true)
+        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, value)
 
     var autoApply: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoApply, true)
+        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadAutoApply, DEFAULT_AUTO_APPLY)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadAutoApply, value)
+
+    var includeBookMemo: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, DEFAULT_INCLUDE_BOOK_MEMO)
+        set(value) = appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, value)
 
     var customPrompt: String
         get() = appCtx.getPrefString(PreferKey.aiProofreadCustomPrompt)?.trim().orEmpty()
@@ -247,6 +256,7 @@ object AiProofreadConfig {
             disableThinking = provider.disableThinking,
             autoBackground = autoBackground,
             autoApply = autoApply,
+            includeBookMemo = includeBookMemo,
             customPrompt = customPrompt,
         )
     }

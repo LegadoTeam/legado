@@ -16,11 +16,19 @@ import java.io.BufferedReader
 import java.util.concurrent.TimeUnit
 
 /**
- * 单次 Chat Completions 接口返回的原始内容与思考过程。
+ * 单次 Chat Completions 接口返回的原始内容、思考过程及流完整性标记。
  */
 data class AiChatCompletionResult(
     val content: String,
     val reasoningContent: String = "",
+    val finishReason: String? = null,
+    val streamEndedCleanly: Boolean = true,
+)
+
+internal data class SseDeltaChunk(
+    val content: String = "",
+    val thinking: String = "",
+    val finishReason: String? = null,
 )
 
 /**
@@ -154,7 +162,7 @@ object AiProofreadClient {
         }
     }
 
-    private suspend fun readSseStream(
+    internal suspend fun readSseStream(
         reader: BufferedReader,
         onStreamDelta: ((contentSoFar: String, thinkingSoFar: String) -> Unit)?,
     ): AiChatCompletionResult {
@@ -162,6 +170,8 @@ object AiProofreadClient {
         val thinkingBuf = StringBuilder()
         val rawFallbackBuf = StringBuilder()
         var sawSseData = false
+        var sawDone = false
+        var lastFinishReason: String? = null
         var lastNotifyAt = 0L
 
         while (true) {
@@ -178,15 +188,19 @@ object AiProofreadClient {
             if (!trimmed.startsWith("data:")) continue
             sawSseData = true
             val data = trimmed.removePrefix("data:").trim()
-            if (data.isEmpty() || data == "[DONE]") {
-                if (data == "[DONE]") break
-                continue
+            if (data.isEmpty()) continue
+            if (data == "[DONE]") {
+                sawDone = true
+                break
             }
 
-            val (deltaContent, deltaThinking) = parseSseDelta(data)
-            if (deltaContent.isNotEmpty() || deltaThinking.isNotEmpty()) {
-                contentBuf.append(deltaContent)
-                thinkingBuf.append(deltaThinking)
+            val chunk = parseSseChunk(data)
+            if (!chunk.finishReason.isNullOrBlank()) {
+                lastFinishReason = chunk.finishReason
+            }
+            if (chunk.content.isNotEmpty() || chunk.thinking.isNotEmpty()) {
+                contentBuf.append(chunk.content)
+                thinkingBuf.append(chunk.thinking)
                 if (onStreamDelta != null) {
                     val now = System.currentTimeMillis()
                     if (now - lastNotifyAt >= STREAM_CALLBACK_INTERVAL_MS) {
@@ -210,28 +224,38 @@ object AiProofreadClient {
         if (finalContent.isBlank()) {
             throw NoStackTraceException("AI 流式响应未返回正文内容")
         }
+        // 必须收到 [DONE] 或正常的非 length finish_reason，否则视为中途断流/EOF
+        val endedCleanly = (sawDone || !lastFinishReason.isNullOrBlank()) &&
+            !lastFinishReason.equals("length", ignoreCase = true)
         return AiChatCompletionResult(
             content = finalContent,
             reasoningContent = finalThinking,
+            finishReason = lastFinishReason,
+            streamEndedCleanly = endedCleanly,
         )
     }
 
     /**
-     * 解析单条 SSE `data:` JSON 片段中的增量正文与思考内容。
+     * 解析单条 SSE `data:` JSON 片段中的增量正文、思考内容与 finish_reason。
      */
-    internal fun parseSseDelta(dataJson: String): Pair<String, String> {
+    internal fun parseSseChunk(dataJson: String): SseDeltaChunk {
         val root = runCatching { JsonParser.parseString(dataJson).asJsonObject }.getOrNull()
-            ?: return "" to ""
+            ?: return SseDeltaChunk()
 
         val errorMsg = extractApiError(dataJson)
         if (root.has("error") && !errorMsg.isNullOrBlank()) {
             throw NoStackTraceException("AI 流式返回错误：$errorMsg")
         }
 
-        val choices = root.getAsJsonArray("choices") ?: return "" to ""
-        if (choices.size() == 0) return "" to ""
+        val choices = root.getAsJsonArray("choices") ?: return SseDeltaChunk()
+        if (choices.size() == 0) return SseDeltaChunk()
         val first = choices[0].asJsonObject
         val delta = first.getAsJsonObject("delta") ?: first.getAsJsonObject("message")
+        val finishReason = first.get("finish_reason")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         val content = extractTextElement(delta?.get("content") ?: first.get("text"))
         val thinking = extractTextElement(
@@ -240,7 +264,15 @@ object AiProofreadClient {
                 ?: delta?.get("thinking")
                 ?: first.get("reasoning_content")
         )
-        return content to thinking
+        return SseDeltaChunk(content = content, thinking = thinking, finishReason = finishReason)
+    }
+
+    /**
+     * 解析单条 SSE `data:` JSON 片段中的增量正文与思考内容。
+     */
+    internal fun parseSseDelta(dataJson: String): Pair<String, String> {
+        val chunk = parseSseChunk(dataJson)
+        return chunk.content to chunk.thinking
     }
 
     /**
@@ -410,6 +442,11 @@ object AiProofreadClient {
         }
         val first = choices[0].asJsonObject
         val message = first.getAsJsonObject("message")
+        val finishReason = first.get("finish_reason")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
         val content = extractTextElement(message?.get("content") ?: first.get("text"))
         val reasoning = extractTextElement(
             message?.get("reasoning_content")
@@ -423,6 +460,8 @@ object AiProofreadClient {
         return AiChatCompletionResult(
             content = content,
             reasoningContent = reasoning.trim(),
+            finishReason = finishReason,
+            streamEndedCleanly = !finishReason.equals("length", ignoreCase = true),
         )
     }
 

@@ -66,6 +66,17 @@ data class BookProofreadContext(
         )
     }
 
+    fun unmarkChapterProofread(
+        chapterIndex: Int,
+        now: Long = System.currentTimeMillis(),
+    ): BookProofreadContext {
+        if (chapterIndex !in proofreadChapterIndices) return this
+        return copy(
+            proofreadChapterIndices = proofreadChapterIndices.filterNot { it == chapterIndex },
+            updatedAt = now,
+        )
+    }
+
     fun merge(
         delta: BookContextDelta,
         chapterIndex: Int,
@@ -398,12 +409,81 @@ object BookContextMemoryStore {
     }
 
     @Synchronized
+    fun unmarkChapterProofread(bookUrl: String, chapterIndex: Int) {
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        val current = load(bookUrl)
+        val updated = current.unmarkChapterProofread(chapterIndex)
+        if (updated !== current) {
+            save(updated)
+        }
+    }
+
+    @Synchronized
     fun clear(bookUrl: String) {
-        runCatching {
+        try {
             val file = fileFor(bookUrl)
-            if (file.exists()) file.delete()
-        }.onFailure {
-            AppLog.put("清空 AI 校对前文档案失败: ${it.localizedMessage}", it)
+            if (file.exists()) file.delete().let { }
+        } catch (e: Throwable) {
+            AppLog.put("清空 AI 校对前文档案失败: ${e.localizedMessage}", e)
+        }
+    }
+}
+
+/**
+ * 章节原始正文备份存储：在首次写回 AI 校对结果前保留原始缓存正文，支持随时一键还原。
+ */
+object BookOriginalBackupStore {
+    private val rootDir: File
+        get() = File(appCtx.filesDir, "ai_proofread_backups").apply {
+            if (!exists()) mkdirs().let { }
+        }
+
+    private fun fileFor(bookUrl: String, chapterIndex: Int): File {
+        val bookDir = File(rootDir, MD5Utils.md5Encode(bookUrl)).apply {
+            if (!exists()) mkdirs().let { }
+        }
+        return File(bookDir, "$chapterIndex.txt")
+    }
+
+    @Synchronized
+    fun saveOriginalIfAbsent(bookUrl: String, chapterIndex: Int, rawContent: String) {
+        if (bookUrl.isBlank() || chapterIndex < 0 || rawContent.isEmpty()) return
+        try {
+            val file = fileFor(bookUrl, chapterIndex)
+            if (!file.exists()) {
+                file.writeText(rawContent)
+            }
+        } catch (e: Throwable) {
+            AppLog.put("备份 AI 校对章节原文失败: ${e.localizedMessage}", e)
+        }
+    }
+
+    @Synchronized
+    fun loadOriginal(bookUrl: String, chapterIndex: Int): String? {
+        if (bookUrl.isBlank() || chapterIndex < 0) return null
+        return try {
+            val file = fileFor(bookUrl, chapterIndex)
+            if (file.exists()) file.readText() else null
+        } catch (e: Throwable) {
+            AppLog.put("读取 AI 校对章节原文备份失败: ${e.localizedMessage}", e)
+            null
+        }
+    }
+
+    @Synchronized
+    fun hasBackup(bookUrl: String, chapterIndex: Int): Boolean {
+        if (bookUrl.isBlank() || chapterIndex < 0) return false
+        return fileFor(bookUrl, chapterIndex).exists()
+    }
+
+    @Synchronized
+    fun deleteBackup(bookUrl: String, chapterIndex: Int) {
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        try {
+            val file = fileFor(bookUrl, chapterIndex)
+            if (file.exists()) file.delete().let { }
+        } catch (e: Throwable) {
+            AppLog.put("删除 AI 校对章节原文备份失败: ${e.localizedMessage}", e)
         }
     }
 }

@@ -8,6 +8,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_ai_restore_original"
+        android:title="@string/ai_proofread_restore_original"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_ai_context_memory"
         android:title="@string/ai_proofread_context_memory"
         app:showAsAction="never" />
