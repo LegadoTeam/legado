@@ -60,6 +60,8 @@ class AudioSubtitlePager(
     private var qualityColors: QualityColors? = null
     var onQualitySubtitle: ((String?, String?) -> Unit)? = null
     private var lastUserTouchAt = 0L
+    /** 程序滚动（自动换段跟位 / 空闲归位）标记：期间触发的 onScrolled / SETTLING 不算用户操作。 */
+    private var autoScrolling = false
     private val autoReturnToActive = Runnable {
         if (!isShowingSubtitleList || userInteracting) return@Runnable
         if (SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS) return@Runnable
@@ -132,6 +134,7 @@ class AudioSubtitlePager(
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        autoScrolling = false
                         userInteracting = true
                         noteUserActivity()
                     }
@@ -146,14 +149,18 @@ class AudioSubtitlePager(
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    // 只对用户滚动（拖拽中或刚松手）隐藏底栏；程序平滑归位触发的滚动不隐藏
+                    // 只对用户滚动（拖拽中或刚松手）隐藏底栏；程序换段跟位/空闲归位触发的滚动不隐藏
+                    if (autoScrolling) return
                     val recent = SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS
                     if (dy != 0 && (userInteracting || recent)) onSubtitleUserScroll?.invoke()
                 }
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
-                        RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity()
+                        // 程序平滑滚动也会进 SETTLING，不能当成用户活动来刷新 lastUserTouchAt
+                        RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING ->
+                            if (!autoScrolling) noteUserActivity()
                         RecyclerView.SCROLL_STATE_IDLE -> {
+                            autoScrolling = false
                             scrollingTo = -1
                             scheduleAutoReturn()
                         }
@@ -338,6 +345,7 @@ class AudioSubtitlePager(
             // 直接定位：走同一条路径，不留下"先推到下沿"的中间态
             recyclerView.stopScroll()
             scrollingTo = -1
+            autoScrolling = true
             layoutManager.scrollToPositionWithOffset(index, offset)
             return
         }
@@ -348,6 +356,7 @@ class AudioSubtitlePager(
         if (view == null) {
             recyclerView.stopScroll()
             scrollingTo = -1
+            autoScrolling = true
             layoutManager.scrollToPositionWithOffset(index, offset)
             return
         }
@@ -357,6 +366,7 @@ class AudioSubtitlePager(
         if (kotlin.math.abs(dy) < minDelta) return
         recyclerView.stopScroll()
         scrollingTo = index
+        autoScrolling = true
         recyclerView.smoothScrollBy(
             0,
             dy,

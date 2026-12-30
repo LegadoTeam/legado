@@ -97,12 +97,13 @@ class AudioPlayActivity :
     override val viewModel by viewModels<AudioPlayViewModel>()
     private val speedControlPopup by lazy { SliderPopup(this, SPEED) }
     private var adjustProgress = false
+    /** 点完整歌词跳段时资源尚未加载：保留原播放按钮外观，直到加载结束。 */
+    private var subtitleJumpLoading = false
     private var playMode = AudioPlay.PlayMode.LIST_END_STOP
     private val subtitlePager: AudioSubtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
-            AudioPlay.adjustProgress(time.toInt())
-            playButton(false)
+            jumpToSubtitleTime(time)
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
@@ -121,6 +122,7 @@ class AudioPlayActivity :
             if (it[0] != AudioPlay.book?.durChapterIndex
                 || it[1] == 0
             ) {
+                cancelSubtitleJumpLoading()
                 AudioPlay.skipTo(it[0] as Int)
             }
         }
@@ -459,11 +461,19 @@ class AudioPlayActivity :
                 )
             )
         }
+        binding.tvTimer.setOnLongClickListener {
+            // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
+            AudioPlay.setTimer(0)
+            true
+        }
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.qualityBottom.applyNavigationBarPadding()
         binding.fitPlaybackControls { qualityUi.isQuality() }
         qualityUi.onPlayClick = { playButton() }
-        qualityUi.onLongClickPlay = { AudioPlay.stop() }
+        qualityUi.onLongClickPlay = {
+            cancelSubtitleJumpLoading()
+            AudioPlay.stop()
+        }
         qualityUi.onSeekStart = { adjustProgress = true }
         qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = p.toDurationTime() }
         qualityUi.onSeekStop = { p ->
@@ -500,12 +510,15 @@ class AudioPlayActivity :
             playButton()
         }
         binding.fabPlayStop.onLongClick {
+            cancelSubtitleJumpLoading()
             AudioPlay.stop()
         }
         binding.ivSkipNext.setOnClickListener {
+            cancelSubtitleJumpLoading()
             AudioPlay.next()
         }
         binding.ivSkipPrevious.setOnClickListener {
+            cancelSubtitleJumpLoading()
             AudioPlay.prev()
         }
         binding.ivChapter.setOnClickListener {
@@ -610,8 +623,7 @@ class AudioPlayActivity :
                     setTimelineTextColor(accentColor)
                     setDraggable(true, object : OnPlayClickListener {
                         override fun onPlayClick(time: Long): Boolean {
-                            AudioPlay.adjustProgress(time.toInt())
-                            playButton(false)
+                            jumpToSubtitleTime(time)
                             return true
                         }
                     })
@@ -665,7 +677,55 @@ class AudioPlayActivity :
         return result
     }
 
+    private fun jumpToSubtitleTime(time: Long) {
+        AudioPlay.adjustProgress(time.toInt())
+        if (AudioPlay.durMediaUrl.isNotEmpty()) {
+            when (AudioPlay.status) {
+                Status.PLAY -> Unit
+                Status.PAUSE -> AudioPlay.resume(this)
+                else -> AudioPlay.loadOrUpPlayUrl()
+            }
+            return
+        }
+        if (AudioPlay.status == Status.PLAY) {
+            subtitleJumpLoading = true
+            showPlaybackLoading(true)
+        }
+        AudioPlay.loadOrUpPlayUrl()
+    }
+
+    private fun cancelSubtitleJumpLoading() {
+        if (!subtitleJumpLoading) return
+        subtitleJumpLoading = false
+        showPlaybackLoading(false)
+    }
+
+    private fun showPlaybackLoading(showLoading: Boolean) {
+        if (qualityUi.isQuality()) {
+            // 新 UI：加载圈画在自建播放键内，不再驱动老 fab 槽里的 spinner，避免隐藏父内仍占帧
+            qualityUi.setLoading(showLoading)
+        } else {
+            binding.progressLoading.visible(showLoading)
+            qualityUi.setLoading(showLoading)
+        }
+    }
+
+    private fun applyPlaybackState(status: Int) {
+        if (status == Status.PLAY) {
+            binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
+        } else {
+            binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+        }
+        qualityUi.setPlaying(status == Status.PLAY, true)
+        if (status == Status.PLAY) {
+            binding.progressLoading.gone()
+            qualityUi.setLoading(false)
+        }
+        coverRotationController?.sync()
+    }
+
     private fun playButton(noLyr: Boolean = true) {
+        cancelSubtitleJumpLoading()
         val status = AudioPlay.status
         when (status) {
             Status.PLAY if noLyr -> {
@@ -692,6 +752,7 @@ class AudioPlayActivity :
         if (book.isAudio) {
             viewModel.changeTo(source, book, toc, onSuccess)
         } else {
+            cancelSubtitleJumpLoading()
             AudioPlay.stop()
             lifecycleScope.launch {
                 withContext(IO) {
@@ -756,17 +817,19 @@ class AudioPlayActivity :
         }
         observeEventSticky<Int>(EventBus.AUDIO_STATE) {
             AudioPlay.status = it
-            if (it == Status.PLAY) {
-                binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
-            } else {
-                binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+            if (subtitleJumpLoading && it == Status.STOP && AudioPlayService.isRun) {
+                // 字幕跳段加载链路内部重新 prepare 发出的过渡 STOP：保持原播放按钮外观与加载圈
+                coverRotationController?.sync()
+                return@observeEventSticky
             }
-            qualityUi.setPlaying(it == Status.PLAY, true)
-            if (it == Status.PLAY) {
-                binding.progressLoading.gone()
-                qualityUi.setLoading(false)
+            if (subtitleJumpLoading && it != Status.PLAY) {
+                subtitleJumpLoading = false
+                showPlaybackLoading(false)
             }
-            coverRotationController?.sync()
+            if (it == Status.PLAY) {
+                subtitleJumpLoading = false
+            }
+            applyPlaybackState(it)
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
             binding.tvSubTitle.text = it
@@ -856,15 +919,19 @@ class AudioPlayActivity :
 
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
-            // 播放态即非加载态：缓存/预加载命中时上游可能不再发 upLoading(false)
-            val showLoading = loading && AudioPlay.status != Status.PLAY
-            if (qualityUi.isQuality()) {
-                // 新 UI：加载圈画在自建播放键内，不再驱动老 fab 槽里的 spinner，避免隐藏父内仍占帧
-                qualityUi.setLoading(showLoading)
-            } else {
-                binding.progressLoading.visible(showLoading)
-                qualityUi.setLoading(showLoading)
+            if (subtitleJumpLoading && !loading &&
+                (AudioPlay.durMediaUrl.isEmpty() || AudioPlay.status != Status.PLAY)
+            ) {
+                // 未拿到资源或播放出错：退出播放中加载态，回到真实 STOP 的播放三角
+                if (AudioPlay.durMediaUrl.isEmpty()) AudioPlay.status = Status.STOP
+                subtitleJumpLoading = false
+                showPlaybackLoading(false)
+                applyPlaybackState(AudioPlay.status)
+                return@runOnUiThread
             }
+            // 播放态即非加载态：缓存/预加载命中时上游可能不再发 upLoading(false)
+            val showLoading = subtitleJumpLoading || (loading && AudioPlay.status != Status.PLAY)
+            showPlaybackLoading(showLoading)
         }
     }
 }

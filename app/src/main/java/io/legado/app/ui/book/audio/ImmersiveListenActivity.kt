@@ -483,6 +483,11 @@ class ImmersiveListenActivity :
                 )
             )
         }
+        binding.tvTimer.setOnLongClickListener {
+            // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
+            ReadAloud.setTimer(this, 0)
+            true
+        }
         initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
         binding.qualityBottom.applyNavigationBarPadding()
