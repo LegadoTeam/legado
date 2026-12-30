@@ -28,6 +28,7 @@ import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnLayout
 import android.view.MenuItem
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
@@ -142,20 +143,8 @@ class QualityUi(
     private var lastValidGeom: CoverGeom? = null
     private var lastValidPlan: SubtitlePlan? = null
 
-    /** 老→新切换钉死等候态：圆脱离约束链钉在快照原位，底栏就位后再挂链平移。仅老→新生效。 */
-    private var pinnedEnter = false
-    private var pinnedLeft = 0
-    private var pinnedTop = 0
-    private var pinnedSize = 0
-    private val settleHandler = Handler(Looper.getMainLooper())
-    private var settleRunnable: Runnable? = null
-    private var settleCheckRunnable: Runnable? = null
-    /** 上一帧底栏/字幕容器/章名高度，用于判定整页是否已布局稳定。 */
-    private var settlePrevHeights: IntArray? = null
-    private var settleStableRounds = 0
-    /** 就位轮询间隔与超时上限（ms）：连续两帧高度不变视为整页落定，超时强就位兜底。 */
-    private val settlePollInterval = 16L
-    private val settleTimeout = 300L
+    /** 老→新一次性就位标记：底栏量出真实高度后执行且只执行一次。 */
+    private var enterLayoutDone = false
 
     /** 封面圆最大直径（px）；宽高同尺寸，按 min(宽,高) 内切裁切，不设最小直径下限。 */
     private val maxCoverD get() = dp(260f)
@@ -1065,7 +1054,7 @@ class QualityUi(
         setStatusBarLight(if (isQuality) !AppConfig.isNightTheme else origLightStatusBars)
     }
 
-    private fun setState(target: Boolean) {
+    private fun setState(target: Boolean, deferEnterLayout: Boolean = false) {
         quality = target
         animator = null
         bottomHidden = false
@@ -1093,26 +1082,35 @@ class QualityUi(
         }
         if (target) enterQuality() else exitQuality()
 
-        oldViews().forEach {
-            it.visibility = if (target) View.GONE else View.VISIBLE
-            it.alpha = 1f
-        }
-        qualityViews().forEach {
-            it.visibility = if (target) View.VISIBLE else View.GONE
-            it.alpha = 1f
-        }
-        pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
-        pager.coverBinding.lyricViewX.alpha = 1f
-        applySubTitleLayout()
-        applyPagerBottom(target)
-        applyChapterVisibility()
-        if (target) {
-            refreshQualityGeometry()
-            syncOrientation()
+        if (deferEnterLayout) {
+            // 老→新动画：先只装填新底栏并让它按真实内容量出高度；
+            // 此帧保持老视图可见、pager 底边与封面链不变，避免中间态撑高把圆顶偏上弹。
+            oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
+            qualityViews().forEach { it.visibility = View.VISIBLE; it.alpha = 0f }
+            pager.coverBinding.lyricViewX.visibility = View.VISIBLE
+            pager.coverBinding.lyricViewX.alpha = 1f
         } else {
-            binding.playerPager.visibility = View.VISIBLE
-            restoreCoverLayout()
-            timerHiddenByList = false
+            oldViews().forEach {
+                it.visibility = if (target) View.GONE else View.VISIBLE
+                it.alpha = 1f
+            }
+            qualityViews().forEach {
+                it.visibility = if (target) View.VISIBLE else View.GONE
+                it.alpha = 1f
+            }
+            pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
+            pager.coverBinding.lyricViewX.alpha = 1f
+            applySubTitleLayout()
+            applyPagerBottom(target)
+            applyChapterVisibility()
+            if (target) {
+                refreshQualityGeometry()
+                syncOrientation()
+            } else {
+                binding.playerPager.visibility = View.VISIBLE
+                restoreCoverLayout()
+                timerHiddenByList = false
+            }
         }
         pager.setQualityMode(target, colors)
         if (target) colors?.let { refreshTopBarColor() } else restoreTopBarColor()
@@ -1490,6 +1488,7 @@ class QualityUi(
     ) {
         animator?.cancel()
         subtitleChangeAnimator?.cancel()
+        subtitleTextAnimator?.cancel()
         val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
         val w = root?.width ?: 0
@@ -1524,17 +1523,24 @@ class QualityUi(
         } else gFromRaw
         LogUtils.d(geomLogTag) { "gFrom top=${gFrom.top} size=${gFrom.size} real top=${cover.top} h=${cover.height}" }
 
-        // 老→新首帧：圆先钉在原位等候底栏就位，避免中间态撑高把圆顶偏上弹；新→老不钉。
-        val enterPin = target && !quality
-        if (enterPin) {
-            pinnedLeft = cover.left
-            pinnedTop = gFrom.top
-            pinnedSize = gFrom.size
+        // 老→新：不钉圆、不分段。先装填底栏等它量出真实高度，再一次性切底边+挂链+单条补间。
+        val enterOnce = target && !quality
+        enterLayoutDone = false
+        animating = true
+        setState(target, deferEnterLayout = enterOnce)
+        if (enterOnce) {
+            val runOnce = {
+                if (!enterLayoutDone) {
+                    enterLayoutDone = true
+                    completeEnterTransition(gFrom)
+                }
+            }
+            binding.qualityBottom.doOnLayout { runOnce() }
+            binding.qualityBottom.post { runOnce() }
+            return
         }
 
-        animating = true
-        setState(target)
-        // 终点几何在 setState 之后按新样式与新按钮位置重算，避免动画结束跳变
+        // 新→老：老布局一步还原到位，直接按真实落点做单条补间。
         val hAfter = stableRootHeight(root.height)
         val deltaAfter = measureBottomDelta(w)
         val newPageH: Int
@@ -1548,41 +1554,70 @@ class QualityUi(
         }
         val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
         val gToRaw = if (target) gNew else oldGeom(oldPageH, hasSubtitle)
-        LogUtils.d(geomLogTag) { "geom hAfter=$hAfter delta=$deltaAfter newPageH=$newPageH oldPageH=$oldPageH gNew top=${gNew.top} size=${gNew.size} plan=${planNew.currentLines}+${planNew.nextLines} bottomH=${binding.qualityBottom.height}" }
         applySubtitlePlan(planNew)
-        if (target) LogUtils.d(geomLogTag) { "planApplied ${geomAnchorDebug()}" }
-        if (target) {
-            applyQualityCoverGeometry(gNew)
-        }
-        // 两个方向都强制整页解算目标链落点：老→新解新链，新→老 setState 已还原老链；
-        // 终点圆心/直径以引擎真实落点为准，oldGeom 公式只作 cover.height=0 兜底
+        if (target) applyQualityCoverGeometry(gNew)
         forceLayoutCover()
-        if (target && enterPin) {
-            // 挂链后立刻把圆钉回快照原位，脱离中间态撑高重排；章名先透明，就位后随圆一起显现
-            pinCoverInPlace()
-            binding.tvSubTitle.alpha = 0f
-            scheduleEnterSettle(gFrom, gNew)
-        }
         val gTo = if (cover.height > 0) {
             gToRaw.copy(top = cover.top, size = cover.height, visible = gToRaw.visible,
                 landscapeSplit = gToRaw.landscapeSplit, topAlign = gToRaw.topAlign)
         } else gToRaw
-
         val dy0 = (gFrom.top + gFrom.size / 2f) - (gTo.top + gTo.size / 2f)
         val s0 = if (gTo.size > 0) gFrom.size.toFloat() / gTo.size else 1f
-        LogUtils.d(geomLogTag) { "gTo raw top=${gToRaw.top} size=${gToRaw.size} | real top=${gTo.top} size=${gTo.size} view top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 enterPin=$enterPin | ${geomAnchorDebug()}" }
-        val fromOffsetY = startOffsetY ?: dy0
-        val fromScale = startScale ?: s0
-        if (target) {
-            oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
-            pager.coverBinding.lyricViewX.visibility = View.VISIBLE
-            pager.coverBinding.lyricViewX.alpha = 1f
-        } else {
+        LogUtils.d(geomLogTag) { "gTo raw top=${gToRaw.top} size=${gToRaw.size} | real top=${gTo.top} size=${gTo.size} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
+        if (!target) {
             qualityViews().forEach {
-                if (it !== pager.coverBinding.qualityTextContainer) { it.visibility = View.VISIBLE; it.alpha = 1f }
+                if (it !== pager.coverBinding.qualityTextContainer) {
+                    it.visibility = View.VISIBLE
+                    it.alpha = 1f
+                }
             }
         }
-        // 模糊连续过渡：0=老 UI，1=MD3；新→老与老→新走同一条曲线
+        startCrossfadeAnimator(target, startT, startOffsetY ?: dy0, startScale ?: s0)
+    }
+
+    /**
+     * 老→新一次性就位：底栏已按真实内容量出高度（无需骨架/钉死/轮询），
+     * 同一帧内切 pager 底边、强制解算主链，再让圆与字幕容器带同一个 dy0 一起补到最终落点。
+     */
+    private fun completeEnterTransition(gFrom: CoverGeom) {
+        if (!animating || !quality) return
+        val root = pager.coverBinding.root as? ConstraintLayout ?: return
+        val cover = pager.coverBinding.ivCover
+        val w = root.width
+        // 先把 pager 底边切到已量准的真实底栏，并强制解算主布局，让 pager 一步到最终高度
+        applyPagerBottom(true)
+        applyChapterVisibility()
+        val parentRoot = binding.root as? ConstraintLayout
+        if (parentRoot != null && parentRoot.width > 0 && parentRoot.height > 0) {
+            parentRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(parentRoot.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(parentRoot.height, View.MeasureSpec.EXACTLY),
+            )
+            parentRoot.layout(parentRoot.left, parentRoot.top, parentRoot.right, parentRoot.bottom)
+        }
+        val hAfter = stableRootHeight(root.height)
+        val deltaAfter = measureBottomDelta(w)
+        val newPageH = availableCoverH(hAfter)
+        val oldPageH = newPageH + deltaAfter
+        val (gNew, planNew) = qualityGeom(newPageH, oldPageH, hasSubtitle)
+        applySubtitlePlan(planNew)
+        applyQualityCoverGeometry(gNew)
+        forceLayoutCover()
+        val dy0 = (gFrom.top + gFrom.size / 2f) - (cover.top + cover.height / 2f)
+        val s0 = if (cover.height > 0) gFrom.size.toFloat() / cover.height else 1f
+        LogUtils.d(geomLogTag) { "enterOnce gFrom top=${gFrom.top} size=${gFrom.size} gTo real top=${cover.top} h=${cover.height} dy0=$dy0 s0=$s0 | ${geomAnchorDebug()}" }
+        startCrossfadeAnimator(true, 0f, dy0, s0)
+    }
+
+    /** 单条 320ms 补间：圆、字幕容器、背景与两套视图透明度同步过渡，结束归位。 */
+    private fun startCrossfadeAnimator(
+        target: Boolean,
+        startT: Float,
+        startOffsetY: Float,
+        startScale: Float,
+    ) {
+        val cover = pager.coverBinding.ivCover
+        val container = pager.coverBinding.qualityTextContainer
         val fromT = if (target) 0f else 1f
         val toT = if (target) 1f else 0f
         val t0 = startT.coerceIn(0f, 1f)
@@ -1603,21 +1638,18 @@ class QualityUi(
                 val t = va.animatedValue as Float
                 animCurrentT = t
                 val inv = 1f - t
-                // 封面位移/缩放按当前段单独归一化，连点反向时从实际视觉状态连续出发
                 val coverF = if (t0 < 1f) ((t - t0) / (1f - t0)).coerceIn(0f, 1f) else 1f
                 val coverInv = 1f - coverF
-                // 钉死等候阶段圆固定在快照原位，不做位移/缩放补偿；就位后由 enterSettle 平移
-                if (!enterPin) {
-                    cover.translationY = fromOffsetY * coverInv
-                    cover.scaleX = 1f + (fromScale - 1f) * coverInv
-                    cover.scaleY = cover.scaleX
-                }
+                cover.translationY = startOffsetY * coverInv
+                cover.scaleX = 1f + (startScale - 1f) * coverInv
+                cover.scaleY = cover.scaleX
+                // 字幕容器与圆保持同一位移，避免在链内与圆脱节从上方跳入
+                if (target) container.translationY = startOffsetY * coverInv
                 val bgT = fromT + (toT - fromT) * t
                 backdrop.setTransitionProgress(bgT)
                 binding.vwBg.alpha = 1f - bgT
                 topVeil?.alpha = bgT
                 bottomVeil?.alpha = bgT
-                // 背景亮度过半时切换状态栏图标，避免过渡前半段图标与背景对比不足
                 setStatusBarLight(if (bgT >= 0.5f) !AppConfig.isNightTheme else origLightStatusBars)
                 if (target) {
                     oldViews().forEach { it.alpha = inv }
@@ -1632,16 +1664,14 @@ class QualityUi(
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     animating = false
-                    releaseCoverPin()
                     resetCoverMotion(cover)
+                    container.translationY = 0f
                     setState(target)
                 }
                 override fun onAnimationCancel(animation: Animator) {
                     animating = false
-                    releaseCoverPin()
-                    binding.tvSubTitle.alpha = 1f
                     resetCoverMotion(cover)
-                    // 动画被中断时归位可见性，避免新旧两套视图同时 VISIBLE 暴露老 UI
+                    container.translationY = 0f
                     setState(quality)
                 }
             })
@@ -1659,100 +1689,6 @@ class QualityUi(
 
     /** 是否正在新老切换过渡（供质感开关拦截连续点击）。 */
     fun isTransitioning(): Boolean = animating || animator?.isRunning == true
-
-    /**
-     * 老→新切换等候底栏就位：把圆钉在切换瞬间实测快照原位，固定坐标脱离中间态撑高重排，
-     * 避免新链在偏大页面上把圆顶偏上弹。快照取真实 left/top/直径，不写死 dp。
-     */
-    private fun pinCoverInPlace() {
-        val cover = pager.coverBinding.ivCover
-        if (pinnedSize <= 0) return
-        val lp = ConstraintLayout.LayoutParams(pinnedSize, pinnedSize)
-        lp.startToStart = ConstraintSet.PARENT_ID
-        lp.marginStart = pinnedLeft
-        lp.topToTop = ConstraintSet.PARENT_ID
-        lp.topMargin = pinnedTop
-        lp.endToEnd = ConstraintLayout.LayoutParams.UNSET
-        lp.bottomToTop = ConstraintLayout.LayoutParams.UNSET
-        lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
-        lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
-        lp.verticalWeight = 0f
-        cover.layoutParams = lp
-        // 约束链已被钉死的固定坐标 LP 覆盖，几何缓存作废；撤钉重挂链时 apply 必须强制写回锚点与权重，不能被相等早退挡掉
-        appliedGeom = null
-        pinnedEnter = true
-    }
-
-    /** 撤掉钉死：解绑就位轮询与兜底回调，约束链交回 [applyQualityCoverGeometry] 按当前档位挂载。 */
-    private fun releaseCoverPin() {
-        if (!pinnedEnter) return
-        pinnedEnter = false
-        settleRunnable?.let { settleHandler.removeCallbacks(it) }
-        settleRunnable = null
-        settleCheckRunnable?.let { settleHandler.removeCallbacks(it) }
-        settleCheckRunnable = null
-        settlePrevHeights = null
-        settleStableRounds = 0
-    }
-
-    /** 底栏就位后：撤钉死，挂新链并从快照位平移缩放到新落点，章名恢复可见。 */
-    private fun enterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
-        if (!pinnedEnter) return
-        // 等候结束时字幕可能才就位（有无字幕中途翻转），落点几何按当前最新状态重算，不用动画开头的旧档
-        val latest = computeGeom()?.first ?: gNew
-        LogUtils.d(geomLogTag) { "enterSettle gFrom top=${gFrom.top} size=${gFrom.size} gNew top=${latest.top} size=${latest.size}" }
-        releaseCoverPin()
-        animateCoverGeometry(gFrom, latest)
-        binding.tvSubTitle.alpha = 1f
-    }
-
-    /**
-     * 等整页落定再挂链平移：轮询底栏/字幕容器/章名高度，连续两帧不变视为布局稳定；
-     * 超时强就位兜底，避免监听漏触发导致圆一直钉住。
-     */
-    private fun scheduleEnterSettle(gFrom: CoverGeom, gNew: CoverGeom) {
-        val bottom = binding.qualityBottom
-        val container = pager.coverBinding.qualityTextContainer
-        val chapter = binding.tvSubTitle
-
-        fun snapshot(): IntArray = intArrayOf(
-            bottom.height,
-            if (container.visibility == View.VISIBLE) container.height else 0,
-            chapter.height,
-        )
-
-        var elapsed = 0L
-        val check = object : Runnable {
-            override fun run() {
-                val cur = snapshot()
-                val ready = bottom.height > 0 && chapter.height > 0
-                val prev = settlePrevHeights
-                val unchanged = ready && prev != null && prev.contentEquals(cur)
-                settleStableRounds = if (unchanged) settleStableRounds + 1 else 0
-                settlePrevHeights = cur
-                if (settleStableRounds >= 2) {
-                    LogUtils.d(geomLogTag) { "settle stable bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]}" }
-                    enterSettle(gFrom, gNew)
-                    return
-                }
-                elapsed += settlePollInterval
-                if (elapsed < settleTimeout) {
-                    LogUtils.d(geomLogTag) { "settle waiting bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]} rounds=$settleStableRounds" }
-                    settleCheckRunnable = this
-                    settleHandler.postDelayed(this, settlePollInterval)
-                } else {
-                    LogUtils.d(geomLogTag) { "settle timeout bottomH=${cur[0]} containerH=${cur[1]} chapterH=${cur[2]}" }
-                    enterSettle(gFrom, gNew)
-                }
-            }
-        }
-        settleCheckRunnable = check
-        settleHandler.post(check)
-
-        // 超时兜底：轮询漏触发时强就位，避免圆一直钉在快照原位
-        settleRunnable = Runnable { enterSettle(gFrom, gNew) }
-        settleHandler.postDelayed(settleRunnable!!, settleTimeout)
-    }
 
     /** 临时排查：输出封面约束锚点（字幕容器/气泡）可见性、实测位置与 cover LP 约束，定位圆贴顶退化。 */
     private fun geomAnchorDebug(): String {
