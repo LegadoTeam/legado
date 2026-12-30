@@ -1,13 +1,17 @@
 package io.legado.app.help.ai
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.storage.aiProofreadDeviceLocalPrefKeys
 import io.legado.app.help.storage.lanTransferIgnoredPrefKeys
+import io.legado.app.ui.book.read.AiProofreadDialog
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.File
 import java.io.StringReader
 
 class AiProofreadProtocolTest {
@@ -154,7 +158,12 @@ class AiProofreadProtocolTest {
             disableThinking = true,
             customPrompt = "",
         )
-        val fullPayload = AiProofreadClient.buildPayload(baseSettings, "sys", "usr", ThinkingDisableMode.FULL)
+        val fullPayload = AiProofreadClient.buildPayload(
+            settings = baseSettings,
+            systemPrompt = "sys",
+            userPrompt = "usr",
+            thinkingMode = ThinkingDisableMode.FULL,
+        )
         assertEquals(false, fullPayload.get("enable_thinking").asBoolean)
         assertEquals(false, fullPayload.get("think").asBoolean)
         assertEquals("none", fullPayload.get("reasoning_effort").asString)
@@ -163,10 +172,10 @@ class AiProofreadProtocolTest {
         assertTrue(fullPayload.getAsJsonArray("messages")[1].asJsonObject.get("content").asString.endsWith("/no_think"))
 
         val chatTemplateOnly = AiProofreadClient.buildPayload(
-            baseSettings,
-            "sys",
-            "usr",
-            ThinkingDisableMode.CHAT_TEMPLATE_ONLY,
+            settings = baseSettings,
+            systemPrompt = "sys",
+            userPrompt = "usr",
+            thinkingMode = ThinkingDisableMode.CHAT_TEMPLATE_ONLY,
         )
         assertEquals(false, chatTemplateOnly.has("thinking"))
         assertEquals(false, chatTemplateOnly.getAsJsonObject("chat_template_kwargs").get("enable_thinking").asBoolean)
@@ -550,26 +559,180 @@ class AiProofreadProtocolTest {
     }
 
     @Test
-    fun offlineOriginalBackupPreservesManualEditsAcrossRestart() {
+    fun offlineOriginalBackupPreservesManualEditsAcrossRestartAndVerifiesChapterIdentity() {
         val tempDir = java.nio.file.Files.createTempDirectory("legado_ai_backup_test").toFile()
         try {
             val bookUrl = "book://offline-restore"
             val chapterIndex = 7
+            val chapterUrl = "ch://7-original"
             val manualEditedOriginal = "原文加上读者手工修改的批注内容。"
 
-            // 应用校对前写入本机备份（含读者手工修改）
-            BookOriginalBackupStore.saveBackupToDir(tempDir, bookUrl, chapterIndex, manualEditedOriginal)
+            // 应用校对前写入本机备份（含读者手工修改与章节身份绑定）
+            val saved = BookOriginalBackupStore.saveBackupToDir(
+                baseDir = tempDir,
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                chapterUrl = chapterUrl,
+                rawContent = manualEditedOriginal,
+            )
+            assertTrue(saved)
 
-            // 模拟应用重启与断网状态：直接从磁盘目录回读备份
-            val restored = BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex)
+            // 模拟应用重启与断网状态：使用相同 chapterUrl 直接从磁盘目录回读备份
+            val restored = BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex, chapterUrl)
             assertEquals(manualEditedOriginal, restored)
+
+            // 章节重排换源后同一索引对应不同 chapterUrl 时，拒绝还原旧章备份
+            val mismatched = BookOriginalBackupStore.loadBackupFromDir(
+                baseDir = tempDir,
+                bookUrl = bookUrl,
+                chapterIndex = chapterIndex,
+                expectedChapterUrl = "ch://7-renumbered",
+            )
+            assertNull(mismatched)
+
+            // 备份位置不可写时（目标目录位置被普通文件占用）返回 false，禁止继续写回
+            val unwritablePath = File(tempDir, "blocked-as-file")
+            unwritablePath.writeText("lock")
+            val failedSave = BookOriginalBackupStore.saveBackupToDir(
+                baseDir = unwritablePath,
+                bookUrl = bookUrl,
+                chapterIndex = 8,
+                chapterUrl = "ch://8",
+                rawContent = "不可写时的原文",
+            )
+            assertFalse(failedSave)
 
             // 还原完成后清理备份文件
             BookOriginalBackupStore.deleteBackupFromDir(tempDir, bookUrl, chapterIndex)
-            assertEquals(null, BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex))
+            assertNull(BookOriginalBackupStore.loadBackupFromDir(tempDir, bookUrl, chapterIndex, chapterUrl))
         } finally {
             tempDir.deleteRecursively().let { }
         }
+    }
+
+    @Test
+    fun backupAndLanRestoreExcludeConsentAndActiveProviderSelection() {
+        val requiredExcluded = listOf(
+            PreferKey.aiProofreadActiveProviderId,
+            PreferKey.aiProofreadConsentVersion,
+            PreferKey.aiProofreadAutoBackground,
+            PreferKey.aiProofreadAutoApply,
+            PreferKey.aiProofreadIncludeContext,
+            PreferKey.aiProofreadAutoExtractContext,
+            PreferKey.aiProofreadIncludeBookMemo,
+            PreferKey.aiProofreadPrevChapters,
+            PreferKey.aiProofreadProviders,
+            PreferKey.aiProofreadApiKey,
+        )
+        requiredExcluded.forEach { key ->
+            assertTrue("BackupConfig must exclude $key", key in aiProofreadDeviceLocalPrefKeys)
+            assertTrue("LAN transfer must exclude $key", key in lanTransferIgnoredPrefKeys)
+        }
+    }
+
+    @Test
+    fun restoredChapterFlagPersistsAcrossJsonAndBlocksRescheduleUntilManualProofread() {
+        val initial = BookProofreadContext(bookUrl = "book://restore-hold", bookName = "还原保持测试")
+        val afterRestore = initial.markChapterRestored(3)
+        assertTrue(afterRestore.isChapterRestored(3))
+
+        val roundTripped = BookProofreadContext.fromJsonString(afterRestore.toJsonString())
+        assertTrue(roundTripped.isChapterRestored(3))
+
+        val afterManualProofread = roundTripped.markChapterProofread(3)
+        assertFalse(afterManualProofread.isChapterRestored(3))
+    }
+
+    @Test
+    fun deletedCacheConflictAndEmptyMarkedContentBlockAreRejected() {
+        // 响应等待期间章节缓存被删除：视作冲突，不得静默写回
+        assertEquals(
+            ApplyResultStatus.CONFLICT_CONTENT_CHANGED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = "ch://1",
+                expectedSourceRaw = "请求发出时的正文",
+                currentRaw = null,
+            )
+        )
+
+        // 返回完整结束信号、空正文块和「无修改」摘要：必须拒绝，不得将协议标记当作正文
+        val original = "这是一段长度超过一百字的虚构测试章节正文，用于验证当模型返回带协议标记的空正文块时绝不会覆盖原文。".repeat(2)
+        val emptyMarkedResponse = """
+            ${AiProofreadProtocol.CONTENT_START}
+            ${AiProofreadProtocol.CONTENT_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            无修改
+            ${AiProofreadProtocol.SUMMARY_END}
+        """.trimIndent()
+        val parsed = AiProofreadProtocol.parseResponse(
+            rawResponse = emptyMarkedResponse,
+            fallbackOriginal = original,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertTrue(parsed.emptyMarkedContent)
+        assertTrue(parsed.wasTruncated)
+        assertEquals("", parsed.proofreadContent)
+        assertTrue(AiProofreadProtocol.isLikelyTruncated(original, parsed))
+    }
+
+    @Test
+    fun lateAutoApplyIsBlockedAndDialogRetryClearsStaleOutcomeOnFailure() {
+        // 启动时关闭自动写回、请求发出后才打开：旧任务不得自动写回
+        assertFalse(AiProofreadTaskManager.shouldAutoApply(authorizedAtStart = false, authorizedAtApply = true))
+        assertFalse(AiProofreadTaskManager.shouldAutoApply(authorizedAtStart = true, authorizedAtApply = false))
+        assertTrue(AiProofreadTaskManager.shouldAutoApply(authorizedAtStart = true, authorizedAtApply = true))
+
+        // AiProofreadDialog 回归：第 1 轮成功 -> 点击重试 -> 流式预览中 -> 第 2 轮失败，保存按钮必须保持禁用且旧结果已清空
+        val firstOutcome = AiProofreadOutcome(
+            originalContent = "原文 A",
+            proofreadContent = "校对稿 A",
+            changeSummary = "修正 1 处",
+            diffLine = "共修改 1 处",
+            previousChapterCountUsed = 0,
+            previousContextEntityCount = 0,
+            extractedDelta = BookContextDelta(),
+            mergedContext = BookProofreadContext("book://dialog-regression", "测试书"),
+            thinkingContent = "",
+            chapterUrl = "ch://1",
+            sourceRawSnapshot = "原文 A",
+        )
+        val succeededState = AiProofreadTaskState(
+            bookUrl = "book://dialog-regression",
+            chapterIndex = 1,
+            status = AiProofreadTaskState.Status.SUCCEEDED,
+            outcome = firstOutcome,
+        )
+        val afterRound1 = AiProofreadDialog.reduceOutcomeOnTaskState(
+            AiProofreadDialog.Companion.OutcomeUiState(),
+            succeededState,
+        )
+        assertTrue(AiProofreadDialog.isApplyButtonEnabled(loading = false, outcome = afterRound1.lastOutcome))
+
+        val afterRetryClick = AiProofreadDialog.resetOutcomeForRetry()
+        assertNull(afterRetryClick.lastOutcome)
+        assertFalse(AiProofreadDialog.isApplyButtonEnabled(loading = false, outcome = afterRetryClick.lastOutcome))
+
+        val streamingState = AiProofreadTaskState(
+            bookUrl = "book://dialog-regression",
+            chapterIndex = 1,
+            status = AiProofreadTaskState.Status.RUNNING,
+            streamingContent = "半截流式预览内容",
+        )
+        val duringStreaming = AiProofreadDialog.reduceOutcomeOnTaskState(afterRetryClick, streamingState)
+        assertNull(duringStreaming.lastOutcome)
+        assertFalse(AiProofreadDialog.isApplyButtonEnabled(loading = true, outcome = duringStreaming.lastOutcome))
+
+        val failedState = AiProofreadTaskState(
+            bookUrl = "book://dialog-regression",
+            chapterIndex = 1,
+            status = AiProofreadTaskState.Status.FAILED,
+            errorMessage = "connection reset",
+        )
+        val afterRound2Failure = AiProofreadDialog.reduceOutcomeOnTaskState(duringStreaming, failedState)
+        assertNull(afterRound2Failure.lastOutcome)
+        assertFalse(AiProofreadDialog.isApplyButtonEnabled(loading = false, outcome = afterRound2Failure.lastOutcome))
     }
 
     @Test
@@ -589,5 +752,84 @@ class AiProofreadProtocolTest {
         val splitGiant = AiProofreadProtocol.splitChapterIntoChunks(giantSinglePara, maxChunkChars = 1000)
         assertTrue(splitGiant.size >= 3)
         assertTrue(splitGiant.all { it.length <= 1000 })
+    }
+
+    @Test
+    fun streamDisconnectPreservesPartialOutputAndContinuationMergesCleanly() = runBlocking {
+        // 模拟 SSE 传输中途触发 IOException（如 Software caused connection abort）
+        val partialSse = """
+            data: {"choices":[{"delta":{"content":"${AiProofreadProtocol.CONTENT_START}\n林清风推开石门，"}}]}
+            data: {"choices":[{"delta":{"content":"只见殿内烛火摇曳，"}}]}
+        """.trimIndent()
+        val abortingReader = object : BufferedReader(StringReader(partialSse)) {
+            override fun readLine(): String? {
+                val line = super.readLine()
+                if (line != null) return line
+                throw java.io.IOException("Software caused connection abort")
+            }
+        }
+        val interrupted = AiProofreadClient.readSseStream(abortingReader, null)
+        assertFalse(interrupted.streamEndedCleanly)
+        assertTrue(interrupted.interruptedError?.contains("connection abort") == true)
+        assertEquals("${AiProofreadProtocol.CONTENT_START}\n林清风推开石门，只见殿内烛火摇曳，", interrupted.content)
+
+        // 续写提示词应携带断点尾部锚点，并指导补全结束标记
+        val continuePrompt = AiProofreadProtocol.buildContinueUserPrompt(
+            partialResponse = interrupted.content,
+            requireContextBlock = false,
+        )
+        assertTrue(continuePrompt.contains("只见殿内烛火摇曳，"))
+        assertTrue(continuePrompt.contains(AiProofreadProtocol.CONTENT_END))
+
+        // 续写拼接应自动去除模型重复输出的区块头与尾部重叠片段
+        val continuationReply = """
+            ${AiProofreadProtocol.CONTENT_START}
+            只见殿内烛火摇曳，案上放着一枚青玉令牌。
+            ${AiProofreadProtocol.CONTENT_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            - [错字] “林青风” -> “林清风”
+            ${AiProofreadProtocol.SUMMARY_END}
+        """.trimIndent()
+        val merged = AiProofreadProtocol.mergeStreamContinuation(interrupted.content, continuationReply)
+        val parsed = AiProofreadProtocol.parseResponse(
+            rawResponse = merged,
+            fallbackOriginal = "林青风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。",
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertFalse(parsed.wasTruncated)
+        assertEquals("林清风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。", parsed.proofreadContent)
+
+        // 多轮续写请求体应按 system -> user -> assistant -> user 顺序组装，并将 /no_think 附在最后一条 user 消息
+        val settings = AiProofreadSettings(
+            apiUrl = "https://example.com/v1/chat/completions",
+            apiKey = "sk-test",
+            model = "demo-model",
+            previousChapterCount = 0,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = false,
+            autoExtractContext = false,
+            autoBackground = false,
+            autoApply = false,
+            includeBookMemo = false,
+            disableThinking = true,
+            customPrompt = "",
+        )
+        val payload = AiProofreadClient.buildPayload(
+            settings = settings,
+            systemPrompt = "sys",
+            userPrompt = "orig-user",
+            extraMessages = listOf(
+                AiChatMessage("assistant", interrupted.content),
+                AiChatMessage("user", continuePrompt),
+            ),
+        )
+        val messages = payload.getAsJsonArray("messages")
+        assertEquals(4, messages.size())
+        assertEquals("assistant", messages[2].asJsonObject.get("role").asString)
+        assertEquals("user", messages[3].asJsonObject.get("role").asString)
+        assertTrue(messages[3].asJsonObject.get("content").asString.endsWith("/no_think"))
     }
 }

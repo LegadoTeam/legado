@@ -13,7 +13,16 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/**
+ * OpenAI Chat Completions 兼容对话消息（用于断流续写等无状态多轮请求）。
+ */
+data class AiChatMessage(
+    val role: String,
+    val content: String,
+)
 
 /**
  * 单次 Chat Completions 接口返回的原始内容、思考过程及流完整性标记。
@@ -23,6 +32,7 @@ data class AiChatCompletionResult(
     val reasoningContent: String = "",
     val finishReason: String? = null,
     val streamEndedCleanly: Boolean = true,
+    val interruptedError: String? = null,
 )
 
 internal data class SseDeltaChunk(
@@ -57,6 +67,7 @@ object AiProofreadClient {
         settings: AiProofreadSettings,
         systemPrompt: String,
         userPrompt: String,
+        extraMessages: List<AiChatMessage> = emptyList(),
         stream: Boolean = true,
         onStreamDelta: ((contentSoFar: String, thinkingSoFar: String) -> Unit)? = null,
     ): AiChatCompletionResult {
@@ -89,6 +100,7 @@ object AiProofreadClient {
                 settings = settings,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
+                extraMessages = extraMessages,
                 thinkingMode = mode,
                 stream = stream,
             )
@@ -173,42 +185,51 @@ object AiProofreadClient {
         var sawDone = false
         var lastFinishReason: String? = null
         var lastNotifyAt = 0L
+        var interruptedError: String? = null
 
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val line = reader.readLine() ?: break
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
 
-            if (!sawSseData && !trimmed.startsWith("data:") && !trimmed.startsWith("event:") && !trimmed.startsWith(":")) {
-                rawFallbackBuf.append(line).append('\n')
-                continue
-            }
+                if (!sawSseData && !trimmed.startsWith("data:") && !trimmed.startsWith("event:") && !trimmed.startsWith(":")) {
+                    rawFallbackBuf.append(line).append('\n')
+                    continue
+                }
 
-            if (!trimmed.startsWith("data:")) continue
-            sawSseData = true
-            val data = trimmed.removePrefix("data:").trim()
-            if (data.isEmpty()) continue
-            if (data == "[DONE]") {
-                sawDone = true
-                break
-            }
+                if (!trimmed.startsWith("data:")) continue
+                sawSseData = true
+                val data = trimmed.removePrefix("data:").trim()
+                if (data.isEmpty()) continue
+                if (data == "[DONE]") {
+                    sawDone = true
+                    break
+                }
 
-            val chunk = parseSseChunk(data)
-            if (!chunk.finishReason.isNullOrBlank()) {
-                lastFinishReason = chunk.finishReason
-            }
-            if (chunk.content.isNotEmpty() || chunk.thinking.isNotEmpty()) {
-                contentBuf.append(chunk.content)
-                thinkingBuf.append(chunk.thinking)
-                if (onStreamDelta != null) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastNotifyAt >= STREAM_CALLBACK_INTERVAL_MS) {
-                        lastNotifyAt = now
-                        onStreamDelta.invoke(contentBuf.toString(), thinkingBuf.toString())
+                val chunk = parseSseChunk(data)
+                if (!chunk.finishReason.isNullOrBlank()) {
+                    lastFinishReason = chunk.finishReason
+                }
+                if (chunk.content.isNotEmpty() || chunk.thinking.isNotEmpty()) {
+                    contentBuf.append(chunk.content)
+                    thinkingBuf.append(chunk.thinking)
+                    if (onStreamDelta != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifyAt >= STREAM_CALLBACK_INTERVAL_MS) {
+                            lastNotifyAt = now
+                            onStreamDelta.invoke(contentBuf.toString(), thinkingBuf.toString())
+                        }
                     }
                 }
             }
+        } catch (ioError: IOException) {
+            // 流式接收中途断连（如 Software caused connection abort）时，若已收到部分正文则保留供上层续写
+            if (contentBuf.isEmpty()) {
+                throw ioError
+            }
+            interruptedError = ioError.localizedMessage ?: ioError.javaClass.simpleName
         }
 
         // 部分兼容接口忽略 stream=true 并返回非 SSE 的纯 JSON 响应体
@@ -224,14 +245,16 @@ object AiProofreadClient {
         if (finalContent.isBlank()) {
             throw NoStackTraceException("AI 流式响应未返回正文内容")
         }
-        // 必须收到 [DONE] 或正常的非 length finish_reason，否则视为中途断流/EOF
-        val endedCleanly = (sawDone || !lastFinishReason.isNullOrBlank()) &&
+        // 必须未触发 IO 中断、且收到 [DONE] 或正常的非 length finish_reason，否则视为中途断流/EOF
+        val endedCleanly = interruptedError == null &&
+            (sawDone || !lastFinishReason.isNullOrBlank()) &&
             !lastFinishReason.equals("length", ignoreCase = true)
         return AiChatCompletionResult(
             content = finalContent,
             reasoningContent = finalThinking,
             finishReason = lastFinishReason,
             streamEndedCleanly = endedCleanly,
+            interruptedError = interruptedError,
         )
     }
 
@@ -283,6 +306,7 @@ object AiProofreadClient {
         settings: AiProofreadSettings,
         systemPrompt: String,
         userPrompt: String,
+        extraMessages: List<AiChatMessage> = emptyList(),
         thinkingMode: ThinkingDisableMode = if (settings.disableThinking) {
             ThinkingDisableMode.FULL
         } else {
@@ -317,22 +341,27 @@ object AiProofreadClient {
                 addProperty("reasoning_effort", "none")
             }
         }
-        val effectiveUserPrompt = if (thinkingMode != ThinkingDisableMode.NONE &&
-            !userPrompt.trimEnd().endsWith("/no_think")
-        ) {
-            "$userPrompt\n/no_think"
-        } else {
-            userPrompt
+        val allMessages = ArrayList<AiChatMessage>(2 + extraMessages.size).apply {
+            add(AiChatMessage("system", systemPrompt))
+            add(AiChatMessage("user", userPrompt))
+            addAll(extraMessages)
+        }
+        if (thinkingMode != ThinkingDisableMode.NONE) {
+            val lastUserIdx = allMessages.indexOfLast { it.role == "user" }
+            if (lastUserIdx >= 0) {
+                val msg = allMessages[lastUserIdx]
+                if (!msg.content.trimEnd().endsWith("/no_think")) {
+                    allMessages[lastUserIdx] = msg.copy(content = "${msg.content}\n/no_think")
+                }
+            }
         }
         add("messages", JsonArray().apply {
-            add(JsonObject().apply {
-                addProperty("role", "system")
-                addProperty("content", systemPrompt)
-            })
-            add(JsonObject().apply {
-                addProperty("role", "user")
-                addProperty("content", effectiveUserPrompt)
-            })
+            allMessages.forEach { msg ->
+                add(JsonObject().apply {
+                    addProperty("role", msg.role)
+                    addProperty("content", msg.content)
+                })
+            }
         })
     }
 

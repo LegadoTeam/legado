@@ -100,6 +100,7 @@
     <string name="ai_proofread_restore_original">Restore Original</string>
     <string name="ai_proofread_restored_original">Restored pre-proofread original chapter text</string>
     <string name="ai_proofread_no_original_backup">No pre-proofread original backup found for this chapter</string>
+    <string name="ai_proofread_backup_failed">Failed to save local pre-proofread backup; original chapter text was kept</string>
     <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>
     <string name="ai_proofread_confirm_enable_ok">Enable</string>
     <string name="ai_proofread_confirm_enable_msg">Target service: %1$s (%2$s)\nChapters processed: %3$s\nData sent: %4$s\nCost notice: Requests are sent to your configured AI endpoint and may incur API token charges. Before any writeback, the current chapter text (including manual edits) is backed up locally for offline restore.</string>

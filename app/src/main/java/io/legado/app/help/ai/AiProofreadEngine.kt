@@ -5,6 +5,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -15,6 +16,7 @@ enum class ApplyResultStatus {
     APPLIED,
     CONFLICT_CHAPTER_CHANGED,
     CONFLICT_CONTENT_CHANGED,
+    BACKUP_FAILED,
 }
 
 /**
@@ -43,6 +45,8 @@ data class AiProofreadOutcome(
  * 5. 写回前核对章节身份与原文版本，首次写回前备份原文以支持一键还原
  */
 object AiProofreadEngine {
+    private const val MAX_STREAM_CONTINUE_RETRIES = 2
+    private const val MIN_STREAM_CONTINUE_CHARS = 20
 
     /**
      * 读取指定章节用于校对的原始缓存正文（不套用展示期替换净化规则）。
@@ -200,41 +204,101 @@ object AiProofreadEngine {
                 totalChunks = totalChunksPlanned,
             )
 
-            val completion = AiProofreadClient.chatCompletion(
+            val emitStreamPreview = { combinedRaw: String, combinedThink: String ->
+                val (previewText, previewThinking) = AiProofreadProtocol.parseStreamPreview(
+                    rawResponse = combinedRaw,
+                    extraThinking = combinedThink,
+                )
+                val liveContent = (proofreadParts + previewText)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                val liveThinking = (thinkingParts + previewThinking)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                onStreamPreview?.invoke(liveContent, liveThinking)
+                val receivedChars = liveContent.length + liveThinking.length
+                if (receivedChars > 0) {
+                    val segLabel = if (totalChunksPlanned > 1) "（第 ${index + 1}/$totalChunksPlanned 段）" else ""
+                    onProgress?.invoke("正在流式接收 AI 校对$segLabel · 已接收 $receivedChars 字…")
+                }
+            }
+
+            val initialCompletion = AiProofreadClient.chatCompletion(
                 settings = settings,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 stream = true,
                 onStreamDelta = { chunkContent, chunkThinking ->
-                    val (previewText, previewThinking) = AiProofreadProtocol.parseStreamPreview(
-                        rawResponse = chunkContent,
-                        extraThinking = chunkThinking,
-                    )
-                    val liveContent = (proofreadParts + previewText)
-                        .filter { it.isNotBlank() }
-                        .joinToString("\n")
-                    val liveThinking = (thinkingParts + previewThinking)
-                        .filter { it.isNotBlank() }
-                        .joinToString("\n\n")
-                    onStreamPreview?.invoke(liveContent, liveThinking)
-                    val receivedChars = liveContent.length + liveThinking.length
-                    if (receivedChars > 0) {
-                        val segLabel = if (totalChunksPlanned > 1) "（第 ${index + 1}/$totalChunksPlanned 段）" else ""
-                        onProgress?.invoke("正在流式接收 AI 校对$segLabel · 已接收 $receivedChars 字…")
-                    }
+                    emitStreamPreview(chunkContent, chunkThinking)
                 },
             )
+            var accumulatedRaw = initialCompletion.content
+            var accumulatedThinking = initialCompletion.reasoningContent
+            var lastFinishReason = initialCompletion.finishReason
+            var streamEndedCleanly = initialCompletion.streamEndedCleanly
+            var continueRetries = 0
+
+            // 中途断流（如 Software caused connection abort / 意外 EOF）时，携带已接收内容向远端 AI 发起续写
+            while (!streamEndedCleanly &&
+                !lastFinishReason.equals("length", ignoreCase = true) &&
+                accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS &&
+                continueRetries < MAX_STREAM_CONTINUE_RETRIES
+            ) {
+                currentCoroutineContext().ensureActive()
+                continueRetries += 1
+                val segLabel = if (totalChunksPlanned > 1) "（第 ${index + 1}/$totalChunksPlanned 段）" else ""
+                onProgress?.invoke(
+                    "连接中断，正在从已接收 ${accumulatedRaw.length} 字处续写$segLabel（第 $continueRetries/$MAX_STREAM_CONTINUE_RETRIES 次）…"
+                )
+                val continuePrompt = AiProofreadProtocol.buildContinueUserPrompt(
+                    partialResponse = accumulatedRaw,
+                    requireContextBlock = useExtractContext,
+                )
+                val baseRaw = accumulatedRaw
+                val baseThink = accumulatedThinking
+                val nextCompletion = try {
+                    AiProofreadClient.chatCompletion(
+                        settings = settings,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
+                        extraMessages = listOf(
+                            AiChatMessage("assistant", baseRaw),
+                            AiChatMessage("user", continuePrompt),
+                        ),
+                        stream = true,
+                        onStreamDelta = { deltaRaw, deltaThink ->
+                            val mergedRaw = AiProofreadProtocol.mergeStreamContinuation(baseRaw, deltaRaw)
+                            val mergedThink = listOf(baseThink, deltaThink)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n\n")
+                            emitStreamPreview(mergedRaw, mergedThink)
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // 续写请求失败时不覆盖正文，直接跳出并走下方的不完整拦截逻辑
+                    break
+                }
+                accumulatedRaw = AiProofreadProtocol.mergeStreamContinuation(baseRaw, nextCompletion.content)
+                accumulatedThinking = listOf(baseThink, nextCompletion.reasoningContent)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                lastFinishReason = nextCompletion.finishReason
+                streamEndedCleanly = nextCompletion.streamEndedCleanly
+            }
+
             val parsed = AiProofreadProtocol.parseResponse(
-                rawResponse = completion.content,
+                rawResponse = accumulatedRaw,
                 fallbackOriginal = chunk,
-                extraThinking = completion.reasoningContent,
-                finishReason = completion.finishReason,
-                streamEndedCleanly = completion.streamEndedCleanly,
+                extraThinking = accumulatedThinking,
+                finishReason = lastFinishReason,
+                streamEndedCleanly = streamEndedCleanly,
             )
-            // 断流、finish_reason=length、正文块不完整或字数异常骤降时拦截；
-            // 若长段（> 800 字）仅因 finish_reason=length 被截断，自动二分拆小重试一次，避免低 max_tokens 后端误失败
+            // 断流续写仍未完整、finish_reason=length、正文块不完整或字数异常骤降时拦截；
+            // 若长段（> 800 字）仅因 finish_reason=length 被截断，自动二分拆小重试，避免低 max_tokens 后端误失败
             if (AiProofreadProtocol.isLikelyTruncated(chunk, parsed)) {
-                val isLengthLimit = completion.finishReason.equals("length", ignoreCase = true)
+                val isLengthLimit = lastFinishReason.equals("length", ignoreCase = true)
                 if (isLengthLimit && lengthSplitRetries < maxLengthSplitRetries) {
                     val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
                     if (halves != null) {
@@ -249,7 +313,8 @@ object AiProofreadEngine {
                 val segHint = if (totalChunksPlanned > 1) "第 ${index + 1}/$totalChunksPlanned 段" else "当前章节"
                 val reason = when {
                     isLengthLimit -> "输出触发长度上限（finish_reason=length）"
-                    !completion.streamEndedCleanly -> "流式响应中途断开（未正常结束）"
+                    !streamEndedCleanly -> "流式响应中途断开（未正常结束）"
+                    parsed.emptyMarkedContent -> "返回了空正文区块"
                     parsed.wasTruncated -> "正文区块标记不完整"
                     else -> "返回字数异常偏少（原 ${chunk.length} 字 → 返回 ${parsed.proofreadContent.length} 字）"
                 }
@@ -318,13 +383,15 @@ object AiProofreadEngine {
             mergedContext = mergedContext,
             thinkingContent = combinedThinking,
             chapterUrl = chapter.url,
-            sourceRawSnapshot = rawSnapshot ?: original,
+            // 发送的原文与写回前冲突检查必须使用同一版本，避免旧重试快照绕过冲突检测
+            sourceRawSnapshot = original,
         )
     }
 
     /**
      * 校验章节身份与原文版本后，将校对后的正文写入书籍缓存，并原子化记录已校对章节索引。
-     * 若请求期间章节已被换源/重写或手工编辑且未开启 [forceOverwrite]，则保留新内容并返回冲突状态。
+     * 若请求期间章节已被换源/重写、手工编辑或删除缓存且未开启 [forceOverwrite]，则保留现状并返回冲突状态。
+     * 写回前必须可靠落盘原文备份（绑定 chapterUrl），备份失败时中止写回。
      */
     fun applyResult(
         book: Book,
@@ -339,27 +406,29 @@ object AiProofreadEngine {
         val currentChapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapter.index)
         val currentRaw = currentChapter?.let { BookHelp.getContent(book, it) }
         if (!forceOverwrite) {
-            if (expectedChapterUrl != null &&
-                (currentChapter == null || currentChapter.url != expectedChapterUrl)
-            ) {
-                return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
-            }
-            if (expectedSourceRaw != null &&
-                currentRaw != null &&
-                currentRaw.trim() != expectedSourceRaw.trim()
-            ) {
-                return ApplyResultStatus.CONFLICT_CONTENT_CHANGED
+            val conflict = detectWriteConflict(
+                expectedChapterUrl = expectedChapterUrl,
+                currentChapterUrl = currentChapter?.url,
+                expectedSourceRaw = expectedSourceRaw,
+                currentRaw = currentRaw,
+            )
+            if (conflict != ApplyResultStatus.APPLIED) {
+                return conflict
             }
         }
         val targetChapter = currentChapter ?: chapter
         val backupSource = currentRaw ?: expectedSourceRaw
         if (!backupSource.isNullOrEmpty() && backupSource.trim() != proofreadContent.trim()) {
-            // 每次应用校对结果前均备份当前本机正文（含读者手工修改），确保断网也能恢复到本次校对前状态
-            BookOriginalBackupStore.saveBackup(
+            // 写回前必须确认原文备份（绑定 chapterUrl）已可靠落盘且可读，失败则中止写回
+            val backedUp = BookOriginalBackupStore.saveBackup(
                 bookUrl = book.bookUrl,
                 chapterIndex = targetChapter.index,
+                chapterUrl = targetChapter.url,
                 rawContent = backupSource,
             )
+            if (!backedUp) {
+                return ApplyResultStatus.BACKUP_FAILED
+            }
         }
         BookHelp.saveText(book, targetChapter, proofreadContent)
         BookContextMemoryStore.saveProofreadResult(
@@ -373,14 +442,16 @@ object AiProofreadEngine {
     }
 
     /**
-     * 将指定章节还原为校对前备份的原始缓存正文，并移除已校对标记。
+     * 将指定章节还原为校对前备份的原始缓存正文，核对章节 URL 后写入，
+     * 并标记该章已还原（阻止后台再次自动校对改写，直到读者主动重新校对）。
      */
     fun restoreOriginal(book: Book, chapter: BookChapter): Boolean {
-        val original = BookOriginalBackupStore.loadOriginal(book.bookUrl, chapter.index)
+        val original = BookOriginalBackupStore.loadOriginal(book.bookUrl, chapter.index, chapter.url)
             ?: return false
         BookHelp.saveText(book, chapter, original)
-        BookContextMemoryStore.unmarkChapterProofread(book.bookUrl, chapter.index)
+        BookContextMemoryStore.markChapterRestored(book.bookUrl, chapter.index, book.name)
         BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index)
+        AiProofreadTaskManager.cancel(book.bookUrl, chapter.index)
         return true
     }
 
@@ -430,7 +501,7 @@ object AiProofreadEngine {
     }
 
     /**
-     * 供单元测试验证章节身份与原文版本冲突判断的纯逻辑辅助函数。
+     * 供单元测试与写回路径共用的章节身份与原文版本冲突判断：换源、手改或删除缓存均视为冲突。
      */
     internal fun detectWriteConflict(
         expectedChapterUrl: String?,
@@ -442,8 +513,7 @@ object AiProofreadEngine {
             return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
         }
         if (expectedSourceRaw != null &&
-            currentRaw != null &&
-            currentRaw.trim() != expectedSourceRaw.trim()
+            (currentRaw == null || currentRaw.trim() != expectedSourceRaw.trim())
         ) {
             return ApplyResultStatus.CONFLICT_CONTENT_CHANGED
         }

@@ -8,6 +8,27 @@ import io.legado.app.utils.fromJsonObject
 import splitties.init.appCtx
 
 /**
+ * AI 校对的本机密钥、供应商选择与发送授权状态仅限本机生效，在备份与恢复两侧统一排除。
+ */
+internal val aiProofreadDeviceLocalPrefKeys = setOf(
+    PreferKey.aiProofread,
+    PreferKey.aiProofreadApiUrl,
+    PreferKey.aiProofreadApiKey,
+    PreferKey.aiProofreadModel,
+    PreferKey.aiProofreadTimeout,
+    PreferKey.aiProofreadDisableThinking,
+    PreferKey.aiProofreadProviders,
+    PreferKey.aiProofreadActiveProviderId,
+    PreferKey.aiProofreadConsentVersion,
+    PreferKey.aiProofreadAutoBackground,
+    PreferKey.aiProofreadAutoApply,
+    PreferKey.aiProofreadIncludeContext,
+    PreferKey.aiProofreadAutoExtractContext,
+    PreferKey.aiProofreadIncludeBookMemo,
+    PreferKey.aiProofreadPrevChapters,
+)
+
+/**
  * 备份配置
  */
 @Suppress("ConstPropertyName")
@@ -144,9 +165,7 @@ object BackupConfig {
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
         PreferKey.audioPlayWakeLock,
-        PreferKey.aiProofreadProviders,
-        PreferKey.aiProofreadApiKey
-    )
+    ) + aiProofreadDeviceLocalPrefKeys
 
     //阅读配置
     private val readPrefKeys = arrayOf(

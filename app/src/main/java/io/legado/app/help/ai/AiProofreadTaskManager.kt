@@ -143,6 +143,7 @@ object AiProofreadTaskManager {
     }
 
     private fun enqueueBackground(bookUrl: String, chapterIndex: Int) {
+        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex)) return
         val key = keyOf(bookUrl, chapterIndex)
         val lastFailed = failedBackgroundAt[key]
         if (lastFailed != null && System.currentTimeMillis() - lastFailed < FAILED_RETRY_COOLDOWN_MS) {
@@ -189,6 +190,7 @@ object AiProofreadTaskManager {
         if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
         if (cancelledBackgroundKeys.contains(key)) return
         if (BookContextMemoryStore.isChapterProofread(bookUrl, chapterIndex)) return
+        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex)) return
 
         val currentState = _states.value[key]
         if (currentState != null &&
@@ -205,6 +207,7 @@ object AiProofreadTaskManager {
         val sourceContent = AiProofreadEngine.loadChapterText(book, chapter)
         if (sourceContent.isNullOrBlank()) return
 
+        val autoApplyAuthorizedAtStart = AiProofreadConfig.autoApply
         val token = issueToken(key)
         val started = putStateIfTokenActive(
             key = key,
@@ -245,10 +248,10 @@ object AiProofreadTaskManager {
             )
             if (!isTokenActive(key, token) || !currentCoroutineContext().isActive) return
 
-            val shouldAutoApply = AiProofreadConfig.autoApply
+            val allowAutoApply = shouldAutoApply(autoApplyAuthorizedAtStart, AiProofreadConfig.autoApply)
             var applied = false
             var conflict = false
-            if (shouldAutoApply) {
+            if (allowAutoApply) {
                 val applyStatus = applyOutcomeAndRefresh(
                     key = key,
                     token = token,
@@ -259,7 +262,8 @@ object AiProofreadTaskManager {
                 )
                 if (applyStatus == null) return // 任务在提交前已被取消
                 applied = applyStatus == ApplyResultStatus.APPLIED
-                conflict = applyStatus != ApplyResultStatus.APPLIED
+                conflict = applyStatus == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED ||
+                    applyStatus == ApplyResultStatus.CONFLICT_CONTENT_CHANGED
             } else {
                 withContext(Dispatchers.Main) {
                     if (isTokenActive(key, token) &&
@@ -315,6 +319,7 @@ object AiProofreadTaskManager {
         cancelledBackgroundKeys.add(key).let { }
         backgroundJobs.remove(key)?.cancel()
         manualJobs.remove(key)?.cancel()
+        val autoApplyAuthorizedAtStart = AiProofreadConfig.autoApply
         val token = issueToken(key)
 
         putStateIfTokenActive(
@@ -330,6 +335,8 @@ object AiProofreadTaskManager {
 
         val job = scope.launch {
             try {
+                // 读者主动发起手动校对时，解除该章的“已还原防后台重排”标记
+                BookContextMemoryStore.clearChapterRestored(bookUrl, chapterIndex)
                 val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
                     ?: appDb.bookDao.getBook(bookUrl)
                     ?: error(missingChapterError)
@@ -362,10 +369,10 @@ object AiProofreadTaskManager {
                 )
                 if (!isTokenActive(key, token) || !currentCoroutineContext().isActive) return@launch
 
-                val shouldAutoApply = AiProofreadConfig.autoApply
+                val allowAutoApply = shouldAutoApply(autoApplyAuthorizedAtStart, AiProofreadConfig.autoApply)
                 var applied = false
                 var conflict = false
-                if (shouldAutoApply) {
+                if (allowAutoApply) {
                     val applyStatus = applyOutcomeAndRefresh(
                         key = key,
                         token = token,
@@ -376,7 +383,8 @@ object AiProofreadTaskManager {
                     )
                     if (applyStatus == null) return@launch
                     applied = applyStatus == ApplyResultStatus.APPLIED
-                    conflict = applyStatus != ApplyResultStatus.APPLIED
+                    conflict = applyStatus == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED ||
+                        applyStatus == ApplyResultStatus.CONFLICT_CONTENT_CHANGED
                 }
                 if (!isTokenActive(key, token)) return@launch
 
@@ -442,7 +450,12 @@ object AiProofreadTaskManager {
         if (status != ApplyResultStatus.APPLIED) {
             withContext(Dispatchers.Main) {
                 if (ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == chapter.index) {
-                    appCtx.toastOnUi(appCtx.getString(R.string.ai_proofread_conflict_kept_new))
+                    val msgRes = if (status == ApplyResultStatus.BACKUP_FAILED) {
+                        R.string.ai_proofread_backup_failed
+                    } else {
+                        R.string.ai_proofread_conflict_kept_new
+                    }
+                    appCtx.toastOnUi(appCtx.getString(msgRes))
                 }
             }
             return status
@@ -502,5 +515,13 @@ object AiProofreadTaskManager {
     internal fun isTestTokenActive(bookUrl: String, chapterIndex: Int, token: Long): Boolean {
         val key = keyOf(bookUrl, chapterIndex)
         return isTokenActive(key, token) && !cancelledBackgroundKeys.contains(key)
+    }
+
+    /**
+     * 自动写回必须同时满足：任务启动时已授权自动写回，且写回时该授权仍处于开启状态。
+     * 防止任务启动时关闭自动写回、请求发出后才打开开关导致旧任务在未经初始授权的情况下自动覆盖正文。
+     */
+    internal fun shouldAutoApply(authorizedAtStart: Boolean, authorizedAtApply: Boolean): Boolean {
+        return authorizedAtStart && authorizedAtApply
     }
 }

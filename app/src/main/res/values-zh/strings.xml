@@ -99,6 +99,7 @@
     <string name="ai_proofread_restore_original">还原原文</string>
     <string name="ai_proofread_restored_original">已还原校对前的章节原文并刷新阅读页</string>
     <string name="ai_proofread_no_original_backup">本章暂无可还原的校对前原文备份</string>
+    <string name="ai_proofread_backup_failed">原文备份保存失败，已中止写回并保留原正文</string>
     <string name="ai_proofread_confirm_enable_title">开启前确认：%1$s</string>
     <string name="ai_proofread_confirm_enable_ok">确认开启</string>
     <string name="ai_proofread_confirm_enable_msg">发往服务：%1$s（%2$s）\n处理章节：%3$s\n附带内容：%4$s\n费用与备份提示：请求将发往您配置的 AI 接口，可能按 Token 产生 API 费用。写入校对结果前，会在本机保存当前正文（含手工修改）以便断网直接还原。</string>

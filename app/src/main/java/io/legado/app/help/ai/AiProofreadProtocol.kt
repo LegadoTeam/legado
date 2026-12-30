@@ -21,6 +21,7 @@ data class ParsedProofreadResponse(
     val contextDelta: BookContextDelta,
     val thinkingContent: String = "",
     val wasTruncated: Boolean = false,
+    val emptyMarkedContent: Boolean = false,
 )
 
 /**
@@ -232,8 +233,9 @@ object AiProofreadProtocol {
         val extractedSummary = extractBlock(cleaned, SUMMARY_START, SUMMARY_END).orEmpty().trim()
         val extractedContextJson = extractBlock(cleaned, CONTEXT_START, CONTEXT_END).orEmpty().trim()
 
+        val emptyMarkedContent = hasContentStart && extractedContent.isNullOrBlank()
         val finalContent = when {
-            !extractedContent.isNullOrBlank() -> extractedContent.trim()
+            hasContentStart -> extractedContent.orEmpty().trim()
             else -> stripCodeFence(cleaned).ifBlank { fallbackOriginal }
         }
 
@@ -244,7 +246,8 @@ object AiProofreadProtocol {
             changeSummary = extractedSummary,
             contextDelta = delta,
             thinkingContent = combinedThinking,
-            wasTruncated = incompleteMarkers || lengthCut || !streamEndedCleanly,
+            wasTruncated = incompleteMarkers || emptyMarkedContent || lengthCut || !streamEndedCleanly,
+            emptyMarkedContent = emptyMarkedContent,
         )
     }
 
@@ -526,5 +529,73 @@ object AiProofreadProtocol {
         val prefix = if (start > 0) "…" else ""
         val suffix = if (end < text.length && !clipped.endsWith("…")) "…" else ""
         return "$prefix$clipped$suffix"
+    }
+
+    /**
+     * 构建断流续写提示词：当流式传输因网络中断（如 Software caused connection abort）而中途断开时，
+     * 携带已接收的助手输出作为上一轮消息，要求模型从断点紧接输出剩余内容与结束标记。
+     */
+    fun buildContinueUserPrompt(
+        partialResponse: String,
+        requireContextBlock: Boolean,
+    ): String {
+        val tailAnchor = partialResponse.takeLast(120)
+        val closingMarkers = buildString {
+            append(CONTENT_END)
+            append("、")
+            append(SUMMARY_START)
+            append("…")
+            append(SUMMARY_END)
+            if (requireContextBlock) {
+                append("、")
+                append(CONTEXT_START)
+                append("…")
+                append(CONTEXT_END)
+            }
+        }
+        return buildString {
+            appendLine("上一段输出因网络连接中断在以下位置戛然而止：")
+            appendLine("```")
+            appendLine(tailAnchor)
+            appendLine("```")
+            appendLine("请严格紧接断点继续输出剩余部分：")
+            appendLine("1. 不要重复已经输出的内容，也不要重新输出 $CONTENT_START。")
+            appendLine("2. 直接从中断处续写剩余校对正文，并补全后续未完成的区块与结束标记（$closingMarkers）。")
+        }.trim()
+    }
+
+    /**
+     * 拼接断流前已接收内容与续写内容，自动去除模型续写开头可能重复输出的区块头或尾部重叠片段。
+     */
+    fun mergeStreamContinuation(existing: String, continuation: String): String {
+        if (existing.isEmpty()) return continuation
+        if (continuation.isEmpty()) return existing
+
+        var next = continuation
+        if (existing.contains(CONTENT_START)) {
+            val trimmedNext = next.trimStart()
+            if (trimmedNext.startsWith(CONTENT_START)) {
+                next = trimmedNext.removePrefix(CONTENT_START).removePrefix("\r\n").removePrefix("\n")
+            }
+        }
+        if (next.isEmpty()) return existing
+
+        val maxOverlap = minOf(existing.length, next.length, 160)
+        for (len in maxOverlap downTo 4) {
+            if (existing.endsWith(next.substring(0, len))) {
+                return existing + next.substring(len)
+            }
+        }
+
+        val existingTrimEnd = existing.trimEnd()
+        val nextTrimStart = next.trimStart('\r', '\n', ' ', '\t')
+        val maxTrimmedOverlap = minOf(existingTrimEnd.length, nextTrimStart.length, 160)
+        for (len in maxTrimmedOverlap downTo 4) {
+            if (existingTrimEnd.endsWith(nextTrimStart.substring(0, len))) {
+                return existingTrimEnd + nextTrimStart.substring(len)
+            }
+        }
+
+        return existing + next
     }
 }

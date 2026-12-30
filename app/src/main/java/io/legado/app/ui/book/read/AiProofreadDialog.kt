@@ -54,6 +54,44 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         private const val TAB_SUMMARY = 1
         private const val TAB_THINKING = 2
 
+        internal data class OutcomeUiState(
+            val lastOutcome: AiProofreadOutcome? = null,
+            val appliedOutcomeRef: AiProofreadOutcome? = null,
+            val proofreadDraft: String = "",
+            val showingOriginal: Boolean = false,
+        )
+
+        /**
+         * 点击重试时立即清空上一轮校对结果，防止后续流式预览失败时误用旧结果启用保存按钮。
+         */
+        internal fun resetOutcomeForRetry(): OutcomeUiState = OutcomeUiState()
+
+        internal fun reduceOutcomeOnTaskState(
+            current: OutcomeUiState,
+            state: AiProofreadTaskState,
+        ): OutcomeUiState = when (state.status) {
+            AiProofreadTaskState.Status.RUNNING,
+            AiProofreadTaskState.Status.FAILED -> OutcomeUiState(showingOriginal = current.showingOriginal)
+
+            AiProofreadTaskState.Status.SUCCEEDED -> {
+                val outcome = state.outcome ?: return OutcomeUiState(showingOriginal = current.showingOriginal)
+                if (current.appliedOutcomeRef !== outcome) {
+                    OutcomeUiState(
+                        lastOutcome = outcome,
+                        appliedOutcomeRef = outcome,
+                        proofreadDraft = outcome.proofreadContent,
+                        showingOriginal = false,
+                    )
+                } else {
+                    current.copy(lastOutcome = outcome)
+                }
+            }
+        }
+
+        internal fun isApplyButtonEnabled(loading: Boolean, outcome: AiProofreadOutcome?): Boolean {
+            return !loading && outcome != null
+        }
+
         fun newInstance(): AiProofreadDialog? {
             val book = ReadBook.book ?: return null
             val chapterIndex = ReadBook.durChapterIndex
@@ -172,6 +210,21 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         viewLifecycleOwner.lifecycleScope.launch {
             AiProofreadTaskManager.states.collectLatest { map ->
                 val state = map[targetKey] ?: return@collectLatest
+                val prevAppliedRef = appliedOutcomeRef
+                val nextUiState = reduceOutcomeOnTaskState(
+                    OutcomeUiState(
+                        lastOutcome = lastOutcome,
+                        appliedOutcomeRef = appliedOutcomeRef,
+                        proofreadDraft = proofreadDraft,
+                        showingOriginal = showingOriginal,
+                    ),
+                    state,
+                )
+                lastOutcome = nextUiState.lastOutcome
+                appliedOutcomeRef = nextUiState.appliedOutcomeRef
+                proofreadDraft = nextUiState.proofreadDraft
+                showingOriginal = nextUiState.showingOriginal
+
                 when (state.status) {
                     AiProofreadTaskState.Status.RUNNING -> {
                         setLoadingState(
@@ -188,12 +241,8 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
 
                     AiProofreadTaskState.Status.SUCCEEDED -> {
                         val outcome = state.outcome ?: return@collectLatest
-                        lastOutcome = outcome
                         originalContent = outcome.originalContent
-                        if (appliedOutcomeRef !== outcome) {
-                            appliedOutcomeRef = outcome
-                            proofreadDraft = outcome.proofreadContent
-                            showingOriginal = false
+                        if (prevAppliedRef !== outcome) {
                             binding.toolBar.menu.findItem(R.id.menu_ai_toggle_original)?.title =
                                 getString(R.string.ai_proofread_view_original)
                             binding.etContent.isEnabled = true
@@ -316,7 +365,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     private fun refreshRestoreButtonVisibility() {
         viewLifecycleOwner.lifecycleScope.launch {
             val hasBackup = withContext(IO) {
-                BookOriginalBackupStore.hasBackup(targetBookUrl, targetChapterIndex)
+                val chapter = appDb.bookChapterDao.getChapter(targetBookUrl, targetChapterIndex)
+                    ?: return@withContext false
+                BookOriginalBackupStore.hasBackup(targetBookUrl, targetChapterIndex, chapter.url)
             }
             binding.tvRestore.isVisible = hasBackup
         }
@@ -328,8 +379,12 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             showDialogFragment<AiProofreadConfigDialog>()
             return
         }
-        showingOriginal = false
-        appliedOutcomeRef = null
+        val reset = resetOutcomeForRetry()
+        lastOutcome = reset.lastOutcome
+        appliedOutcomeRef = reset.appliedOutcomeRef
+        proofreadDraft = reset.proofreadDraft
+        showingOriginal = reset.showingOriginal
+        binding.tvApply.isEnabled = false
         binding.tvDiffStats.isVisible = false
         binding.vSummaryDivider.isVisible = false
         binding.tvChangeSummary.text = getString(R.string.ai_proofread_summary_empty)
@@ -339,10 +394,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.tvStart.text = getString(R.string.ai_proofread_start)
         binding.tvStart.onClick { startProofread() }
 
+        // 不再向引擎透传弹窗打开时的旧 originalContent，始终重新读取最新章节缓存作为发送文本与冲突基线
         AiProofreadTaskManager.start(
             bookUrl = targetBookUrl,
             chapterIndex = targetChapterIndex,
-            sourceContent = originalContent,
+            sourceContent = null,
             initialStatusText = getString(R.string.ai_proofread_connecting),
             missingChapterError = getString(R.string.ai_proofread_load_chapter_failed),
         )
@@ -352,7 +408,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.progressBar.isVisible = loading
         binding.tvStatus.text = statusText
         binding.tvStart.isEnabled = !loading
-        binding.tvApply.isEnabled = !loading && lastOutcome != null
+        binding.tvApply.isEnabled = isApplyButtonEnabled(loading, lastOutcome)
         binding.etContent.isEnabled = !loading && !showingOriginal
     }
 
@@ -458,6 +514,12 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 }
             }
             saved.onSuccess { status ->
+                if (status == ApplyResultStatus.BACKUP_FAILED) {
+                    binding.tvApply.isEnabled = true
+                    binding.tvStatus.text = getString(R.string.ai_proofread_backup_failed)
+                    toastOnUi(R.string.ai_proofread_backup_failed)
+                    return@onSuccess
+                }
                 if (status != ApplyResultStatus.APPLIED) {
                     binding.tvApply.isEnabled = true
                     binding.tvStatus.text = getString(R.string.ai_proofread_conflict_status)
