@@ -371,6 +371,7 @@ object Backup {
         writePreferenceSnapshot(appCtx, backupPath, "config") {
             if (lanTransfer) {
                 putBoolean(BackupConfig.lanReadConfigFilteredKey, BackupConfig.ignoreReadConfig)
+                putBoolean(BackupConfig.lanCoverConfigFilteredKey, BackupConfig.ignoreCoverConfig)
             } else {
                 putString(BackupConfig.ignoreConfigBackupKey, BackupConfig.ignoreSelectionJson())
             }
