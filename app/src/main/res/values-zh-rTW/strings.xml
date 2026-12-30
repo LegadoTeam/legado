@@ -92,6 +92,7 @@
     <string name="mcp_service_token_required">請先設定 Web 與 MCP 存取權杖</string>
     <string name="mcp_service_token_invalid">MCP 存取權杖未設定或不正確</string>
     <string name="mcp_service_start_failed">MCP 服務啟動失敗</string>
+    <string name="mcp_service_foreground_denied">系統不允許 MCP 以前台服務執行，服務已關閉</string>
     <string name="web_edit_source">web編輯書源</string>
     <string name="offline_cache">離線快取</string>
     <string name="offline_cache_t">離線快取</string>

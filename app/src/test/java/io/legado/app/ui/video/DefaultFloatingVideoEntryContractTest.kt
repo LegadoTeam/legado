@@ -54,7 +54,7 @@ class DefaultFloatingVideoEntryContractTest {
         val baseOnStart = baseService.substringAfter("override fun onStartCommand")
             .substringBefore("override fun onTaskRemoved")
         assertTrue(baseOnStart.contains("tryStartForegroundNotification()"))
-        val foregroundStart = baseService.substringAfter("private fun tryStartForegroundNotification()")
+        val foregroundStart = baseService.substringAfter("fun tryStartForegroundNotification()", "")
             .substringBefore("fun checkFloatPermission()")
         assertTrue(foregroundStart.contains("startForegroundNotification()"))
 
