@@ -563,11 +563,12 @@ class AudioPlayActivity :
     }
 
     override fun upLyric(rawLyric: String?) {
-        val generation = ++lyricLoadGeneration
         // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
         val lyric = normalizeLyric(rawLyric)
+        // 重复上报同一份歌词不推进代际，避免把正在解析中的那次结果误丢掉
         if (oldLyric == lyric) return
+        val generation = ++lyricLoadGeneration
         oldLyric = lyric
         lyricViewX.gone()
         // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：

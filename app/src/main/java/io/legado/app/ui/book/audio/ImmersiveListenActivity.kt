@@ -1266,6 +1266,8 @@ class ImmersiveListenActivity :
             }
 
             R.id.menu_quality_visual -> {
+                // 过渡未完成期间拦截连续点击，避免入场/退场时序被打断
+                if (qualityUi.isTransitioning()) return true
                 AppConfig.qualityVisual = !item.isChecked
                 item.isChecked = AppConfig.qualityVisual
                 qualityUi.applyQualityMode(true)
