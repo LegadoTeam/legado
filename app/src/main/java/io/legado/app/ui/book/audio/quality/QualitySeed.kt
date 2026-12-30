@@ -3,6 +3,7 @@ package io.legado.app.ui.book.audio.quality
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.core.graphics.drawable.toBitmap
+import com.bumptech.glide.Glide
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
 import io.legado.app.model.BookCover
@@ -19,21 +20,28 @@ object QualitySeed {
     suspend fun extract(context: Context, path: String?, sourceOrigin: String? = null): Int =
         withContext(Dispatchers.IO) {
             runCatching {
-                val drawable = BookCover.load(context, path, sourceOrigin = sourceOrigin)
-                    .submit()
-                    .get(8, TimeUnit.SECONDS)
-                val bitmap = drawable.toBitmap(128, 128, Bitmap.Config.ARGB_8888)
-                var scaled: Bitmap? = null
+                val target = BookCover.load(context, path, sourceOrigin = sourceOrigin).submit()
                 try {
-                    val scaledBitmap = scaleDown(bitmap, 64)
-                    scaled = scaledBitmap
-                    val pixels = IntArray(scaledBitmap.width * scaledBitmap.height)
-                    scaledBitmap.getPixels(pixels, 0, scaledBitmap.width, 0, 0, scaledBitmap.width, scaledBitmap.height)
-                    val quantized = QuantizerCelebi.quantize(pixels, 64)
-                    Score.score(quantized, 1, QualityScheme.FALLBACK_SEED, true).first()
+                    val drawable = target.get(8, TimeUnit.SECONDS)
+                    // toBitmap 在尺寸/配置完全匹配时可能直接返回 Glide 持有的共享 Bitmap，
+                    // 不能回收它；先复制出取色独占的副本，只回收这份副本和缩放结果。
+                    val shared = drawable.toBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                    val bitmap = shared.copy(Bitmap.Config.ARGB_8888, false)
+                        ?: return@runCatching QualityScheme.FALLBACK_SEED
+                    var scaled: Bitmap? = null
+                    try {
+                        val scaledBitmap = scaleDown(bitmap, 64)
+                        scaled = scaledBitmap
+                        val pixels = IntArray(scaledBitmap.width * scaledBitmap.height)
+                        scaledBitmap.getPixels(pixels, 0, scaledBitmap.width, 0, 0, scaledBitmap.width, scaledBitmap.height)
+                        val quantized = QuantizerCelebi.quantize(pixels, 64)
+                        Score.score(quantized, 1, QualityScheme.FALLBACK_SEED, true).first()
+                    } finally {
+                        scaled?.let { if (it !== bitmap) it.recycle() }
+                        bitmap.recycle()
+                    }
                 } finally {
-                    scaled?.let { if (it !== bitmap) it.recycle() }
-                    bitmap.recycle()
+                    Glide.with(context).clear(target)
                 }
             }.getOrElse { QualityScheme.FALLBACK_SEED }
         }

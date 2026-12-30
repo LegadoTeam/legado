@@ -258,7 +258,8 @@ class ReadAloudScaleUiTest {
     }
 
     @Test fun transparentBackgroundKeepsActionsLegibleWhenTogglingPositionControls() {
-        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 0)
+        prefs.edit().putBoolean(PreferKey.qualityVisual, true)
+            .putInt(PreferKey.readAloudControlsOpacity, 0)
             .putBoolean(PreferKey.readAloudControlsPause, false).commit()
         scenario!!.onActivity { activity ->
             playbackFlag("isRun", true)
@@ -322,14 +323,14 @@ class ReadAloudScaleUiTest {
     }
 
     /**
-     * 长条样式不再给图标和文字单独的底色或阴影：可读性只靠「背景不透明度」，
-     * 所以这里检查文字/图标本身完全不透明、可点击区域仍在，且没有额外色块。
+     * 长条样式不给图标和文字单独的底色或阴影，但质感开启时外框统一使用胶囊 8dp 阴影；
+     * 可读性仍靠「背景不透明度」，所以这里同时检查外框阴影和背景 alpha，以及图标/文字没有额外色块。
      */
     private fun assertActionsHaveNoOwnBackdrop(expectedBackgroundAlpha: Int) {
         scenario!!.onActivity { activity ->
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
             assertEquals(1f, bar.alpha, 0f)
-            assertEquals(0f, bar.elevation, 0f)
+            assertEquals(8.dpToPx().toFloat(), bar.elevation, 0f)
             assertEquals(expectedBackgroundAlpha,
                 Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
             for (id in listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here)) {

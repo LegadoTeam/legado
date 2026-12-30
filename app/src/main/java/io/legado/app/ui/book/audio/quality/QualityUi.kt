@@ -114,6 +114,7 @@ class QualityUi(
     private var hasSubtitle = false
     private var chapterText: String? = null
     private var showingSubtitleList = false
+    private var isUserSeeking = false
     private var timerHiddenByList = false
     /** 气泡是否被完整字幕页临时隐藏（Activity 刷新定时气泡时据此压制）。 */
     val isTimerHiddenByList: Boolean get() = timerHiddenByList
@@ -312,8 +313,14 @@ class QualityUi(
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) onSeekChanged?.invoke(progress)
             }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) { onSeekStart?.invoke() }
-            override fun onStopTrackingTouch(seekBar: SeekBar?) { onSeekStop?.invoke(seekBar?.progress ?: 0) }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserSeeking = true
+                onSeekStart?.invoke()
+            }
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                onSeekStop?.invoke(seekBar?.progress ?: 0)
+                isUserSeeking = false
+            }
         })
         // 仅扩大进度条的触摸命中区到 48dp，不改控件高度、间距或任何视觉
         installProgressTouchDelegate()
@@ -942,7 +949,10 @@ class QualityUi(
         // 章节大小尚未回灌时老进度条 max=0，此时不覆盖新条，避免新条被清零成 0%
         if (oldMax <= 0) return
         if (binding.qualityProgress.max != oldMax) binding.qualityProgress.max = oldMax
-        binding.qualityProgress.progress = binding.playerProgress.progress
+        // 用户拖动期间不覆盖滑块值，避免后台播放进度事件把进度条拽回旧位置
+        if (!isUserSeeking) {
+            binding.qualityProgress.progress = binding.playerProgress.progress
+        }
         binding.qualityProgress.bufferProgress = binding.playerProgress.secondaryProgress
     }
 
@@ -1247,7 +1257,8 @@ class QualityUi(
             // 此帧保持老视图可见、pager 底边与封面链不变，避免中间态撑高把圆顶偏上弹。
             oldViews().forEach { it.visibility = View.VISIBLE; it.alpha = 1f }
             qualityViews().forEach { it.visibility = View.VISIBLE; it.alpha = 0f }
-            pager.coverBinding.lyricViewX.visibility = View.VISIBLE
+            pager.coverBinding.lyricViewX.visibility =
+                if (pager.hasSubtitleLines) View.VISIBLE else View.GONE
             pager.coverBinding.lyricViewX.alpha = 1f
         } else {
             oldViews().forEach {
@@ -1263,7 +1274,8 @@ class QualityUi(
                 it.visibility = if (show) View.VISIBLE else View.GONE
                 it.alpha = 1f
             }
-            pager.coverBinding.lyricViewX.visibility = if (target) View.GONE else View.VISIBLE
+            pager.coverBinding.lyricViewX.visibility =
+                if (target || !pager.hasSubtitleLines) View.GONE else View.VISIBLE
             pager.coverBinding.lyricViewX.alpha = 1f
             if (!(geometrySettled && target)) {
                 applySubTitleLayout()

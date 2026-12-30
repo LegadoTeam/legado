@@ -580,7 +580,14 @@ class AudioPlayActivity :
         // 不把 "null" 传给第三方歌词库，也不进字幕列表。
         val lyric = normalizeLyric(rawLyric)
         // 重复上报同一份歌词不推进代际，避免把正在解析中的那次结果误丢掉
-        if (oldLyric == lyric) return
+        if (oldLyric == lyric) {
+            // 无字幕状态恢复前台时会再次上报 null：即使跳过重复解析，也要继续保证旧时间线已清空且隐藏
+            if (lyric == null) {
+                clearLyricViewTimeline()
+                subtitlePager.setSubtitles(emptyList())
+            }
+            return
+        }
         val generation = ++lyricLoadGeneration
         oldLyric = lyric
         lyricViewX.gone()
@@ -590,6 +597,7 @@ class AudioPlayActivity :
         lyricTimes = emptyList()
         subtitlePager.beginChapterSwitch()
         if (lyric.isNullOrBlank()) {
+            clearLyricViewTimeline()
             subtitlePager.setSubtitles(emptyList())
             subtitlePager.endChapterSwitch()
             return
@@ -607,6 +615,7 @@ class AudioPlayActivity :
             val lyricEntries = allEntries.filter { !isBlankLyricText(it.text) }
             // 本章没有时间轴：这时才退回封面页
             if (lyricEntries.isNullOrEmpty()) {
+                clearLyricViewTimeline()
                 subtitlePager.setSubtitles(emptyList())
                 subtitlePager.endChapterSwitch()
                 return@launch
@@ -646,6 +655,13 @@ class AudioPlayActivity :
             lyricViewX.doOnLayout(::loadLyricWhenWide)
         }
     }
+    /** 无字幕或解析为空时同步清空 LyricViewX 的旧时间线，避免恢复/切皮肤时旧字幕回显。 */
+    private fun clearLyricViewTimeline() {
+        lyricTimes = emptyList()
+        lyricViewX.loadLyric(emptyList())
+        lyricViewX.gone()
+    }
+
     override fun upLyricP(position: Int) {
         lyricViewX.updateTime(position.toLong(), false)
         subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
@@ -857,8 +873,10 @@ class AudioPlayActivity :
             qualityUi.syncFromOld()
         }
         observeEventSticky<Int>(EventBus.AUDIO_PROGRESS) {
-            if (!adjustProgress) binding.playerProgress.progress = it
-            binding.tvDurTime.text = it.toDurationTime()
+            if (!adjustProgress) {
+                binding.playerProgress.progress = it
+                binding.tvDurTime.text = it.toDurationTime()
+            }
             qualityUi.syncFromOld()
         }
         observeEventSticky<Int>(EventBus.AUDIO_BUFFER_PROGRESS) {

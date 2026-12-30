@@ -194,10 +194,16 @@ class ReadAloudControls(
     private fun applyCapsuleStyle() {
         val quality = AppConfig.qualityVisual
         if (quality) {
+            // 长条和胶囊统一使用胶囊底色 + 8dp 阴影；长条继续遵守透明度设置，胶囊由收起动画控制 alpha
+            val surface = if (immersiveMode) {
+                capsuleSurface
+            } else {
+                ColorUtils.withAlpha(capsuleSurface, capsuleOpacity)
+            }
             bar.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 24.dpToPx().toFloat()
-                setColor(capsuleSurface)
+                setColor(surface)
             }
             bar.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
@@ -280,9 +286,20 @@ class ReadAloudControls(
             prefs.getInt(PreferKey.readAloudControlsOpacity, 90), 1.dpToPx(), AppConfig.isEInkMode,
         )
         if (AppConfig.qualityVisual) {
-            // 质感视效：底色改为定死中性色、去描边；底色不透明，透明度由收起动画按进度控制
-            (bar.background.mutate() as GradientDrawable).setColor(capsuleSurface)
-            (bar.background as GradientDrawable).setStroke(0, 0)
+            // 质感视效：底色改为定死中性色、去描边；长条保留透明度设置，胶囊由收起动画按进度控制 alpha
+            val surface = if (immersive) {
+                capsuleSurface
+            } else {
+                ColorUtils.withAlpha(capsuleSurface, capsuleOpacity)
+            }
+            val bg = bar.background.mutate() as GradientDrawable
+            bg.setColor(surface)
+            bg.setStroke(0, 0)
+            bg.alpha = if (immersive) {
+                (capsuleExpanded * capsuleOpacity * 255).roundToInt().coerceIn(0, 255)
+            } else {
+                255
+            }
         }
         if (immersive != immersiveMode) {
             if (wasVisible) {
