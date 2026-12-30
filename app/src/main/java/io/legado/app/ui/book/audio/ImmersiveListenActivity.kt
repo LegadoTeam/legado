@@ -3,6 +3,7 @@ package io.legado.app.ui.book.audio
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
@@ -57,6 +58,7 @@ import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.SourceChangeResume
 import io.legado.app.service.resolveSourceChangeResume
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.audio.quality.QualityUi
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -119,6 +121,7 @@ class ImmersiveListenActivity :
     private var adjustProgress = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
+    private val qualityUi by lazy { QualityUi(this, binding, subtitlePager) }
     private var subtitleKey: String? = null
     private var currentParagraphs: List<TextParagraph> = emptyList()
     private var displayToRaw: List<Int> = emptyList()
@@ -229,12 +232,19 @@ class ImmersiveListenActivity :
         window.sharedElementEnterTransition = coverTransition()
         window.sharedElementReturnTransition = coverTransition()
         super.onCreate(savedInstanceState)
-        if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
+        val hasShared = intent.hasExtra(EXTRA_COVER_ROTATION)
+        if (hasShared) {
             postponeEnterTransition()
         }
     }
 
     private var finishingWithTransition = false
+    /** 返回转场卡住时的短超时兜底：时长跟随系统动画倍数，正常转场结束即移除。 */
+    private val exitTransitionFallback = Runnable {
+        if (!isDestroyed) {
+            finish()
+        }
+    }
 
     /**
      * 退出过渡期间让大封面的描边跟着缩小一起淡掉，时长、插值都与过渡一致（320ms）。
@@ -265,11 +275,16 @@ class ImmersiveListenActivity :
         }
         finishingWithTransition = true
         val hasSharedElement = intent.hasExtra(EXTRA_COVER_ROTATION)
+        // 停在完整字幕页时封面在屏外，丢弃返回动画；停在封面页时保留原生共享元素返回动画。
         val onSubtitleList = subtitlePager.isShowingSubtitleList
         // 从完整字幕页退出时没有可见封面参与共享元素，直接结束避免从屏幕外飞入；
         // 从胶囊封面进入且停在封面页时，保留原生共享元素返回动画。
         val usedCoverTransition = hasSharedElement && !onSubtitleList
+        // 先取封面屏幕矩形，再做归位：归位会把封面搬回老 UI 几何，
+        // 提前采样才能保留当前真实落点，避免返回动画起点偏到原位。
         val coverBounds = coverBoundsOnScreen()
+        // 仅共享元素返回时做最小归位；无共享元素时保持新 UI 原样退出，与老 UI 动画一致
+        if (usedCoverTransition) qualityUi.prepareForSharedReturn()
         // 退出时冻结旋转：共享元素采样期间角度固定，过渡才不会跟着转
         coverRotationController?.setSuspended(true)
         val returnAngle = coverRotationController?.currentAngle ?: 0f
@@ -281,7 +296,23 @@ class ImmersiveListenActivity :
                 .putExtra(EXTRA_USED_COVER_TRANSITION, usedCoverTransition)
                 .putExtra(EXTRA_COVER_BOUNDS, coverBounds)
             setResult(RESULT_OK, data)
-            if (usedCoverTransition) supportFinishAfterTransition() else super.finish()
+            if (usedCoverTransition) {
+                supportFinishAfterTransition()
+                val scale = android.provider.Settings.Global.getFloat(
+                    contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ).coerceIn(0f, 10f)
+                // 动画缩放为 0（系统关闭动画）时系统立即结束，无需兜底；
+                // 否则略晚于 320ms 基准转场（×1.5），真卡住时提前结束，避免白屏等满系统 1 秒超时。
+                if (scale > 0f) {
+                    binding.root.removeCallbacks(exitTransitionFallback)
+                    binding.root.postDelayed(
+                        exitTransitionFallback,
+                        (320L * scale * 1.5f).toLong().coerceAtLeast(120L),
+                    )
+                }
+            } else super.finish()
         }
         // 共享元素过渡用的就是这颗大封面本身：让它的描边在过渡后半程平滑淡到 0，
         // 落点时正好没有描边，而小封面本来就没有描边，接上就不突兀
@@ -336,7 +367,9 @@ class ImmersiveListenActivity :
             }
         }
         if (intent.hasExtra(EXTRA_COVER_ROTATION)) {
-            subtitlePager.coverBinding.ivCover.doOnLayout { startPostponedEnterTransition() }
+            subtitlePager.coverBinding.ivCover.doOnLayout {
+                startPostponedEnterTransition()
+            }
         }
         BaseReadAloudService.immersiveListenActive = true
         if (AudioPlayService.isRun && AudioPlay.status == Status.PLAY) {
@@ -350,9 +383,18 @@ class ImmersiveListenActivity :
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 已在 Manifest 拦 uiMode，日夜切换不重建页面；手动按新日夜重绘新皮肤与顶栏着色，保留封面/转场状态
+        qualityUi.onNightChanged()
+    }
+
     override fun onResume() {
         super.onResume()
         coverRotationController?.sync()
+        qualityUi.onNightChanged()
+        qualityUi.applyQualityMode(false)
+        qualityUi.syncOrientation()
         BaseReadAloudService.onReadAloudUiChanged(ImmersiveListenActivity::class.java)
         upChapterInfo()
         upPlayState()
@@ -366,7 +408,12 @@ class ImmersiveListenActivity :
         ReadBook.saveRead()
     }
 
+    override fun onStop() {
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        binding.root.removeCallbacks(exitTransitionFallback)
         super.onDestroy()
         clearPendingStart()
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
@@ -379,6 +426,7 @@ class ImmersiveListenActivity :
         }
         coverBorderFadeAnimator = null
         coverRotationController?.dispose()
+        qualityUi.release()
         BaseReadAloudService.immersiveListenActive = false
         if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
             BaseReadAloudService.onReadAloudUiChanged(ReadBookActivity::class.java)
@@ -391,6 +439,7 @@ class ImmersiveListenActivity :
         binding.playerProgress.max = 100
         binding.tvDurTime.text = "0%"
         binding.tvAllTime.text = "100%"
+        qualityUi.syncFromOld()
         binding.playerProgress.setOnSeekBarChangeListener(object : SeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (fromUser) binding.tvDurTime.text = "$progress%"
@@ -426,9 +475,62 @@ class ImmersiveListenActivity :
                 )
             )
         }
+        binding.tvTimer.setOnClickListener {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    BaseReadAloudService.timeMinute,
+                    BaseReadAloudService.chapterToStop,
+                )
+            )
+        }
+        binding.tvTimer.setOnLongClickListener {
+            // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
+            ReadAloud.setTimer(this, 0)
+            true
+        }
         initDragPercentOverlay()
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls()
+        binding.qualityBottom.applyNavigationBarPadding()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
+        qualityUi.onPlayClick = { playButton() }
+        qualityUi.onLongClickPlay = {
+            clearPendingStart()
+            ReadAloud.stop(this)
+            finish()
+        }
+        qualityUi.onSeekStart = {
+            adjustProgress = true
+            dragStartProgress = binding.qualityProgress.progress
+        }
+        qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = "$p%" }
+        qualityUi.onSeekStop = { p ->
+            adjustProgress = false
+            if (p == dragStartProgress) {
+                val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+                val percent = if (anchor != null) paragraphPercent(anchor) else 0
+                val percentText = "$percent%"
+                if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
+                binding.playerProgress.progress = percent
+                binding.qualityProgress.progress = percent
+            } else {
+                seekToParagraph(p)
+            }
+        }
+        qualityUi.progressProvider = {
+            val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+            // 锚点无效（字幕未加载/停止态）时返回 0 上限，对齐逻辑据此跳过，不把进度清 0
+            (if (anchor != null) paragraphPercent(anchor) else 0) to if (anchor != null) 100 else 0
+        }
+        qualityUi.onProgressRestored = {
+            // 切换皮肤对齐两条进度后，按当前锚点回填左侧百分比文本，避免停在初始 0%
+            val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
+            val percent = if (anchor != null) paragraphPercent(anchor) else 0
+            val percentText = "$percent%"
+            if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
+        }
+        qualityUi.onTimerRefresh = { upTimerText() }
+        qualityUi.playModeResId = ImmersiveListenState.playMode.iconRes
+        qualityUi.init()
         coverRotationController = CoverRotationController(
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
@@ -439,15 +541,12 @@ class ImmersiveListenActivity :
 
     private fun upSpeedDisplay() {
         val speed = if (AppConfig.ttsFlowSys) 1.0f else (AppConfig.ttsSpeechRate + 5) / 10f
-        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        if (!qualityUi.isQuality()) binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
     }
 
-    private fun showSpeedMenu() {
-        if (AppConfig.ttsFlowSys) {
-            toastOnUi(R.string.immersive_speed_follow_sys)
-            return
-        }
-        speedControlPopup.showAsDropDown(binding.tvSpeed, 0, (-100).dpToPx(), Gravity.TOP)
+    private fun showSpeedMenu(anchor: View = binding.tvSpeed) {
+        speedControlPopup.showAsDropDown(anchor, 0, (-100).dpToPx(), Gravity.TOP)
     }
 
     private fun initDragPercentOverlay() {
@@ -499,6 +598,7 @@ class ImmersiveListenActivity :
 
                 MotionEvent.ACTION_MOVE -> {
                     lastDragY = event.y
+                    qualityUi.onSubtitleUserScroll()
                     if (currentParagraphs.isNotEmpty()) {
                         overlay.visible()
                         updateDragPercent.run()
@@ -597,7 +697,9 @@ class ImmersiveListenActivity :
 
     private fun initListener() {
         binding.ivPlayMode.setOnClickListener {
-            binding.ivPlayMode.setImageResource(ImmersiveListenState.nextPlayMode().iconRes)
+            val res = ImmersiveListenState.nextPlayMode().iconRes
+            binding.ivPlayMode.setImageResource(res)
+            if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(res)
         }
         binding.fabPlayStop.setOnClickListener { playButton() }
         binding.fabPlayStop.onLongClick {
@@ -701,6 +803,7 @@ class ImmersiveListenActivity :
             if (BaseReadAloudService.isPlay()) R.drawable.ic_pause_24dp
             else R.drawable.ic_play_24dp
         )
+        qualityUi.setPlaying(BaseReadAloudService.isPlay(), true)
     }
 
     private fun upBookInfo() {
@@ -714,20 +817,25 @@ class ImmersiveListenActivity :
     private fun upChapterInfo() {
         val book = ReadBook.book ?: return
         val chapterSize = ReadBook.simulatedChapterSize
-        binding.tvSubTitle.text = ReadBook.curTextChapter?.chapter?.title ?: book.durChapterTitle
+        val chapterTitle = ReadBook.curTextChapter?.chapter?.title
+            ?: book.durChapterTitle
+        binding.tvSubTitle.text = chapterTitle
         if (chapterSize > 0) {
             binding.tvChapterIndex.text = getString(
                 R.string.immersive_chapter_progress,
                 ReadBook.durChapterIndex + 1,
                 chapterSize,
             )
-            binding.tvChapterIndex.visible()
+            if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
         } else {
             binding.tvChapterIndex.gone()
         }
         binding.ivSkipPrevious.isEnabled = ReadBook.durChapterIndex > 0
         binding.ivSkipNext.isEnabled = ReadBook.durChapterIndex < chapterSize - 1
         binding.ivPlayMode.setImageResource(ImmersiveListenState.playMode.iconRes)
+        if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(ImmersiveListenState.playMode.iconRes)
+        // 章节名原样展示，不再叠加「第 N 章」前缀；序号由 tvChapterIndex 单独承担
+        qualityUi.setChapter(chapterTitle)
         refreshSubtitleAndProgress()
     }
 
@@ -739,6 +847,7 @@ class ImmersiveListenActivity :
             requests.clear(cover)
             binding.ivBg.setImageDrawable(null)
             cover.setImageDrawable(BookCover.defaultDrawable)
+            qualityUi.setCover(null, null)
             // 没有封面：用详情页那张封面的快照当图片，和普通封面一样铺满圆
             val book = ReadBook.book
             if (book != null) {
@@ -755,9 +864,12 @@ class ImmersiveListenActivity :
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
                 .into(binding.ivBg)
         }.into(subtitlePager.coverBinding.ivCover)
+        qualityUi.setCover(path, sourceOrigin)
     }
 
     private fun upTimerText() {
+        // 完整字幕页期间也照常刷新气泡：封面页已滑出屏幕，后台静默落位即可，
+        // 避免定时到点被压制到滑回封面页才处理、届时圆和字幕再补一次上移动画
         val chapter = BaseReadAloudService.chapterToStop
         val minute = BaseReadAloudService.timeMinute
         when {
@@ -773,6 +885,7 @@ class ImmersiveListenActivity :
 
             else -> binding.tvTimer.gone()
         }
+        qualityUi.onTimerAppearanceChanged()
     }
 
     /**
@@ -897,6 +1010,7 @@ class ImmersiveListenActivity :
             if (binding.tvDurTime.text.toString() != percentText) binding.tvDurTime.text = percentText
         }
         binding.tvAllTime.text = "100%"
+        qualityUi.syncFromOld()
         if (key != subtitleKey) {
             subtitleKey = key
             lyricPositioned = false
@@ -1011,14 +1125,14 @@ class ImmersiveListenActivity :
                     })
                 }
             }
-            lyricViewX.invisible()
+            if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadWhenWide(view: View) {
                 if (subtitleKey != key) return
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadWhenWide)
                 } else {
                     lyricViewX.loadLyric(entries)
-                    lyricViewX.visible()
+                    if (!qualityUi.isQuality()) lyricViewX.visible()
                     positionLyric()
                 }
             }
@@ -1085,6 +1199,8 @@ class ImmersiveListenActivity :
         menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
             it.isVisible = ReadBook.bookSource?.customButton == true
         }
+        // 菜单装配完成后补一次着色，避免首帧操作图标/更多未跟随新皮肤着色
+        binding.titleBar.post { qualityUi.refreshTopBarColor() }
         return super.onCompatCreateOptionsMenu(menu)
     }
 
@@ -1093,6 +1209,8 @@ class ImmersiveListenActivity :
         menu.findItem(R.id.menu_wake_lock)?.isChecked =
             getPrefBoolean(PreferKey.readAloudWakeLock, false)
         menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
+        menu.findItem(R.id.menu_quality_visual)?.isChecked = AppConfig.qualityVisual
+        qualityUi.refreshTopBarColor()
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -1152,6 +1270,19 @@ class ImmersiveListenActivity :
                 }
             }
 
+            R.id.menu_quality_visual -> {
+                // 过渡未完成期间拦截连续点击，避免入场/退场时序被打断
+                if (qualityUi.isTransitioning()) return true
+                AppConfig.qualityVisual = !item.isChecked
+                item.isChecked = AppConfig.qualityVisual
+                qualityUi.applyQualityMode(true)
+                if (!qualityUi.isQuality()) {
+                    upSpeedDisplay()
+                    upTimerText()
+                    upChapterInfo()
+                }
+                binding.titleBar.post { qualityUi.refreshTopBarColor() }
+            }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
         return super.onCompatOptionsItemSelected(item)

@@ -21,6 +21,30 @@
         android:layout_height="match_parent"
         android:background="#90000000" />
 
+    <!-- MD3 背景层：模糊封面 + tint α0.38 + surface α0.52；老 UI 完全不动 -->
+    <FrameLayout
+        android:id="@+id/quality_backdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/quality_bg_blur"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop" />
+
+        <View
+            android:id="@+id/quality_bg_tint"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <View
+            android:id="@+id/quality_bg_surface"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </FrameLayout>
+
     <io.legado.app.ui.widget.TitleBar
         android:id="@+id/title_bar"
         android:layout_width="match_parent"
@@ -263,4 +287,55 @@
 
     </LinearLayout>
 
+    <!-- 新 UI 底部容器：进度条 + 复用 tv_dur_time/tv_all_time + 两行按钮 -->
+    <LinearLayout
+        android:id="@+id/quality_bottom"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <io.legado.app.ui.book.audio.quality.QualitySeekBar
+            android:id="@+id/quality_progress"
+            android:layout_width="match_parent"
+            android:layout_height="24dp"
+            android:layout_marginStart="24dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="24dp" />
+
+        <LinearLayout
+            android:id="@+id/quality_time_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp" />
+
+        <LinearLayout
+            android:id="@+id/quality_row1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <io.legado.app.ui.book.audio.quality.QualityPlayPauseButton
+                android:id="@+id/quality_play"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:contentDescription="@string/audio_play" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/quality_row2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="16dp"
+            android:gravity="center"
+            android:orientation="horizontal" />
+    </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>

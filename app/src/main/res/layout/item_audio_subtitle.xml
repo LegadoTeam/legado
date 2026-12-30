@@ -8,8 +8,8 @@
     android:gravity="center_vertical"
     android:lineSpacingExtra="4dp"
     android:paddingStart="12dp"
-    android:paddingTop="14dp"
+    android:paddingTop="12dp"
     android:paddingEnd="12dp"
-    android:paddingBottom="14dp"
+    android:paddingBottom="12dp"
     android:textColor="@color/md_white_1000"
     android:textSize="16sp" />

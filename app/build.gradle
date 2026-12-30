@@ -261,6 +261,7 @@ dependencies {
 
     //google
     implementation(libs.material)
+    implementation(libs.material.color.utilities)
     implementation(libs.flexbox)
     implementation(libs.gson)
 
