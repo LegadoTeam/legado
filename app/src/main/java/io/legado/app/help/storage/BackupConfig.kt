@@ -66,6 +66,7 @@ object BackupConfig {
     // Local files, cookies and source variables can only be enabled on this device.
     private const val selectionPrefix = "${PreferKey.backupContent}."
     internal const val lanReadConfigFilteredKey = "${selectionPrefix}lanReadConfigFiltered"
+    internal const val lanCoverConfigFilteredKey = "${selectionPrefix}lanCoverConfigFiltered"
     internal val contentSelectionPrefKeys = contentKeys
         .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey ||
             it == readingFontContentKey || it == localBookContentKey }
@@ -234,7 +235,7 @@ object BackupConfig {
         get() = ignoreConfig[PreferKey.themeMode] == true
     private val ignoreThemeConfig: Boolean
         get() = ignoreConfig[themeConfigKey] == true
-    private val ignoreCoverConfig: Boolean
+    internal val ignoreCoverConfig: Boolean
         get() = ignoreConfig[coverConfigKey] == true
     private val ignoreBookshelfLayout: Boolean
         get() = ignoreConfig[PreferKey.bookshelfLayout] == true

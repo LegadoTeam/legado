@@ -635,10 +635,13 @@ object Restore {
                     )
                 }
             }
-            val restoreReadDefaults = BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)
+            // 局域网只标记发送端过滤的组，不导入对方的忽略选择。旧包没有标记，沿用缺省值。
+            val lanReadFiltered = lanTransfer && map[BackupConfig.lanReadConfigFilteredKey] == true
+            val lanCoverFiltered = lanTransfer && map[BackupConfig.lanCoverConfigFilteredKey] == true
+            val restoreReadDefaults = !lanReadFiltered &&
+                BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)
             if (!BackupConfig.ignoreReadConfig) {
-                val lanReadFiltered = lanTransfer && map[BackupConfig.lanReadConfigFilteredKey] == true
-                edit.restoreMangaPageDefaults(map.keys, restoreReadDefaults && !lanReadFiltered)
+                edit.restoreMangaPageDefaults(map.keys, restoreReadDefaults)
             }
             if (restoreReadDefaults) {
                 if (PreferKey.showReadTitleChapterNameOnly !in map) {
@@ -649,7 +652,7 @@ object Restore {
             if (PreferKey.showExploreCategories !in map) {
                 edit.putBoolean(PreferKey.showExploreCategories, false)
             }
-            if (BackupConfig.shouldRestoreCoverDefaults(restoredIgnoreConfig)) {
+            if (!lanCoverFiltered && BackupConfig.shouldRestoreCoverDefaults(restoredIgnoreConfig)) {
                 if (PreferKey.coverTitleAdaptive !in map) edit.putBoolean(PreferKey.coverTitleAdaptive, true)
                 if (PreferKey.coverCustomFontSize !in map) edit.putBoolean(PreferKey.coverCustomFontSize, false)
                 for (key in listOf(PreferKey.coverFont, PreferKey.readRecordCover, PreferKey.readRecordCoverDark)) {
