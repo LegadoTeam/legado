@@ -268,7 +268,9 @@ object Restore {
         val backupRoot = File(path)
         // Only an absent config skips migration. An empty legacy snapshot still supplies defaults.
         val restoredPreferences = readPreferenceSnapshot(appCtx, path, "config")
-        val restoredIgnoreConfig = restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
+        val restoredIgnoreConfig = BackupConfig.parseIgnoreSelection(
+            if (lanTransfer) null else restoredPreferences?.get(BackupConfig.ignoreConfigBackupKey) as? String
+        )
         val restoredVideoPreferences = readPreferenceSnapshot(appCtx, path, "videoConfig")
         val restoredCookies = if (!lanTransfer && !BackupConfig.ignoreCookies) {
             File(path, BackupConfig.cookieFileName).takeIf { it.exists() }?.let { file ->
@@ -609,26 +611,21 @@ object Restore {
                     )
                 }
             }
-            if (!BackupConfig.ignoreReadConfig &&
-                PreferKey.showReadTitleChapterNameOnly !in map
-            ) {
-                edit.putBoolean(PreferKey.showReadTitleChapterNameOnly, false)
+            if (BackupConfig.shouldRestoreReadDefaults(restoredIgnoreConfig)) {
+                if (PreferKey.showReadTitleChapterNameOnly !in map) {
+                    edit.putBoolean(PreferKey.showReadTitleChapterNameOnly, false)
+                }
+                if (PreferKey.mangaRightToLeft !in map) edit.putBoolean(PreferKey.mangaRightToLeft, false)
             }
             if (PreferKey.showExploreCategories !in map) {
                 edit.putBoolean(PreferKey.showExploreCategories, false)
             }
-            if (BackupConfig.keyIsNotIgnore(PreferKey.coverTitleAdaptive) &&
-                PreferKey.coverTitleAdaptive !in map
-            ) {
-                edit.putBoolean(PreferKey.coverTitleAdaptive, true)
-            }
-            if (BackupConfig.keyIsNotIgnore(PreferKey.coverCustomFontSize) &&
-                PreferKey.coverCustomFontSize !in map
-            ) {
-                edit.putBoolean(PreferKey.coverCustomFontSize, false)
-            }
-            if (BackupConfig.keyIsNotIgnore(PreferKey.coverFont) && PreferKey.coverFont !in map) {
-                edit.remove(PreferKey.coverFont)
+            if (BackupConfig.shouldRestoreCoverDefaults(restoredIgnoreConfig)) {
+                if (PreferKey.coverTitleAdaptive !in map) edit.putBoolean(PreferKey.coverTitleAdaptive, true)
+                if (PreferKey.coverCustomFontSize !in map) edit.putBoolean(PreferKey.coverCustomFontSize, false)
+                for (key in listOf(PreferKey.coverFont, PreferKey.readRecordCover, PreferKey.readRecordCoverDark)) {
+                    if (key !in map) edit.remove(key)
+                }
             }
             if (PreferKey.myMoreItems !in map) edit.remove(PreferKey.myMoreItems)
             if (PreferKey.autoBackup !in map) edit.putBoolean(PreferKey.autoBackup, true)
@@ -638,12 +635,6 @@ object Restore {
             if ("readRecordUseDays" !in map) edit.putBoolean("readRecordUseDays", false)
             if ("readRecordShowSeconds" !in map) edit.putBoolean("readRecordShowSeconds", true)
             if ("readRecordFixedCard" !in map) edit.putBoolean("readRecordFixedCard", true)
-            for (key in listOf(PreferKey.readRecordCover, PreferKey.readRecordCoverDark)) {
-                if (key !in map && BackupConfig.keyIsNotIgnore(key)) edit.remove(key)
-            }
-            if (!BackupConfig.ignoreReadConfig && PreferKey.mangaRightToLeft !in map) {
-                edit.putBoolean(PreferKey.mangaRightToLeft, false)
-            }
             edit.apply()
             // 仅当备份改动了 WebDAV 账号/密码/地址/目录时才刷新授权；
             // WebDAV 配置未变化时不刷新，避免校验失败误删本机保存的密码。
