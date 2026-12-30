@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
@@ -2042,7 +2043,7 @@ class QualityUi(
             val bottomExtra = extra - topExtra
             rect.top -= topExtra
             rect.bottom += bottomExtra
-            parent.touchDelegate = TouchDelegate(rect, progress)
+            parent.touchDelegate = ExpandedTouchDelegate(rect, progress)
         }
     }
 
@@ -2132,5 +2133,47 @@ class QualityUi(
         animating = false
         geometryBusy = false
         backdrop.clearEffect()
+    }
+}
+
+/**
+ * 进度条扩大触摸区转发：系统 TouchDelegate 会把扩展区点按映射到目标中心，
+ * 丢失原横坐标；这里保留横坐标，只把纵坐标限制到目标高度内。
+ */
+internal class ExpandedTouchDelegate(
+    bounds: Rect,
+    private val target: View,
+) : TouchDelegate(bounds, target) {
+    private val hitBounds = Rect(bounds)
+    private var tracking = false
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!target.isEnabled || !hitBounds.contains(event.x.toInt(), event.y.toInt())) {
+                    tracking = false
+                    return false
+                }
+                tracking = true
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!tracking) return false
+            }
+            else -> return false
+        }
+        val mapped = MotionEvent.obtain(event)
+        val maxY = (target.height - 1).coerceAtLeast(0).toFloat()
+        val localX = event.x - target.left
+        val localY = (event.y - target.top).coerceIn(0f, maxY)
+        mapped.setLocation(localX, localY)
+        val handled = target.dispatchTouchEvent(mapped)
+        mapped.recycle()
+        if (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL ||
+            (event.actionMasked == MotionEvent.ACTION_DOWN && !handled)
+        ) {
+            tracking = false
+        }
+        return handled
     }
 }
