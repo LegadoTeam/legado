@@ -85,6 +85,7 @@ class ReadAloudControls(
     private var modeAnimator: ValueAnimator? = null
     private var collapseAnimator: ValueAnimator? = null
     private var returnCoverAnimator: ValueAnimator? = null
+    private var returnCoverWaiting = false
     /** 当前返回动画的临时封面，仅用于动画交接与界面回归验证。 */
     internal var returnGhostView: CircleImageView? = null
         private set
@@ -249,8 +250,7 @@ class ReadAloudControls(
         // 浮窗不可见时停掉封面旋转，重新显示后从当前角度续转
         capsuleRotation.setObscured(!shouldShow || !immersive)
         if (!shouldShow || !immersive) {
-            coverReturnToken++
-            returnCoverAnimator?.cancel()
+            cancelCoverReturn()
         }
         if (!shouldShow) {
             bar.removeCallbacks(autoCollapse)
@@ -981,6 +981,8 @@ class ReadAloudControls(
      */
     fun onReturnSettled() {
         positionFrozen = false
+        returnCoverWaiting = false
+        bar.alpha = 1f
         followingImmersive = false
         // 顺序很关键：先从当前角度把旋转续上，再重排位置；
         // 反过来的话重排那一两帧角度是静止的，看起来就是停一下才开始转
@@ -1034,9 +1036,20 @@ class ReadAloudControls(
             return
         }
         val token = ++coverReturnToken
+        // 先撤掉上一轮仍可能存在的返回动画（其落定回调会复位冻结状态），再进入本轮等待
+        returnCoverAnimator?.cancel()
+        returnCoverWaiting = true
+        // 展开布局完成前先隐藏控件，避免返回首帧先在旧位置闪一下
+        bar.alpha = 0f
         // Expanding the capsule requests layout. Use the final position after layout.
         bar.doOnPreDraw {
             if (token == coverReturnToken && immersiveMode && bar.isShown) {
+                // 无共享元素路径：展开后的布局已就位，按新宽度重新定位一次再冻结采样，
+                // 避免根布局居中导致展开后整体偏移半个宽度差
+                positionFrozen = false
+                position()
+                positionFrozen = true
+                returnCoverWaiting = false
                 startCoverReturn(bounds, angle)
             } else if (token == coverReturnToken) {
                 onReturnSettled()
@@ -1083,6 +1096,7 @@ class ReadAloudControls(
         val overlay = parent.overlay
         overlay.add(ghost)
         returnGhostView = ghost
+        bar.alpha = 1f
         cover.alpha = 0f
         // 整条控件保持可见：圆封面向下缩回时按钮已经在位，不再最后才淡入
         // 缩回动画期间只锁定小封面角度，不打开跟随：ghost 的角度由退出时一次性带入，
@@ -1128,8 +1142,19 @@ class ReadAloudControls(
         returnCoverAnimator?.start()
     }
 
-    fun dispose() {
+    /** 取消尚未开始或进行中的返回动画，并解除位置冻结与临时隐藏。 */
+    private fun cancelCoverReturn() {
         coverReturnToken++
+        returnCoverAnimator?.cancel()
+        if (returnCoverWaiting) {
+            returnCoverWaiting = false
+            positionFrozen = false
+            bar.alpha = 1f
+        }
+    }
+
+    fun dispose() {
+        cancelCoverReturn()
         prefs.unregisterOnSharedPreferenceChangeListener(this)
         bar.removeOnLayoutChangeListener(layoutListener)
         parent.removeOnLayoutChangeListener(layoutListener)
@@ -1138,7 +1163,6 @@ class ReadAloudControls(
         modeAnimator?.cancel()
         collapseAnimator?.cancel()
         legacyAnimator?.cancel()
-        returnCoverAnimator?.cancel()
         returnGhostView = null
         capsuleRotation.dispose()
     }
