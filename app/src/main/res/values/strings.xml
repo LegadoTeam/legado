@@ -199,6 +199,9 @@
     <string name="audio_play">Play</string>
     <string name="audio_play_t">Playing</string>
     <string name="audio_play_s">Click to open the Playing</string>
+    <string name="audio_play_progress">Playback progress</string>
+    <string name="audio_subtitle_jump">%1$s, double tap to jump to this subtitle</string>
+    <string name="audio_timer_accessibility">Timer %1$s, long press to turn off timer</string>
     <string name="audio_pause">Pause</string>
     <string name="text_return">Back</string>
     <string name="refresh">Refresh</string>
@@ -2009,4 +2012,6 @@
     <string name="similarity_filter_group_review">Review</string>
     <string name="similarity_filter_group_mismatch">Mismatch</string>
     <string name="similarity_filter_select_dup_sources">Select Same-Site Duplicates (Keep Best)</string>
+    <string name="quality_visual">Quality visual effects</string>
+    <string name="quality_chapter_format">Chapter %1$d %2$s</string>
 </resources>

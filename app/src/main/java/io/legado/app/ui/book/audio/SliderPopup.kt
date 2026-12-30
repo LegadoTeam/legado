@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupWindow
 import android.widget.SeekBar
+import androidx.core.view.isVisible
 import io.legado.app.R
 import io.legado.app.databinding.PopupSeekBarBinding
 import io.legado.app.model.AudioPlay
@@ -27,6 +28,8 @@ class SliderPopup(private val context: Context, private val name: Int) :
     init {
         contentView = binding.root
         applyMd3PopupStyle()
+        // 跟随系统开关只属于沉浸朗读弹窗，音频听书弹窗隐藏
+        binding.llFollowSys.isVisible = false
         isTouchable = true
         isOutsideTouchable = false
         isFocusable = true

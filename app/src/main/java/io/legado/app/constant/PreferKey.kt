@@ -75,6 +75,7 @@ object PreferKey {
     const val readAloudControlsImmersive = "readAloudControlsImmersive"
     const val readAloudControlsPosition = "readAloudControlsPosition"
     const val coverRotation = "coverRotation"
+    const val qualityVisual = "qualityVisual"
     const val readAloudControlsAutoHide = "readAloudControlsAutoHide"
     const val readAloudControlsDrag = "readAloudControlsDrag"
     const val readAloudControlsDock = "readAloudControlsDock"

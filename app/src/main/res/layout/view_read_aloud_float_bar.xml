@@ -118,28 +118,28 @@
             android:contentDescription="@string/immersive_listen"
             android:scaleType="centerCrop"
             android:src="@drawable/image_cover_default" />
-
-        <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/iv_capsule_pause"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/selector_circle_btn_bg"
-            android:contentDescription="@string/pause"
-            android:padding="6dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_pause_24dp" />
-
-        <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/iv_capsule_stop"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/selector_circle_btn_bg"
-            android:contentDescription="@string/stop"
-            android:padding="7dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_baseline_close" />
     </LinearLayout>
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/iv_capsule_pause"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:layout_gravity="start|center_vertical"
+        android:background="@drawable/selector_circle_btn_bg"
+        android:contentDescription="@string/pause"
+        android:padding="6dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_pause_24dp" />
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/iv_capsule_stop"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:layout_gravity="start|center_vertical"
+        android:background="@drawable/selector_circle_btn_bg"
+        android:contentDescription="@string/stop"
+        android:padding="7dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_baseline_close" />
 
 </FrameLayout>

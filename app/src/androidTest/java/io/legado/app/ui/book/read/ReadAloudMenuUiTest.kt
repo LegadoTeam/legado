@@ -127,7 +127,7 @@ class ReadAloudMenuUiTest {
         PreferKey.preDownloadNum, PreferKey.cronet, PreferKey.recordLog,
         PreferKey.readAloudByPage, PreferKey.systemSpeechPunctuation, PreferKey.contentSelectSpeakMod,
         PreferKey.textSelectMenuConfig, PreferKey.longPressSelectParagraph, PreferKey.twoFingerReplacePreview,
-        PreferKey.streamReadAloudAudio).associateWith { prefs.all[it] }
+        PreferKey.streamReadAloudAudio, PreferKey.qualityVisual).associateWith { prefs.all[it] }
     private val savedRunning = BaseReadAloudService.isRun
     private val savedPaused = BaseReadAloudService.pause
     private val savedFollowing = BaseReadAloudService.followReadAloudPosition
@@ -150,6 +150,7 @@ class ReadAloudMenuUiTest {
             .putBoolean(PreferKey.readAloudFollowManualPage, false)
             // 本文件按长条样式校验按钮与手势，胶囊样式由 ReadAloudScaleUiTest 单独覆盖
             .putBoolean(PreferKey.readAloudControlsImmersive, false)
+            .putBoolean(PreferKey.qualityVisual, true)
             // 上一条用例可能把浮窗拖到屏幕中间，翻页手势会落在浮窗上，这里回到默认位置
             .putBoolean(PreferKey.readAloudControlsDrag, false)
             .remove(PreferKey.readAloudControlsX).remove(PreferKey.readAloudControlsY).commit()
@@ -327,7 +328,15 @@ class ReadAloudMenuUiTest {
         FileInputStream(it.fileDescriptor).bufferedReader().use { reader -> reader.readText() }
     }
 
-    @Test fun immersiveMenuPreservesPausedSessionAndDoesNotAdvancePastTheSpokenPage() {
+    @Test fun immersiveMenuPreservesPausedSessionAndDoesNotAdvancePastTheSpokenPage() =
+        verifyImmersiveMenu(quality = true)
+
+    @Test fun classicImmersiveMenuPreservesPausedSessionAndDoesNotAdvancePastTheSpokenPage() =
+        verifyImmersiveMenu(quality = false)
+
+    private fun verifyImmersiveMenu(quality: Boolean) {
+        prefs.edit().putBoolean(PreferKey.qualityVisual, quality).commit()
+        instrumentation.waitForIdleSync()
         val service = startReadAloudService(paused = true)
         preparePausedPage(service, 0)
         val session = speechSession(service)
@@ -335,8 +344,10 @@ class ReadAloudMenuUiTest {
         await("aloud dialog visible") { it.bottomDialog == 1 }
         onView(withId(R.id.ll_immersive_listen)).inRoot(isDialog()).perform(click())
         try {
-            onView(withId(R.id.fab_play_stop)).check(matches(isDisplayed()))
-            onView(withId(R.id.player_progress)).check(matches(isDisplayed()))
+            val playId = if (quality) R.id.quality_play else R.id.fab_play_stop
+            val progressId = if (quality) R.id.quality_progress else R.id.player_progress
+            onView(withId(playId)).check(matches(isDisplayed()))
+            onView(withId(progressId)).check(matches(isDisplayed()))
             instrumentation.runOnMainSync {
                 assertTrue(BaseReadAloudService.immersiveListenActive)
                 assertEquals(ImmersiveListenActivity::class.java, BaseReadAloudService.readAloudUiActivity)
@@ -356,7 +367,8 @@ class ReadAloudMenuUiTest {
             }
             val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
             try {
-                File(context.getExternalFilesDir("ui-regression"), "aloud-immersive-paused.png").outputStream().use {
+                val screenshotName = if (quality) "aloud-immersive-paused.png" else "aloud-immersive-paused-classic.png"
+                File(context.getExternalFilesDir("ui-regression"), screenshotName).outputStream().use {
                     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
             } finally { bitmap.recycle() }

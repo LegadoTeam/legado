@@ -67,6 +67,7 @@ class AudioPlayUiTest {
         val mediaUrl = AudioPlay.durMediaUrl
         val lyric = AudioPlay.durLyric
         val defaultCover = AppConfig.useDefaultCover
+        val qualityVisual = AppConfig.qualityVisual
         val speed = AudioPlayService.playSpeed
         val minutes = AudioPlayService.timeMinute
         val chapters = AudioPlayService.chapterToStop
@@ -83,6 +84,7 @@ class AudioPlayUiTest {
 
         try {
             AppConfig.useDefaultCover = false
+            AppConfig.qualityVisual = true
             val cover = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
             cover.eraseColor(Color.rgb(32, 92, 142))
             file.outputStream().use { cover.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -121,12 +123,17 @@ class AudioPlayUiTest {
                         it.findViewById<ImageView>(R.id.iv_bg).drawable == null
                 }
                 scenario.checkSpeed(0.5f)
+                // 切回经典样式后仍应显示原来的倍速文字
+                AppConfig.qualityVisual = false
+                scenario.recreate()
+                scenario.checkSpeed(0.5f)
                 onView(withId(R.id.tv_timer)).check(matches(isCompletelyDisplayed()))
                 scenario.screenshot("audio-speed-no-cover")
                 assertFalse(AudioPlayService.isRun)
             }
         } finally {
             AppConfig.useDefaultCover = defaultCover
+            AppConfig.qualityVisual = qualityVisual
             AudioPlay.book = null
             AudioPlay.setSpeed(speed)
             if (originalBook != null) AudioPlay.replaceBook(originalBook)
@@ -168,7 +175,7 @@ class AudioPlayUiTest {
                 val density = themed.resources.displayMetrics.density
                 val layout = ActivityAudioPlayBinding.inflate(LayoutInflater.from(themed))
                 with(layout) {
-                    fitPlaybackControls()
+                    fitPlaybackControls { false }
                     tvSpeed.text = "3.0X"
                     tvTimer.text = themed.getString(R.string.audio_stop_chapters, 99)
                     tvTimer.visibility = View.VISIBLE
@@ -230,13 +237,25 @@ class AudioPlayUiTest {
 
     private fun ActivityScenario<AudioPlayActivity>.checkSpeed(expected: Float) {
         val label = String.format(Locale.ROOT, "%.1fX", expected)
-        await("speed $label") { it.findViewById<TextView>(R.id.tv_speed).text.toString() == label }
+        await("speed $label") { activity ->
+            val button = activity.findViewById<TextView>(R.id.tv_speed)
+            val expectedDescription = activity.getString(R.string.speed_control, expected)
+            button.contentDescription.toString() == expectedDescription &&
+                if (AppConfig.qualityVisual) button.text.isEmpty() else button.text.toString() == label
+        }
+        await("speed button visible") { it.findViewById<View>(R.id.tv_speed).isShown }
         onView(withId(R.id.tv_speed)).check(matches(isCompletelyDisplayed()))
         onActivity {
             val button = it.findViewById<TextView>(R.id.tv_speed)
             assertTrue(button.isClickable && button.isFocusable)
             assertEquals(it.getString(R.string.speed_control, expected), button.contentDescription)
-            assertFits(button)
+            if (AppConfig.qualityVisual) {
+                assertTrue("Quality speed button uses an icon instead of text", button.text.isEmpty())
+                assertTrue("Quality speed button keeps its icon background", button.background != null)
+            } else {
+                assertEquals(label, button.text.toString())
+                assertFits(button)
+            }
         }
     }
 

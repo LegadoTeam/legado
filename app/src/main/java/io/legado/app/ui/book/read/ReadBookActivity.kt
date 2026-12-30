@@ -351,16 +351,17 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ImmersiveListenActivity.EXTRA_COVER_ROTATION,
                 Float.NaN,
             )
+            val used = data?.getBooleanExtra(
+                ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
+                true,
+            ) != false
+            val bounds = data?.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
             // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
             // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
-            if (data?.getBooleanExtra(
-                    ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
-                    true,
-                ) == false
+            if (!used
             ) {
                 aloudControls.onReturnFromImmersive()
-                val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
                 if (bounds != null) {
                     // 缩回动画结束后由 animateCoverReturn 从当前角度恢复旋转
                     aloudControls.animateCoverReturn(bounds, angle ?: 0f)
@@ -384,6 +385,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     /** 共享元素返回落定：解冻位置、对齐一次并开始收起计时。 */
     private fun finishCoverReturn() {
         handler.removeCallbacks(coverReturnFallback)
+        // 守卫：快速往返时上一轮遗留的兜底可能在新一轮沉浸页已打开后才到点，
+        // 此时沉浸页在前台，不能解冻/重排正参与返回动画的胶囊，只清定时器即可。
+        if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
+            return
+        }
         aloudControls.onReturnSettled()
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
@@ -963,6 +969,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onPause() {
+        // 离开阅读页（含再次进入沉浸页）时取消上一轮返回遗留的兜底落定，
+        // 避免它在下一轮返回动画的节骨眼上解冻并重排胶囊。
+        handler.removeCallbacks(coverReturnFallback)
         if (paragraphModeActive) binding.paragraphReadView.reportTopItem()
         paragraphAloudOnPause = paragraphModeActive && BaseReadAloudService.isRun
         paragraphBookOnPause = ReadBook.book?.bookUrl
@@ -2457,6 +2466,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         window.sharedElementExitTransition = transition()
+        window.sharedElementReturnTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
             // 走 finishCoverReturn 而不是直接 onReturnSettled：

@@ -510,7 +510,6 @@ class AudioPlayService : BaseService(),
                         exoPlayer.play()
                         startProgress = true
                     }
-                    AudioPlay.upLoading(false)
                     if (exoPlayer.playWhenReady) {
                         AudioPlay.status = Status.PLAY
                         postEvent(EventBus.AUDIO_STATE, Status.PLAY)
@@ -518,6 +517,7 @@ class AudioPlayService : BaseService(),
                         AudioPlay.status = Status.PAUSE
                         postEvent(EventBus.AUDIO_STATE, Status.PAUSE)
                     }
+                    AudioPlay.upLoading(false)
                     postEvent(EventBus.AUDIO_SIZE, exoPlayer.duration.toInt())
                     upMediaMetadata()
                     AudioPlay.saveDurChapter(exoPlayer.duration)

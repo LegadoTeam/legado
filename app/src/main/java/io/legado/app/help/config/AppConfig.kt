@@ -1252,6 +1252,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.coverRotation, value)
         }
 
+    /** 听书/沉浸听书「质感视效」新 UI 总开关（默认开启）。 */
+    var qualityVisual: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.qualityVisual, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.qualityVisual, value)
+        }
+
     var readAloudControlsImmersive: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.readAloudControlsImmersive, true)
         set(value) {

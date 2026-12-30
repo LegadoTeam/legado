@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read
 
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -144,7 +145,7 @@ class ReadAloudScaleUiTest {
     @Test fun widthControlsWholeBarAndCircleWithMatchingTouchBounds() {
         val evidence = StringBuilder()
         for (selectedWidth in listOf(null, 288, 144, 120, 432)) {
-            val widthDp = selectedWidth ?: 213
+            val widthDp = selectedWidth ?: 196
             prefs.edit().apply {
                 if (selectedWidth == null) {
                     remove(PreferKey.readAloudControlsSize)
@@ -153,6 +154,9 @@ class ReadAloudScaleUiTest {
                     putInt(PreferKey.readAloudControlsWidth, selectedWidth)
                 }
             }.commit()
+            if (selectedWidth == null) {
+                assertEquals("Unset width uses the new 196dp default", 196, readAloudControlWidth(prefs))
+            }
             scenario!!.onActivity {
                 playbackFlag("isRun", true)
                 BaseReadAloudService.detachReadAloudFollow()
@@ -258,7 +262,8 @@ class ReadAloudScaleUiTest {
     }
 
     @Test fun transparentBackgroundKeepsActionsLegibleWhenTogglingPositionControls() {
-        prefs.edit().putInt(PreferKey.readAloudControlsOpacity, 0)
+        prefs.edit().putBoolean(PreferKey.qualityVisual, true)
+            .putInt(PreferKey.readAloudControlsOpacity, 0)
             .putBoolean(PreferKey.readAloudControlsPause, false).commit()
         scenario!!.onActivity { activity ->
             playbackFlag("isRun", true)
@@ -322,14 +327,14 @@ class ReadAloudScaleUiTest {
     }
 
     /**
-     * 长条样式不再给图标和文字单独的底色或阴影：可读性只靠「背景不透明度」，
-     * 所以这里检查文字/图标本身完全不透明、可点击区域仍在，且没有额外色块。
+     * 长条样式不给图标和文字单独的底色或阴影，但质感开启时外框统一使用胶囊 8dp 阴影；
+     * 可读性仍靠「背景不透明度」，所以这里同时检查外框阴影和背景 alpha，以及图标/文字没有额外色块。
      */
     private fun assertActionsHaveNoOwnBackdrop(expectedBackgroundAlpha: Int) {
         scenario!!.onActivity { activity ->
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
             assertEquals(1f, bar.alpha, 0f)
-            assertEquals(0f, bar.elevation, 0f)
+            assertEquals(8.dpToPx().toFloat(), bar.elevation, 0f)
             assertEquals(expectedBackgroundAlpha,
                 Color.alpha((bar.background as GradientDrawable).color!!.defaultColor))
             for (id in listOf(R.id.iv_back_to_speech, R.id.iv_read_from_here)) {
@@ -373,6 +378,12 @@ class ReadAloudScaleUiTest {
         var started = false
         var expanded = false
         var targetError = Float.POSITIVE_INFINITY
+        var diameterError = Float.POSITIVE_INFINITY
+        var handoffCenterX = 0f
+        var handoffCenterY = 0f
+        var handoffDiameter = 0f
+        val animationsEnabled = android.os.Build.VERSION.SDK_INT >= 26 &&
+            ValueAnimator.areAnimatorsEnabled()
         scenario!!.onActivity { activity ->
             val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
             val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
@@ -381,14 +392,18 @@ class ReadAloudScaleUiTest {
             val controls = (field.get(activity) as Lazy<*>).value as ReadAloudControls
             controls.pauseRotationForTransition()
             controls.setCoverRotationAngle(0f)
-            val origin = IntArray(2).also(cover::getLocationOnScreen)
+            val origin = cover.displayBoundsOnScreen()
+            val originCenterX = origin[0] + origin[2] / 2f
+            val originCenterY = origin[1] + origin[3] / 2f
             for (angle in listOf(0f, 90f, 180f, 270f)) {
                 controls.setCoverRotationAngle(angle)
-                val bounds = cover.coverBoundsOnScreenWithoutRotation()
-                assertEquals(origin[0].toFloat(), bounds[0].toFloat(), 1f)
-                assertEquals(origin[1].toFloat(), bounds[1].toFloat(), 1f)
-                assertEquals(cover.width, bounds[2])
-                assertEquals(cover.height, bounds[3])
+                val bounds = cover.displayBoundsOnScreen()
+                assertEquals("Rotation keeps cover centre X", originCenterX,
+                    bounds[0] + bounds[2] / 2f, 1f)
+                assertEquals("Rotation keeps cover centre Y", originCenterY,
+                    bounds[1] + bounds[3] / 2f, 1f)
+                assertEquals("Rotation keeps cover diameter", origin[2], bounds[2], 1f)
+                assertEquals("Rotation keeps cover height", origin[3], bounds[3], 1f)
                 evidence.appendLine("angle=$angle target=${bounds.contentToString()}")
             }
             val collapsedWidth = bar.width
@@ -399,18 +414,26 @@ class ReadAloudScaleUiTest {
             controls.animateCoverReturn(intArrayOf(20, 80, size, size), 270f)
             bar.doOnPreDraw {
                 expanded = bar.width > collapsedWidth
-                val animator = animatorField.get(controls) as? android.animation.ObjectAnimator
-                val ghost = animator?.target as? View
-                started = cover.alpha == 0f && ghost != null
+                val animator = animatorField.get(controls) as? ValueAnimator
+                val ghost = if (animator != null) controls.returnGhostView else null
+                started = cover.alpha == 0f && animator != null && ghost != null
                 if (animator != null && ghost != null) {
-                    // Seek to the last frame before cleanup, then compare screen centres.
+                    // Seek to the last frame before cleanup, then compare display bounds and centres.
                     animator.currentPlayTime = animator.duration
                     val parent = IntArray(2).also((bar.parent as View)::getLocationOnScreen)
-                    val target = cover.coverBoundsOnScreenWithoutRotation()
-                    val dx = parent[0] + ghost.x + ghost.width / 2f - target[0] - target[2] / 2f
-                    val dy = parent[1] + ghost.y + ghost.height / 2f - target[1] - target[3] / 2f
+                    val target = cover.displayBoundsOnScreen()
+                    val targetCenterX = target[0] + target[2] / 2f
+                    val targetCenterY = target[1] + target[3] / 2f
+                    val ghostCenterX = parent[0] + ghost.x + ghost.width / 2f
+                    val ghostCenterY = parent[1] + ghost.y + ghost.height / 2f
+                    val dx = ghostCenterX - targetCenterX
+                    val dy = ghostCenterY - targetCenterY
+                    handoffCenterX = targetCenterX
+                    handoffCenterY = targetCenterY
+                    handoffDiameter = target[2]
                     targetError = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy))
-                    evidence.appendLine("expanded=${target.contentToString()} dx=$dx dy=$dy")
+                    diameterError = kotlin.math.abs(ghost.width - target[2]).toFloat()
+                    evidence.appendLine("expanded=${target.contentToString()} ghost=${ghost.width} dx=$dx dy=$dy diameterDelta=$diameterError")
                     animator.end()
                 }
                 frame.countDown()
@@ -419,13 +442,25 @@ class ReadAloudScaleUiTest {
         }
         assertTrue(frame.await(5, TimeUnit.SECONDS))
         assertTrue("The target must be measured after the capsule expands", expanded)
-        if (android.os.Build.VERSION.SDK_INT >= 26 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        if (animationsEnabled) {
             assertTrue("Overlay should take over while the real cover is hidden", started)
             assertTrue("Return centre differs by $targetError px", targetError <= 1f)
+            assertTrue("Return diameter differs by $diameterError px", diameterError <= 1f)
         }
         await("cover restored after return") {
             val cover = it.findViewById<View>(R.id.iv_capsule_cover)
             cover.isShown && cover.alpha == 1f
+        }
+        if (animationsEnabled) {
+            scenario!!.onActivity { activity ->
+                val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+                val finalBounds = cover.displayBoundsOnScreen()
+                val finalCenterX = finalBounds[0] + finalBounds[2] / 2f
+                val finalCenterY = finalBounds[1] + finalBounds[3] / 2f
+                assertEquals("Final cover centre X matches handoff", handoffCenterX, finalCenterX, 1f)
+                assertEquals("Final cover centre Y matches handoff", handoffCenterY, finalCenterY, 1f)
+                assertEquals("Final cover diameter matches handoff", handoffDiameter, finalBounds[2], 1f)
+            }
         }
         screenshot("aloud-capsule-return")
         scenario!!.onActivity {
@@ -444,6 +479,84 @@ class ReadAloudScaleUiTest {
         }
         evidence.appendLine("overlay=$started restored=true hiddenPlaybackChecks=0")
         File(context.getExternalFilesDir("ui-regression"), "aloud-capsule-return.txt")
+            .writeText(evidence.toString())
+    }
+
+    @Test fun preExpandedCoverUsesDisplayedCoverForReturnHandoff() {
+        prefs.edit().putBoolean(PreferKey.readAloudControlsImmersive, true)
+            .putBoolean(PreferKey.coverRotation, true)
+            .putFloat(PreferKey.readAloudControlsX, .93f)
+            .putFloat(PreferKey.readAloudControlsY, .75f).commit()
+        scenario!!.onActivity {
+            playbackFlag("isRun", true)
+            playbackFlag("pause", true)
+            BaseReadAloudService.restoreReadAloudFollow()
+            it.showReadAloudControls()
+        }
+        await("collapsed capsule before pre-expand") {
+            val cover = it.findViewById<View>(R.id.iv_capsule_cover)
+            val bar = it.findViewById<View>(R.id.read_aloud_float_bar_container)
+            cover.isShown && cover.width > 0 && bar.width <= bar.height + 8.dpToPx() &&
+                it.findViewById<View>(R.id.iv_capsule_pause).alpha == 0f
+        }
+        val frame = CountDownLatch(1)
+        val evidence = StringBuilder()
+        var started = false
+        var targetError = Float.POSITIVE_INFINITY
+        var diameterError = Float.POSITIVE_INFINITY
+        val animationsEnabled = android.os.Build.VERSION.SDK_INT >= 26 &&
+            ValueAnimator.areAnimatorsEnabled()
+        scenario!!.onActivity { activity ->
+            val cover = activity.findViewById<View>(R.id.iv_capsule_cover)
+            val bar = activity.findViewById<View>(R.id.read_aloud_float_bar_container)
+            val field = ReadBookActivity::class.java.getDeclaredField("aloudControls\$delegate")
+            field.isAccessible = true
+            val controls = (field.get(activity) as Lazy<*>).value as ReadAloudControls
+            val animatorField = ReadAloudControls::class.java.getDeclaredField("returnCoverAnimator")
+            animatorField.isAccessible = true
+            controls.pauseRotationForTransition()
+            controls.setCoverRotationAngle(0f)
+            controls.ensureExpandedForImmersive()
+            bar.doOnPreDraw {
+                controls.onReturnFromImmersive()
+                val size = 180.dpToPx()
+                controls.animateCoverReturn(intArrayOf(20, 80, size, size), 270f)
+                bar.doOnPreDraw {
+                    val animator = animatorField.get(controls) as? ValueAnimator
+                    val ghost = if (animator != null) controls.returnGhostView else null
+                    started = cover.alpha == 0f && animator != null && ghost != null
+                    if (animator != null && ghost != null) {
+                        animator.currentPlayTime = animator.duration
+                        val parent = IntArray(2).also((bar.parent as View)::getLocationOnScreen)
+                        val target = cover.displayBoundsOnScreen()
+                        val targetCenterX = target[0] + target[2] / 2f
+                        val targetCenterY = target[1] + target[3] / 2f
+                        val ghostCenterX = parent[0] + ghost.x + ghost.width / 2f
+                        val ghostCenterY = parent[1] + ghost.y + ghost.height / 2f
+                        targetError = maxOf(
+                            kotlin.math.abs(ghostCenterX - targetCenterX),
+                            kotlin.math.abs(ghostCenterY - targetCenterY),
+                        )
+                        diameterError = kotlin.math.abs(ghost.width - target[2]).toFloat()
+                        evidence.appendLine("expanded=${target.contentToString()} ghost=${ghost.width} targetError=$targetError diameterDelta=$diameterError")
+                        animator.end()
+                    }
+                    frame.countDown()
+                }
+                bar.invalidate()
+            }
+        }
+        assertTrue(frame.await(5, TimeUnit.SECONDS))
+        if (animationsEnabled) {
+            assertTrue("Overlay should take over while the real cover is hidden", started)
+            assertTrue("Return centre differs by $targetError px", targetError <= 1f)
+            assertTrue("Return diameter differs by $diameterError px", diameterError <= 1f)
+        }
+        await("cover restored after pre-expanded return") {
+            val cover = it.findViewById<View>(R.id.iv_capsule_cover)
+            cover.isShown && cover.alpha == 1f
+        }
+        File(context.getExternalFilesDir("ui-regression"), "aloud-capsule-return-expanded.txt")
             .writeText(evidence.toString())
     }
 
@@ -478,7 +591,7 @@ class ReadAloudScaleUiTest {
             val parent = root.parent as View
             // 与实现同一口径：用户宽度，但不超过父容器可用宽度，且不小于最小宽度
             val expectedWidth = minOf(
-                213.dpToPx(),
+                196.dpToPx(),
                 (parent.width - 32.dpToPx()).coerceAtLeast(120.dpToPx()),
             )
             val expectedHeight = (expectedWidth / .74f / 6f).roundToInt()
@@ -543,6 +656,7 @@ class ReadAloudScaleUiTest {
 
     @Test fun legacySizeAndSelectedWidthSurviveSettingsAndReaderRecreation() {
         prefs.edit().putInt(PreferKey.readAloudControlsSize, 72).remove("readAloudControlsWidth").commit()
+        assertEquals("Legacy size converts to the original 432dp width", 432, readAloudControlWidth(prefs))
         scenario!!.onActivity {
             ReadAloudControlsDialog().show(it.supportFragmentManager, "scale-settings")
         }
@@ -565,6 +679,7 @@ class ReadAloudScaleUiTest {
             dialog.dismiss()
         }
         await("settings dismissed") { it.bottomDialog == 0 }
+        assertEquals("Explicit selected width overrides legacy size", 120, readAloudControlWidth(prefs))
         scenario!!.recreate()
         scenario!!.onActivity {
             playbackFlag("isRun", true)
@@ -733,6 +848,15 @@ class ReadAloudScaleUiTest {
         scenario!!.onActivity {
             (it.supportFragmentManager.findFragmentByTag("saved-opacity") as ReadAloudControlsDialog).dismiss()
         }
+    }
+
+    private fun View.displayBoundsOnScreen(): FloatArray {
+        val layout = coverBoundsOnScreenWithoutRotation()
+        val width = layout[2] * scaleX
+        val height = layout[3] * scaleY
+        val centerX = layout[0] + layout[2] / 2f
+        val centerY = layout[1] + layout[3] / 2f
+        return floatArrayOf(centerX - width / 2f, centerY - height / 2f, width, height)
     }
 
     /** Render the actual ImageButton, then measure its nontransparent icon pixels, not its view box. */

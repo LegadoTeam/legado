@@ -2,6 +2,7 @@ package io.legado.app.ui.book.audio
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -43,6 +44,7 @@ import io.legado.app.model.BookCover
 import io.legado.app.service.AudioCacheService
 import io.legado.app.service.AudioPlayService
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.audio.quality.QualityUi
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.toc.TocActivityResult
@@ -95,27 +97,32 @@ class AudioPlayActivity :
     override val viewModel by viewModels<AudioPlayViewModel>()
     private val speedControlPopup by lazy { SliderPopup(this, SPEED) }
     private var adjustProgress = false
+    /** 点完整歌词跳段时资源尚未加载：保留原播放按钮外观，直到加载结束。 */
+    private var subtitleJumpLoading = false
     private var playMode = AudioPlay.PlayMode.LIST_END_STOP
     private val subtitlePager: AudioSubtitlePager by lazy {
         AudioSubtitlePager(binding.playerPager) { index ->
             val time = lyricTimes.getOrNull(index) ?: return@AudioSubtitlePager
-            AudioPlay.adjustProgress(time.toInt())
-            playButton(false)
+            jumpToSubtitleTime(time)
         }
     }
     private val lyricViewX get() = subtitlePager.coverBinding.lyricViewX
     private var lyricTimes: List<Long> = emptyList()
     private var lyricOn = false
     private var oldLyric: String? = null
+    /** 歌词加载代际：丢弃过期异步解析结果，避免换章/多路径回调竞争导致字幕空白。 */
+    private var lyricLoadGeneration = 0
     private var coverRotationController: CoverRotationController? = null
     private var menuCustomBtn: MenuItem? = null
     private var pendingAudioCacheAction: (() -> Unit)? = null
+    private val qualityUi by lazy { QualityUi(this, binding, subtitlePager) }
 
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
         it?.let {
             if (it[0] != AudioPlay.book?.durChapterIndex
                 || it[1] == 0
             ) {
+                cancelSubtitleJumpLoading()
                 AudioPlay.skipTo(it[0] as Int)
             }
         }
@@ -165,8 +172,9 @@ class AudioPlayActivity :
         AudioPlay.register(this)
         viewModel.titleData.observe(this) { name ->
             binding.titleBar.title = name
-            val lyric = AudioPlay.durChapter?.getVariable("lyric")?.takeIf { it.isNotBlank() }
-            upLyric(lyric ?: AudioPlay.durLyric)
+            val lyric = normalizeLyric(AudioPlay.durChapter?.getVariable("lyric"))
+                ?: normalizeLyric(AudioPlay.durLyric)
+            upLyric(lyric)
         }
         viewModel.coverData.observe(this) {
             upCover(it)
@@ -201,18 +209,31 @@ class AudioPlayActivity :
         menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
             it.isVisible = viewModel.customBtnListData.value == true
         }
+        // 菜单装配完成后补一次着色，避免首帧操作图标/更多未跟随新皮肤着色
+        binding.titleBar.post { qualityUi.refreshTopBarColor() }
         return super.onCompatCreateOptionsMenu(menu)
     }
 
     override fun onResume() {
         super.onResume()
         coverRotationController?.sync()
+        qualityUi.onNightChanged()
+        qualityUi.applyQualityMode(false)
+        qualityUi.syncOrientation()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 已在 Manifest 拦 uiMode，日夜切换不重建页面；手动按新日夜重绘新皮肤与顶栏着色，保留封面/转场状态
+        qualityUi.onNightChanged()
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
         menu.findItem(R.id.menu_login)?.isVisible = AudioPlay.bookSource?.hasLogin() == true
         menu.findItem(R.id.menu_wake_lock)?.isChecked = AppConfig.audioPlayUseWakeLock
         menu.findItem(R.id.menu_cover_rotation)?.isChecked = AppConfig.coverRotation
+        menu.findItem(R.id.menu_quality_visual)?.isChecked = AppConfig.qualityVisual
+        qualityUi.refreshTopBarColor()
         return super.onMenuOpened(featureId, menu)
     }
 
@@ -279,6 +300,19 @@ class AudioPlayActivity :
                 showDialogFragment(AudioSkipCredits.newInstance(it))
             }
 
+            R.id.menu_quality_visual -> {
+                // 过渡未完成期间拦截连续点击，避免钉死/挂链时序被打断
+                if (qualityUi.isTransitioning()) return true
+                AppConfig.qualityVisual = !item.isChecked
+                item.isChecked = AppConfig.qualityVisual
+                qualityUi.applyQualityMode(true)
+                if (!qualityUi.isQuality()) {
+                    updateSpeed(AudioPlay.book?.getPlaySpeed() ?: 1.0f)
+                    upTimerText()
+                    upChapterInfo()
+                }
+                binding.titleBar.post { qualityUi.refreshTopBarColor() }
+            }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
         return super.onCompatOptionsItemSelected(item)
@@ -418,8 +452,45 @@ class AudioPlayActivity :
                 )
             )
         }
+        binding.tvTimer.setOnClickListener {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    AudioPlayService.timeMinute,
+                    AudioPlayService.chapterToStop,
+                    useEpisodes = true,
+                )
+            )
+        }
+        binding.tvTimer.setOnLongClickListener {
+            // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
+            AudioPlay.setTimer(0)
+            true
+        }
         binding.llPlayMenu.applyNavigationBarPadding()
-        binding.fitPlaybackControls()
+        binding.qualityBottom.applyNavigationBarPadding()
+        binding.fitPlaybackControls { qualityUi.isQuality() }
+        qualityUi.onPlayClick = { playButton() }
+        qualityUi.onLongClickPlay = {
+            cancelSubtitleJumpLoading()
+            AudioPlay.stop()
+        }
+        qualityUi.onSeekStart = { adjustProgress = true }
+        qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = p.toDurationTime() }
+        qualityUi.onSeekStop = { p ->
+            adjustProgress = false
+            AudioPlay.adjustProgress(p)
+        }
+        qualityUi.progressProvider = { AudioPlay.durChapterPos to AudioPlay.durAudioSize }
+        qualityUi.onProgressRestored = {
+            // 切换皮肤对齐两条进度后回填左侧时间/右侧总时长，避免停在初始 0:00
+            if (AudioPlay.durAudioSize > 0) {
+                binding.tvAllTime.text = AudioPlay.durAudioSize.toDurationTime()
+                if (!adjustProgress) binding.tvDurTime.text = AudioPlay.durChapterPos.toDurationTime()
+            }
+        }
+        qualityUi.onTimerRefresh = { upTimerText() }
+        qualityUi.playModeResId = AudioPlay.playMode.iconRes
+        qualityUi.init()
         coverRotationController = CoverRotationController(
             subtitlePager.coverBinding.ivCover,
             isPlaying = { AudioPlay.status == Status.PLAY },
@@ -427,7 +498,7 @@ class AudioPlayActivity :
     }
 
     private fun updateSpeed(speed: Float) {
-        binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
+        if (!qualityUi.isQuality()) binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
         binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
     }
 
@@ -439,12 +510,15 @@ class AudioPlayActivity :
             playButton()
         }
         binding.fabPlayStop.onLongClick {
+            cancelSubtitleJumpLoading()
             AudioPlay.stop()
         }
         binding.ivSkipNext.setOnClickListener {
+            cancelSubtitleJumpLoading()
             AudioPlay.next()
         }
         binding.ivSkipPrevious.setOnClickListener {
+            cancelSubtitleJumpLoading()
             AudioPlay.prev()
         }
         binding.ivChapter.setOnClickListener {
@@ -456,6 +530,7 @@ class AudioPlayActivity :
 
     private fun updatePlayModeIcon() {
         binding.ivPlayMode.setImageResource(playMode.iconRes)
+        if (qualityUi.isQuality()) qualityUi.refreshPlayModeIcon(playMode.iconRes)
     }
 
     private fun upCover(path: String?) {
@@ -466,6 +541,7 @@ class AudioPlayActivity :
             requests.clear(subtitlePager.coverBinding.ivCover)
             binding.ivBg.setImageDrawable(null)
             subtitlePager.coverBinding.ivCover.setImageDrawable(BookCover.defaultDrawable)
+            qualityUi.setCover(null, null)
             return
         }
         val sourceOrigin = AudioPlay.book?.getCoverSourceOrigin()
@@ -473,10 +549,45 @@ class AudioPlayActivity :
             BookCover.loadBlur(this, path, sourceOrigin = sourceOrigin)
                 .into(binding.ivBg)
         }.into(subtitlePager.coverBinding.ivCover)
+        qualityUi.setCover(path, sourceOrigin)
     }
 
-    override fun upLyric(lyric: String?) {
-        if (oldLyric == lyric) return
+    /** 判断一行/整段歌词是否为缺失占位：空白、或引号括号标点包裹的英文占位词（null/nil/none/undefined，忽略大小写）。 */
+    private fun isBlankLyricText(raw: String?): Boolean {
+        val t = raw.orEmpty().trim().trim(
+            '"', '\'', '“', '”', '‘', '’', '「', '」', ' ', '　',
+            '[', ']', '(', ')', '.', ',', '，', '。', '-', '—', ':', '：',
+        )
+        if (t.isEmpty()) return true
+        return t.lowercase() in setOf("null", "nil", "none", "undefined")
+    }
+
+    /**
+     * 过滤书源给出的非法歌词：字面 null/nil/none/undefined（含标点包裹）、弹幕 XML/HTML、
+     * 以及不含 LRC 时间轴的纯元信息，统一按「无字幕」处理，避免显示 "null" 或空列表。
+     */
+    private fun normalizeLyric(raw: String?): String? {
+        if (raw == null || isBlankLyricText(raw)) return null
+        val text = raw.trim()
+        if (text.lowercase(Locale.ROOT) in invalidLyricLiterals) return null
+        if (text.startsWith("<")) return null
+        if (!lrcTimeRegex.containsMatchIn(text)) return null
+        return text
+    }
+
+    override fun upLyric(rawLyric: String?) {
+        // 入口先清洗：源把“无字幕”写成空串或字面量 "null" 时，一律按无歌词处理，
+        // 不把 "null" 传给第三方歌词库，也不进字幕列表。
+        val lyric = normalizeLyric(rawLyric)
+        // 重复上报同一份歌词不推进代际，避免把正在解析中的那次结果误丢掉
+        if (oldLyric == lyric) {
+            // 无字幕状态恢复前台时会再次上报 null：即使跳过重复解析，也要继续保证旧时间线已清空且隐藏
+            if (lyric == null) {
+                clearLyricViewTimeline()
+            }
+            return
+        }
+        val generation = ++lyricLoadGeneration
         oldLyric = lyric
         lyricViewX.gone()
         // 换章先清掉上一章的时间轴，并让旧字幕行暂时不可点、清掉选中索引：
@@ -485,19 +596,25 @@ class AudioPlayActivity :
         lyricTimes = emptyList()
         subtitlePager.beginChapterSwitch()
         if (lyric.isNullOrBlank()) {
+            clearLyricViewTimeline()
             subtitlePager.setSubtitles(emptyList())
             subtitlePager.endChapterSwitch()
             return
         }
         lifecycleScope.launch {
             // Sources may return only LRC metadata when no subtitles are available.
-            val lyricEntries = withContext(Default) {
+            val parsed = withContext(Default) {
                 LyricUtil.parseLrc(arrayOf(lyric, null))
             }
             // 结果已过期：新的换章流程会自己收尾
+            if (generation != lyricLoadGeneration) return@launch
             if (oldLyric != lyric) return@launch
+            // 过滤空行与缺失占位（null/nil/none/undefined）：解析出的无效条目不能同时进列表与 LyricViewX
+            val allEntries = parsed.orEmpty()
+            val lyricEntries = allEntries.filter { !isBlankLyricText(it.text) }
             // 本章没有时间轴：这时才退回封面页
             if (lyricEntries.isNullOrEmpty()) {
+                clearLyricViewTimeline()
                 subtitlePager.setSubtitles(emptyList())
                 subtitlePager.endChapterSwitch()
                 return@launch
@@ -514,29 +631,36 @@ class AudioPlayActivity :
                     setTimelineTextColor(accentColor)
                     setDraggable(true, object : OnPlayClickListener {
                         override fun onPlayClick(time: Long): Boolean {
-                            AudioPlay.adjustProgress(time.toInt())
-                            playButton(false)
+                            jumpToSubtitleTime(time)
                             return true
                         }
                     })
                 }
             }
             // Keep lyrics out of the draw pass until ConstraintLayout has assigned their width.
-            lyricViewX.invisible()
+            if (!qualityUi.isQuality()) lyricViewX.invisible()
             fun loadLyricWhenWide(view: View) {
+                if (generation != lyricLoadGeneration) return
                 if (oldLyric != lyric) return
                 // LyricViewX subtracts 16dp padding on both sides before building StaticLayout.
                 if (view.width <= 32.dpToPx()) {
                     view.doOnNextLayout(::loadLyricWhenWide)
                 } else {
                     lyricViewX.loadLyric(lyricEntries)
-                    lyricViewX.visible()
+                    if (!qualityUi.isQuality()) lyricViewX.visible()
                     upLyricP(AudioPlay.durChapterPos)
                 }
             }
             lyricViewX.doOnLayout(::loadLyricWhenWide)
         }
     }
+    /** 无字幕或解析为空时同步清空 LyricViewX 的旧时间线，避免恢复/切皮肤时旧字幕回显。 */
+    private fun clearLyricViewTimeline() {
+        lyricTimes = emptyList()
+        lyricViewX.loadLyric(emptyList())
+        lyricViewX.gone()
+    }
+
     override fun upLyricP(position: Int) {
         lyricViewX.updateTime(position.toLong(), false)
         subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
@@ -568,7 +692,55 @@ class AudioPlayActivity :
         return result
     }
 
+    private fun jumpToSubtitleTime(time: Long) {
+        AudioPlay.adjustProgress(time.toInt())
+        if (AudioPlay.durMediaUrl.isNotEmpty()) {
+            when (AudioPlay.status) {
+                Status.PLAY -> Unit
+                Status.PAUSE -> AudioPlay.resume(this)
+                else -> AudioPlay.loadOrUpPlayUrl()
+            }
+            return
+        }
+        if (AudioPlay.status == Status.PLAY) {
+            subtitleJumpLoading = true
+            showPlaybackLoading(true)
+        }
+        AudioPlay.loadOrUpPlayUrl()
+    }
+
+    private fun cancelSubtitleJumpLoading() {
+        if (!subtitleJumpLoading) return
+        subtitleJumpLoading = false
+        showPlaybackLoading(false)
+    }
+
+    private fun showPlaybackLoading(showLoading: Boolean) {
+        if (qualityUi.isQuality()) {
+            // 新 UI：加载圈画在自建播放键内，不再驱动老 fab 槽里的 spinner，避免隐藏父内仍占帧
+            qualityUi.setLoading(showLoading)
+        } else {
+            binding.progressLoading.visible(showLoading)
+            qualityUi.setLoading(showLoading)
+        }
+    }
+
+    private fun applyPlaybackState(status: Int) {
+        if (status == Status.PLAY) {
+            binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
+        } else {
+            binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+        }
+        qualityUi.setPlaying(status == Status.PLAY, true)
+        if (status == Status.PLAY) {
+            binding.progressLoading.gone()
+            qualityUi.setLoading(false)
+        }
+        coverRotationController?.sync()
+    }
+
     private fun playButton(noLyr: Boolean = true) {
+        cancelSubtitleJumpLoading()
         val status = AudioPlay.status
         when (status) {
             Status.PLAY if noLyr -> {
@@ -595,6 +767,7 @@ class AudioPlayActivity :
         if (book.isAudio) {
             viewModel.changeTo(source, book, toc, onSuccess)
         } else {
+            cancelSubtitleJumpLoading()
             AudioPlay.stop()
             lifecycleScope.launch {
                 withContext(IO) {
@@ -643,6 +816,7 @@ class AudioPlayActivity :
     override fun onDestroy() {
         super.onDestroy()
         coverRotationController?.dispose()
+        qualityUi.release()
         if (AudioPlay.status != Status.PLAY) {
             AudioPlay.stop()
         }
@@ -658,23 +832,33 @@ class AudioPlayActivity :
         }
         observeEventSticky<Int>(EventBus.AUDIO_STATE) {
             AudioPlay.status = it
-            if (it == Status.PLAY) {
-                binding.fabPlayStop.setImageResource(R.drawable.ic_pause_24dp)
-            } else {
-                binding.fabPlayStop.setImageResource(R.drawable.ic_play_24dp)
+            if (subtitleJumpLoading && it == Status.STOP && AudioPlayService.isRun) {
+                // 字幕跳段加载链路内部重新 prepare 发出的过渡 STOP：保持原播放按钮外观与加载圈
+                coverRotationController?.sync()
+                return@observeEventSticky
             }
-            coverRotationController?.sync()
+            if (subtitleJumpLoading && it != Status.PLAY) {
+                subtitleJumpLoading = false
+                showPlaybackLoading(false)
+            }
+            if (it == Status.PLAY) {
+                subtitleJumpLoading = false
+            }
+            applyPlaybackState(it)
         }
         observeEventSticky<String>(EventBus.AUDIO_SUB_TITLE) {
             binding.tvSubTitle.text = it
             val chapterSize = AudioPlay.simulatedChapterSize
+            val chapterTitle = it.orEmpty()
+            // 章节名原样展示，不再叠加「第 N 章」前缀；序号由 tvChapterIndex 单独承担
+            qualityUi.setChapter(chapterTitle)
             if (chapterSize > 0) {
                 binding.tvChapterIndex.text = getString(
                     R.string.audio_chapter_progress,
                     AudioPlay.durChapterIndex + 1,
                     chapterSize,
                 )
-                binding.tvChapterIndex.visible()
+                if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
             } else {
                 binding.tvChapterIndex.gone()
             }
@@ -685,10 +869,14 @@ class AudioPlayActivity :
         observeEventSticky<Int>(EventBus.AUDIO_SIZE) {
             binding.playerProgress.max = it
             binding.tvAllTime.text = it.toDurationTime()
+            qualityUi.syncFromOld()
         }
         observeEventSticky<Int>(EventBus.AUDIO_PROGRESS) {
-            if (!adjustProgress) binding.playerProgress.progress = it
-            binding.tvDurTime.text = it.toDurationTime()
+            if (!adjustProgress) {
+                binding.playerProgress.progress = it
+                binding.tvDurTime.text = it.toDurationTime()
+            }
+            qualityUi.syncFromOld()
         }
         observeEventSticky<Int>(EventBus.AUDIO_BUFFER_PROGRESS) {
             binding.playerProgress.secondaryProgress = it
@@ -699,6 +887,7 @@ class AudioPlayActivity :
     }
 
     private fun upTimerText() {
+        if (qualityUi.isTimerHiddenByList) return
         val chapter = AudioPlayService.chapterToStop
         val minute = AudioPlayService.timeMinute
         when {
@@ -714,6 +903,7 @@ class AudioPlayActivity :
 
             else -> binding.tvTimer.gone()
         }
+        qualityUi.onTimerAppearanceChanged()
     }
 
     override fun onSleepTimerMinute(minute: Int) {
@@ -724,18 +914,55 @@ class AudioPlayActivity :
         AudioPlay.setChapterStop(count)
     }
 
+    /** 按当前章节信息回填章名与序号行；切回老 UI 后主动调用，不依赖章节事件重发。 */
+    private fun upChapterInfo() {
+        val chapterTitle = AudioPlay.book?.durChapterTitle.orEmpty()
+        binding.tvSubTitle.text = chapterTitle
+        val chapterSize = AudioPlay.simulatedChapterSize
+        qualityUi.setChapter(chapterTitle)
+        if (chapterSize > 0) {
+            binding.tvChapterIndex.text = getString(
+                R.string.audio_chapter_progress,
+                AudioPlay.durChapterIndex + 1,
+                chapterSize,
+            )
+            if (!qualityUi.isQuality()) binding.tvChapterIndex.visible()
+        } else {
+            binding.tvChapterIndex.gone()
+        }
+        binding.ivSkipPrevious.isEnabled = AudioPlay.durChapterIndex > 0
+        binding.ivSkipNext.isEnabled = AudioPlay.durChapterIndex < chapterSize - 1
+    }
+
     override fun upLoading(loading: Boolean) {
         runOnUiThread {
-            binding.progressLoading.visible(loading)
+            if (subtitleJumpLoading && !loading &&
+                (AudioPlay.durMediaUrl.isEmpty() || AudioPlay.status != Status.PLAY)
+            ) {
+                // 未拿到资源或播放出错：退出播放中加载态，回到真实 STOP 的播放三角
+                if (AudioPlay.durMediaUrl.isEmpty()) AudioPlay.status = Status.STOP
+                subtitleJumpLoading = false
+                showPlaybackLoading(false)
+                applyPlaybackState(AudioPlay.status)
+                return@runOnUiThread
+            }
+            // 播放态即非加载态：缓存/预加载命中时上游可能不再发 upLoading(false)
+            val showLoading = subtitleJumpLoading || (loading && AudioPlay.status != Status.PLAY)
+            showPlaybackLoading(showLoading)
         }
     }
 }
 
-internal fun ActivityAudioPlayBinding.fitPlaybackControls() {
+private val lrcTimeRegex = Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]")
+private val invalidLyricLiterals = setOf("null", "nil", "none", "undefined")
+
+internal fun ActivityAudioPlayBinding.fitPlaybackControls(isQuality: () -> Boolean) {
     val icons = listOf(ivTimer, ivSkipPrevious, ivSkipNext, ivPlayMode, ivChapter)
     val iconWidth = ivTimer.layoutParams.width
     val playSlot = fabPlayStop.parent as View
     llPlayMenu.addOnLayoutChangeListener { menu, _, _, _, _, _, _, _, _ ->
+        // 新 UI 下老按钮已移入质量底部区，禁止此监听覆盖新 UI 图标尺寸
+        if (isQuality()) return@addOnLayoutChangeListener
         // Keep the speed label and play button intact when the weighted gaps reach zero.
         val available = menu.width - menu.paddingLeft - menu.paddingRight -
                 playSlot.width - tvSpeed.width

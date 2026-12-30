@@ -1,6 +1,7 @@
 [versions]
 
 kotlin = "2.5.0"
+materialColorUtilities = "6.0.0"
 ksp = "2.3.16"
 agp = "9.5.3"
 appcompat = "1.7.1"
@@ -201,6 +202,7 @@ kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutine
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
+material-color-utilities = { module = "com.materialkolor:material-color-utilities-jvm", version.ref = "materialColorUtilities" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 
 
