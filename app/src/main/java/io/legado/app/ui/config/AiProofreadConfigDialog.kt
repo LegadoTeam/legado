@@ -80,11 +80,13 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             suppressSwitchConfirm = true
             etPrevChapters.setText(AiProofreadConfig.previousChapterCount.toString())
             etMaxContextChars.setText(AiProofreadConfig.maxContextChars.toString())
+            etMaxChunkChars.setText(AiProofreadConfig.maxChunkChars.toString())
             swAutoBackground.isChecked = AiProofreadConfig.autoBackground
             swAutoApply.isChecked = AiProofreadConfig.autoApply
             swIncludeContext.isChecked = AiProofreadConfig.includeContext
             swAutoExtractContext.isChecked = AiProofreadConfig.autoExtractContext
             swIncludeBookMemo.isChecked = AiProofreadConfig.includeBookMemo
+            swExperimentalPatchMode.isChecked = AiProofreadConfig.experimentalPatchMode
             etCustomPrompt.setText(AiProofreadConfig.customPrompt)
             suppressSwitchConfirm = false
 
@@ -185,11 +187,13 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                 AiProofreadConfig.saveProviders(providers, activeProvider.id)
                 AiProofreadConfig.previousChapterCount = settings.previousChapterCount
                 AiProofreadConfig.maxContextChars = settings.maxContextChars
+                AiProofreadConfig.maxChunkChars = settings.maxChunkChars
                 AiProofreadConfig.autoBackground = settings.autoBackground
                 AiProofreadConfig.autoApply = settings.autoApply
                 AiProofreadConfig.includeContext = settings.includeContext
                 AiProofreadConfig.autoExtractContext = settings.autoExtractContext
                 AiProofreadConfig.includeBookMemo = settings.includeBookMemo
+                AiProofreadConfig.experimentalPatchMode = settings.experimentalPatchMode
                 AiProofreadConfig.customPrompt = settings.customPrompt
                 AiProofreadConfig.notifyChanged()
                 toastOnUi(R.string.ai_proofread_config_saved)
@@ -210,14 +214,21 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
     private fun setupConsentSwitches() = binding.run {
         swAutoBackground.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
-            confirmBeforeEnable(
-                featureTitle = getString(R.string.ai_proofread_auto_background_title),
-                chaptersDesc = getString(R.string.ai_proofread_chapters_bg),
-                dataScopeDesc = describeSendingScope(
+            val (model, host) = currentTargetModelAndHost()
+            val message = getString(
+                R.string.ai_proofread_confirm_bg_msg,
+                model,
+                host,
+                describeSendingScope(
                     includeContext = swIncludeContext.isChecked,
                     autoExtract = swAutoExtractContext.isChecked,
                     includeMemo = swIncludeBookMemo.isChecked,
                 ),
+                describeChunkStrategy(),
+            )
+            showSwitchConfirmDialog(
+                featureTitle = getString(R.string.ai_proofread_auto_background_title),
+                message = message,
                 onRevert = {
                     suppressSwitchConfirm = true
                     swAutoBackground.isChecked = false
@@ -233,14 +244,9 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
 
         swAutoApply.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
-            confirmBeforeEnable(
+            showSwitchConfirmDialog(
                 featureTitle = getString(R.string.ai_proofread_auto_apply_title),
-                chaptersDesc = getString(R.string.ai_proofread_chapters_auto_apply),
-                dataScopeDesc = describeSendingScope(
-                    includeContext = swIncludeContext.isChecked,
-                    autoExtract = swAutoExtractContext.isChecked,
-                    includeMemo = swIncludeBookMemo.isChecked,
-                ),
+                message = getString(R.string.ai_proofread_confirm_auto_apply_msg),
                 onRevert = {
                     suppressSwitchConfirm = true
                     swAutoApply.isChecked = false
@@ -263,18 +269,20 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                 updateContextOptionsState()
                 return@setOnCheckedChangeListener
             }
-            confirmBeforeEnable(
-                featureTitle = getString(R.string.ai_proofread_include_context_title),
-                chaptersDesc = if (swAutoBackground.isChecked) {
-                    getString(R.string.ai_proofread_chapters_bg)
-                } else {
-                    getString(R.string.ai_proofread_chapters_manual)
-                },
-                dataScopeDesc = describeSendingScope(
+            val (model, host) = currentTargetModelAndHost()
+            val message = getString(
+                R.string.ai_proofread_confirm_context_msg,
+                model,
+                host,
+                describeSendingScope(
                     includeContext = true,
                     autoExtract = swAutoExtractContext.isChecked,
                     includeMemo = swIncludeBookMemo.isChecked,
                 ),
+            )
+            showSwitchConfirmDialog(
+                featureTitle = getString(R.string.ai_proofread_include_context_title),
+                message = message,
                 onRevert = {
                     suppressSwitchConfirm = true
                     swIncludeContext.isChecked = false
@@ -292,18 +300,10 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
 
         swIncludeBookMemo.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
-            confirmBeforeEnable(
+            val (model, host) = currentTargetModelAndHost()
+            showSwitchConfirmDialog(
                 featureTitle = getString(R.string.ai_proofread_include_memo_title),
-                chaptersDesc = if (swAutoBackground.isChecked) {
-                    getString(R.string.ai_proofread_chapters_bg)
-                } else {
-                    getString(R.string.ai_proofread_chapters_manual)
-                },
-                dataScopeDesc = describeSendingScope(
-                    includeContext = swIncludeContext.isChecked,
-                    autoExtract = swAutoExtractContext.isChecked,
-                    includeMemo = true,
-                ),
+                message = getString(R.string.ai_proofread_confirm_memo_msg, model, host),
                 onRevert = {
                     suppressSwitchConfirm = true
                     swIncludeBookMemo.isChecked = false
@@ -315,6 +315,42 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                     suppressSwitchConfirm = false
                 },
             )
+        }
+
+        swExperimentalPatchMode.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
+            val (model, host) = currentTargetModelAndHost()
+            showSwitchConfirmDialog(
+                featureTitle = getString(R.string.ai_proofread_experimental_patch_title),
+                message = getString(R.string.ai_proofread_confirm_patch_msg, model, host),
+                onRevert = {
+                    suppressSwitchConfirm = true
+                    swExperimentalPatchMode.isChecked = false
+                    suppressSwitchConfirm = false
+                },
+                onConfirm = {
+                    suppressSwitchConfirm = true
+                    swExperimentalPatchMode.isChecked = true
+                    suppressSwitchConfirm = false
+                },
+            )
+        }
+    }
+
+    private fun currentTargetModelAndHost(): Pair<String, String> {
+        val apiUrl = binding.etApiUrl.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.apiUrl }
+        val model = binding.etModel.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.model }
+        return model to AiProofreadProtocol.formatTargetHost(apiUrl)
+    }
+
+    private fun describeChunkStrategy(): String {
+        val raw = binding.etMaxChunkChars.text?.toString()?.trim()?.toIntOrNull()
+            ?: AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS
+        return if (raw <= 0) {
+            getString(R.string.ai_proofread_chunk_strategy_whole)
+        } else {
+            val normalized = raw.coerceIn(AiProofreadConfig.MIN_CHUNK_CHARS, AiProofreadConfig.MAX_CHUNK_CHARS)
+            getString(R.string.ai_proofread_chunk_strategy_split, normalized)
         }
     }
 
@@ -335,24 +371,13 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         return parts.joinToString("、")
     }
 
-    private fun confirmBeforeEnable(
+    private fun showSwitchConfirmDialog(
         featureTitle: String,
-        chaptersDesc: String,
-        dataScopeDesc: String,
+        message: String,
         onRevert: () -> Unit,
         onConfirm: () -> Unit,
     ) {
         onRevert()
-        val apiUrl = binding.etApiUrl.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.apiUrl }
-        val model = binding.etModel.text?.toString()?.trim().orEmpty().ifBlank { AiProofreadConfig.model }
-        val host = AiProofreadProtocol.formatTargetHost(apiUrl)
-        val message = getString(
-            R.string.ai_proofread_confirm_enable_msg,
-            model,
-            host,
-            chaptersDesc,
-            dataScopeDesc,
-        )
         AlertDialog.Builder(requireContext())
             .setTitle(getString(R.string.ai_proofread_confirm_enable_title, featureTitle))
             .setMessage(message)
@@ -586,6 +611,13 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             ?: AiProofreadConfig.DEFAULT_PREVIOUS_CHAPTER_COUNT
         val maxChars = etMaxContextChars.text?.toString()?.trim()?.toIntOrNull()
             ?: AiProofreadConfig.DEFAULT_MAX_CONTEXT_CHARS
+        val rawMaxChunkChars = etMaxChunkChars.text?.toString()?.trim()?.toIntOrNull()
+            ?: AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS
+        val normalizedMaxChunkChars = if (rawMaxChunkChars <= 0) {
+            0
+        } else {
+            rawMaxChunkChars.coerceIn(AiProofreadConfig.MIN_CHUNK_CHARS, AiProofreadConfig.MAX_CHUNK_CHARS)
+        }
         val timeout = etTimeout.text?.toString()?.trim()?.toIntOrNull()
             ?: AiProofreadConfig.DEFAULT_TIMEOUT_SECONDS
         val autoBackground = swAutoBackground.isChecked
@@ -593,6 +625,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         val includeContext = swIncludeContext.isChecked
         val autoExtract = swAutoExtractContext.isChecked
         val includeBookMemo = swIncludeBookMemo.isChecked
+        val experimentalPatchMode = swExperimentalPatchMode.isChecked
         val disableThinking = swDisableThinking.isChecked
         val customPrompt = etCustomPrompt.text?.toString()?.trim().orEmpty()
 
@@ -624,6 +657,8 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
             autoApply = autoApply,
             includeBookMemo = includeBookMemo,
             customPrompt = customPrompt,
+            maxChunkChars = normalizedMaxChunkChars,
+            experimentalPatchMode = experimentalPatchMode,
         )
     }
 }

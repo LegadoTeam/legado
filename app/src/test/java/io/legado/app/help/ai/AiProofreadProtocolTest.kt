@@ -138,7 +138,11 @@ class AiProofreadProtocolTest {
         val p1 = "甲".repeat(50)
         val p2 = "乙".repeat(50)
         val p3 = "丙".repeat(50)
-        val chunks = AiProofreadProtocol.splitChapterIntoChunks("$p1\n$p2\n$p3", maxChunkChars = 110)
+        val chunks = AiProofreadProtocol.splitChapterIntoChunks(
+            "$p1\n$p2\n$p3",
+            maxChunkChars = 110,
+            allowSoftTolerance = false,
+        )
         assertEquals(2, chunks.size)
         assertEquals("$p1\n$p2", chunks[0])
         assertEquals(p3, chunks[1])
@@ -621,6 +625,8 @@ class AiProofreadProtocolTest {
             PreferKey.aiProofreadAutoExtractContext,
             PreferKey.aiProofreadIncludeBookMemo,
             PreferKey.aiProofreadPrevChapters,
+            PreferKey.aiProofreadMaxContextChars,
+            PreferKey.aiProofreadCustomPrompt,
             PreferKey.aiProofreadProviders,
             PreferKey.aiProofreadApiKey,
         )
@@ -781,24 +787,48 @@ class AiProofreadProtocolTest {
         assertTrue(continuePrompt.contains("只见殿内烛火摇曳，"))
         assertTrue(continuePrompt.contains(AiProofreadProtocol.CONTENT_END))
 
-        // 续写拼接应自动去除模型重复输出的区块头与尾部重叠片段
-        val continuationReply = """
+        // 1) 无重叠续写（含重复区块头）应无缝拼回且不标记歧义
+        val exactContinuationReply = """
             ${AiProofreadProtocol.CONTENT_START}
-            只见殿内烛火摇曳，案上放着一枚青玉令牌。
+            案上放着一枚青玉令牌。
             ${AiProofreadProtocol.CONTENT_END}
             ${AiProofreadProtocol.SUMMARY_START}
             - [错字] “林青风” -> “林清风”
             ${AiProofreadProtocol.SUMMARY_END}
         """.trimIndent()
-        val merged = AiProofreadProtocol.mergeStreamContinuation(interrupted.content, continuationReply)
+        val exactMerged = AiProofreadProtocol.mergeStreamContinuationChecked(
+            existing = interrupted.content,
+            continuation = exactContinuationReply,
+            originalChunk = "林青风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。",
+        )
+        assertFalse(exactMerged.hasAmbiguousOverlap)
         val parsed = AiProofreadProtocol.parseResponse(
-            rawResponse = merged,
+            rawResponse = exactMerged.merged,
             fallbackOriginal = "林青风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。",
             finishReason = "stop",
             streamEndedCleanly = true,
         )
         assertFalse(parsed.wasTruncated)
         assertEquals("林清风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。", parsed.proofreadContent)
+
+        // 2) resumeTwin：原文固有叠词（快走快走|快走快走）跨断点时不得误删，保持 100 字原样
+        val twinOriginal = "甲".repeat(46) + "快走快走快走快走" + "乙".repeat(46)
+        val twinPart1 = "${AiProofreadProtocol.CONTENT_START}\n" + "甲".repeat(46) + "快走快走"
+        val twinPart2 = "快走快走" + "乙".repeat(46) + "\n${AiProofreadProtocol.CONTENT_END}"
+        val twinMerged = AiProofreadProtocol.mergeStreamContinuationChecked(twinPart1, twinPart2, twinOriginal)
+        assertFalse(twinMerged.hasAmbiguousOverlap)
+        val twinParsed = AiProofreadProtocol.parseResponse(twinMerged.merged, twinOriginal, finishReason = "stop", streamEndedCleanly = true)
+        assertEquals(twinOriginal, twinParsed.proofreadContent)
+        assertEquals(100, twinParsed.proofreadContent.length)
+
+        // 3) 无法判定的首尾重复（原文并非成对叠词）必须标记 hasAmbiguousOverlap=true，交由引擎拦截并保留原文
+        val ambiguousReply = "只见殿内烛火摇曳，案上放着一枚青玉令牌。\n${AiProofreadProtocol.CONTENT_END}"
+        val ambiguousMerged = AiProofreadProtocol.mergeStreamContinuationChecked(
+            existing = interrupted.content,
+            continuation = ambiguousReply,
+            originalChunk = "林青风推开石门，只见殿内烛火摇曳，案上放着一枚青玉令牌。",
+        )
+        assertTrue(ambiguousMerged.hasAmbiguousOverlap)
 
         // 多轮续写请求体应按 system -> user -> assistant -> user 顺序组装，并将 /no_think 附在最后一条 user 消息
         val settings = AiProofreadSettings(
@@ -836,7 +866,13 @@ class AiProofreadProtocolTest {
     @Test
     fun chunkSplitAndHalfRetryPreserveSurrogatePairsAndExactBoundariesRoundTrip() {
         fun assertEchoRoundTrip(original: String, simulateLengthSplitOnFirstChunk: Boolean = false) {
-            val queue = ArrayDeque(AiProofreadProtocol.splitChapterIntoProofreadChunks(original))
+            val queue = ArrayDeque(
+                AiProofreadProtocol.splitChapterIntoProofreadChunks(
+                    content = original,
+                    maxChunkChars = 2200,
+                    allowSoftTolerance = false,
+                )
+            )
             val echoed = ArrayList<ProofreadChunk>()
             var didRetrySplit = false
             while (queue.isNotEmpty()) {
@@ -880,5 +916,237 @@ class AiProofreadProtocolTest {
         }
         assertEchoRoundTrip(multiPara)
         assertEchoRoundTrip(multiPara, simulateLengthSplitOnFirstChunk = true)
+    }
+
+    @Test
+    fun echoRoundTripPreservesFullWidthIndentTrailingNewlineAndWhitespaceConflict() {
+        // lineSpace：2200 个「甲」+ 换行 + 两个全角空格 + 200 个「乙」（2403 字，严格切分测试跨边界分隔符保留）
+        val lineSpace = "甲".repeat(2200) + "\n　　" + "乙".repeat(200)
+        val lineChunks = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = lineSpace,
+            maxChunkChars = 2200,
+            allowSoftTolerance = false,
+        )
+        assertEquals(2, lineChunks.size)
+        val lineEchoed = lineChunks.map { chunk ->
+            val prompt = AiProofreadProtocol.buildUserPrompt(
+                bookName = "测试书",
+                author = "作者",
+                chapterTitle = "第一章",
+                chapterContent = chunk.content,
+                bookContext = null,
+                bookMemo = null,
+                previousChapters = emptyList(),
+            )
+            val sentText = prompt.substringAfter("=== 待校对的当前章节正文 ===\n")
+            val rawResp = "${AiProofreadProtocol.CONTENT_START}\n$sentText\n${AiProofreadProtocol.CONTENT_END}"
+            val parsed = AiProofreadProtocol.parseResponse(rawResp, chunk.content, finishReason = "stop", streamEndedCleanly = true)
+            ProofreadChunk(parsed.proofreadContent, chunk.separatorBefore)
+        }
+        assertEquals(lineSpace, AiProofreadProtocol.joinProofreadChunks(lineEchoed))
+
+        // outerSpace：两个全角空格 +「甲乙丙。」+ 末尾换行（7 字）
+        val outerSpace = "　　甲乙丙。\n"
+        val outerPrompt = AiProofreadProtocol.buildUserPrompt(
+            bookName = "测试书",
+            author = "作者",
+            chapterTitle = "第一章",
+            chapterContent = outerSpace,
+            bookContext = null,
+            bookMemo = null,
+            previousChapters = emptyList(),
+        )
+        val outerSent = outerPrompt.substringAfter("=== 待校对的当前章节正文 ===\n")
+        assertEquals(outerSpace, outerSent)
+        val outerRawResp = "${AiProofreadProtocol.CONTENT_START}\n$outerSent\n${AiProofreadProtocol.CONTENT_END}"
+        val outerParsed = AiProofreadProtocol.parseResponse(outerRawResp, outerSpace, finishReason = "stop", streamEndedCleanly = true)
+        assertEquals(outerSpace, outerParsed.proofreadContent)
+        assertEquals(7, outerParsed.proofreadContent.length)
+
+        // 空白差异也必须触发冲突检测（不再通过 trim() 忽略全角空格与末尾换行）
+        assertEquals(
+            ApplyResultStatus.CONFLICT_CONTENT_CHANGED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = "ch://1",
+                expectedSourceRaw = outerSpace,
+                currentRaw = "甲乙丙。",
+            )
+        )
+        // 章节已不存在（currentChapterUrl == null）必须返回 CONFLICT_CHAPTER_CHANGED
+        assertEquals(
+            ApplyResultStatus.CONFLICT_CHAPTER_CHANGED,
+            AiProofreadEngine.detectWriteConflict(
+                expectedChapterUrl = "ch://1",
+                currentChapterUrl = null,
+                expectedSourceRaw = outerSpace,
+                currentRaw = outerSpace,
+            )
+        )
+    }
+
+    @Test
+    fun maxChunkCharsDefault4000WithSoftToleranceBalancedSplitAndZeroWholeChapter() {
+        assertEquals(4000, AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS)
+
+        // 1) 4200 字与 4600 字落在 4000 + 15%（600 字）短尾容差内，整章 1 次发送不拆短尾
+        val chapter4200 = "甲".repeat(4200)
+        val chunks4200 = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = chapter4200,
+            maxChunkChars = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+        )
+        assertEquals(1, chunks4200.size)
+        assertEquals(chapter4200, chunks4200.first().content)
+
+        val chapter4600 = "乙".repeat(4600)
+        val chunks4600 = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = chapter4600,
+            maxChunkChars = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+        )
+        assertEquals(1, chunks4600.size)
+
+        // 2) 超过 4600 字时触发均衡切分：6000 字均分为 2 段（每段约 3000 字，而非 4000 + 2000）
+        val chapter6000 = "　　林清风沿着青石小径前行。\n".repeat(400) // 6000 字
+        val split6000 = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = chapter6000,
+            maxChunkChars = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+        )
+        assertEquals(2, split6000.size)
+        assertTrue(split6000.all { it.content.length in 2500..3500 })
+        assertEquals(chapter6000, AiProofreadProtocol.joinProofreadChunks(split6000))
+
+        // 3) 9700 字超长章均分为 3 段（每段约 3200 字，不留短尾），拼回逐字一致
+        val chapter9700 = "　　山风吹过松林，远处钟声悠悠传来。\n".repeat(510) // 9690 字
+        val split9700 = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = chapter9700,
+            maxChunkChars = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+        )
+        assertEquals(3, split9700.size)
+        assertTrue(split9700.all { it.content.length in 2800..3600 })
+        assertEquals(chapter9700, AiProofreadProtocol.joinProofreadChunks(split9700))
+
+        // 4) 显式配置为 0 时整章作为 1 片发送，不预拆分
+        val whole = AiProofreadProtocol.splitChapterIntoProofreadChunks(
+            content = chapter9700,
+            maxChunkChars = 0,
+        )
+        assertEquals(1, whole.size)
+        assertEquals(chapter9700, whole.first().content)
+
+        // 长度上限续写提示词应明确标注 finish_reason=length
+        val lengthPrompt = AiProofreadProtocol.buildContinueUserPrompt(
+            partialResponse = "${AiProofreadProtocol.CONTENT_START}\n第一段正文",
+            requireContextBlock = false,
+            isLengthLimit = true,
+        )
+        assertTrue(lengthPrompt.contains("finish_reason=length"))
+
+        // 新增的两个配置键必须属于本机排除键集合
+        assertTrue(aiProofreadDeviceLocalPrefKeys.contains(PreferKey.aiProofreadMaxChunkChars))
+        assertTrue(aiProofreadDeviceLocalPrefKeys.contains(PreferKey.aiProofreadExperimentalPatchMode))
+    }
+
+    @Test
+    fun experimentalPatchModeAppliesEditsAndReorderingAndRejectsInvalidPatches() {
+        val original = "　　第二段先出场了，主角林青风推开木门。\n\n　　第一段其实应该在前面，院中落叶满地。\n"
+
+        // 1) 零修改补丁往返应逐字保留全角缩进、空行与末尾换行
+        val noOpResp = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":null,"edits":[]}
+            ${AiProofreadProtocol.PATCH_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            无明显错漏，未作修改。
+            ${AiProofreadProtocol.SUMMARY_END}
+        """.trimIndent()
+        val noOpResult = AiProofreadProtocol.parseAndApplyPatchResponse(
+            rawResponse = noOpResp,
+            originalContent = original,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertTrue(noOpResult.success)
+        assertEquals(original, noOpResult.content)
+        assertEquals(0, noOpResult.appliedEditCount)
+        assertFalse(noOpResult.reordered)
+
+        // 2) 同时应用局部错字替换与段落纠序 [1, 0]，并保留段落间距与末尾换行
+        val editAndReorderResp = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":[1,0],"edits":[{"p":0,"find":"主角林青风","replace":"主角林清风"}]}
+            ${AiProofreadProtocol.PATCH_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            - [错字] “林青风” -> “林清风”
+            - [段落纠序] 交换第 0、1 段顺序
+            ${AiProofreadProtocol.SUMMARY_END}
+        """.trimIndent()
+        val applied = AiProofreadProtocol.parseAndApplyPatchResponse(
+            rawResponse = editAndReorderResp,
+            originalContent = original,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertTrue(applied.success)
+        assertEquals(1, applied.appliedEditCount)
+        assertTrue(applied.reordered)
+        assertEquals(
+            "　　第一段其实应该在前面，院中落叶满地。\n\n　　第二段先出场了，主角林清风推开木门。\n",
+            applied.content,
+        )
+
+        // 3) 非完整排列 order（重复或漏段）必须校验失败，交由引擎回退全文模式
+        val badOrderResp = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":[0,0],"edits":[]}
+            ${AiProofreadProtocol.PATCH_END}
+        """.trimIndent()
+        assertFalse(
+            AiProofreadProtocol.parseAndApplyPatchResponse(
+                rawResponse = badOrderResp,
+                originalContent = original,
+                finishReason = "stop",
+                streamEndedCleanly = true,
+            ).success
+        )
+
+        // 4) 找不到匹配原文或同段多处歧义匹配必须校验失败
+        val missingFindResp = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":null,"edits":[{"p":0,"find":"不存在的片段","replace":"替换"}]}
+            ${AiProofreadProtocol.PATCH_END}
+        """.trimIndent()
+        assertFalse(
+            AiProofreadProtocol.parseAndApplyPatchResponse(
+                rawResponse = missingFindResp,
+                originalContent = original,
+                finishReason = "stop",
+                streamEndedCleanly = true,
+            ).success
+        )
+
+        val dupOriginal = "　　快走快走，快走快走。\n"
+        val ambiguousFindResp = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":null,"edits":[{"p":0,"find":"快走","replace":"慢走"}]}
+            ${AiProofreadProtocol.PATCH_END}
+        """.trimIndent()
+        assertFalse(
+            AiProofreadProtocol.parseAndApplyPatchResponse(
+                rawResponse = ambiguousFindResp,
+                originalContent = dupOriginal,
+                finishReason = "stop",
+                streamEndedCleanly = true,
+            ).success
+        )
+
+        // 5) finish_reason=length 必须拒绝应用补丁
+        assertFalse(
+            AiProofreadProtocol.parseAndApplyPatchResponse(
+                rawResponse = editAndReorderResp,
+                originalContent = original,
+                finishReason = "length",
+                streamEndedCleanly = true,
+            ).success
+        )
     }
 }

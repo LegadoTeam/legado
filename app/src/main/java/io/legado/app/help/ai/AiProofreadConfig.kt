@@ -1,6 +1,9 @@
 package io.legado.app.help.ai
 
 import com.google.gson.JsonArray
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.R
@@ -95,6 +98,8 @@ data class AiProofreadSettings(
     val autoApply: Boolean = false,
     val includeBookMemo: Boolean = false,
     val customPrompt: String,
+    val maxChunkChars: Int = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+    val experimentalPatchMode: Boolean = AiProofreadConfig.DEFAULT_EXPERIMENTAL_PATCH_MODE,
 ) {
     val isConfigured: Boolean
         get() = apiUrl.isNotBlank() && model.isNotBlank()
@@ -121,6 +126,9 @@ object AiProofreadConfig {
     const val DEFAULT_MODEL = "gpt-4o-mini"
     const val DEFAULT_PREVIOUS_CHAPTER_COUNT = 0
     const val DEFAULT_MAX_CONTEXT_CHARS = 4000
+    const val DEFAULT_MAX_CHUNK_CHARS = 4000
+    const val MIN_CHUNK_CHARS = 800
+    const val MAX_CHUNK_CHARS = 20000
     const val DEFAULT_TIMEOUT_SECONDS = 90
     const val DEFAULT_TEMPERATURE = 0.2f
     const val DEFAULT_INCLUDE_CONTEXT = false
@@ -128,6 +136,7 @@ object AiProofreadConfig {
     const val DEFAULT_AUTO_BACKGROUND = false
     const val DEFAULT_AUTO_APPLY = false
     const val DEFAULT_INCLUDE_BOOK_MEMO = false
+    const val DEFAULT_EXPERIMENTAL_PATCH_MODE = false
     const val CURRENT_CONSENT_VERSION = 2
 
     @Volatile
@@ -320,6 +329,32 @@ object AiProofreadConfig {
         get() = appCtx.getPrefString(PreferKey.aiProofreadCustomPrompt)?.trim().orEmpty()
         set(value) = appCtx.putPrefString(PreferKey.aiProofreadCustomPrompt, value.trim())
 
+    /**
+     * 单次发送字数上限：0 表示不预拆分，默认整章发送；>0 时按设定字数分段。
+     */
+    var maxChunkChars: Int
+        get() {
+            val raw = appCtx.getPrefInt(PreferKey.aiProofreadMaxChunkChars, DEFAULT_MAX_CHUNK_CHARS)
+            return if (raw <= 0) 0 else raw.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS)
+        }
+        set(value) {
+            val normalized = if (value <= 0) 0 else value.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS)
+            appCtx.putPrefInt(PreferKey.aiProofreadMaxChunkChars, normalized)
+        }
+
+    var experimentalPatchMode: Boolean
+        get() {
+            ensureSafeDefaultsMigrated()
+            return appCtx.getPrefBoolean(
+                PreferKey.aiProofreadExperimentalPatchMode,
+                DEFAULT_EXPERIMENTAL_PATCH_MODE,
+            )
+        }
+        set(value) {
+            ensureSafeDefaultsMigrated()
+            appCtx.putPrefBoolean(PreferKey.aiProofreadExperimentalPatchMode, value)
+        }
+
     val isConfigured: Boolean
         get() = activeProvider.isConfigured
 
@@ -354,14 +389,20 @@ object AiProofreadConfig {
             autoApply = autoApply,
             includeBookMemo = includeBookMemo,
             customPrompt = customPrompt,
+            maxChunkChars = maxChunkChars,
+            experimentalPatchMode = experimentalPatchMode,
         )
     }
 
+    private val _configVersion = MutableStateFlow(0L)
+    val configVersion: StateFlow<Long> = _configVersion.asStateFlow()
+
     /**
-     * 触发 PreferKey.aiProofread 变更通知，便于设置页面实时刷新摘要。
+     * 触发 PreferKey.aiProofread 变更通知，便于设置页面与校对弹窗实时刷新发送目标与范围。
      */
     fun notifyChanged() {
         appCtx.putPrefString(PreferKey.aiProofread, summary)
+        _configVersion.value += 1L
     }
 
     internal fun serializeProvidersJson(providers: List<AiProofreadProvider>): String {
@@ -384,6 +425,7 @@ object AiProofreadConfig {
         val lower = url.lowercase()
         return lower.contains("://localhost") ||
             lower.contains("://127.0.0.1") ||
+            lower.contains("://[::1]") ||
             lower.contains("://10.") ||
             lower.contains("://192.168.")
     }

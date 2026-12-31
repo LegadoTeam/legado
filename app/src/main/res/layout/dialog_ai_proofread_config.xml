@@ -497,6 +497,59 @@
                     android:paddingTop="12dp">
 
                     <io.legado.app.lib.theme.view.ThemeEditText
+                        android:id="@+id/et_max_chunk_chars"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:digits="0123456789"
+                        android:hint="@string/ai_proofread_max_chunk_chars"
+                        android:inputType="number"
+                        android:singleLine="true"
+                        android:textSize="14sp"
+                        tools:ignore="SpeakableTextPresentCheck,TouchTargetSizeCheck" />
+                </io.legado.app.ui.widget.text.TextInputLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingVertical="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:paddingEnd="12dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/ai_proofread_experimental_patch_title"
+                            android:textColor="@color/primaryText"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingTop="2dp"
+                            android:text="@string/ai_proofread_experimental_patch_desc"
+                            android:textColor="@color/secondaryText"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <io.legado.app.lib.theme.view.ThemeSwitch
+                        android:id="@+id/sw_experimental_patch_mode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <io.legado.app.ui.widget.text.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="12dp">
+
+                    <io.legado.app.lib.theme.view.ThemeEditText
                         android:id="@+id/et_custom_prompt"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

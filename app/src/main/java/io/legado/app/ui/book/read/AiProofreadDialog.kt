@@ -3,6 +3,8 @@ package io.legado.app.ui.book.read
 import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
@@ -15,6 +17,7 @@ import io.legado.app.help.ai.AiProofreadConfig
 import io.legado.app.help.ai.AiProofreadEngine
 import io.legado.app.help.ai.AiProofreadOutcome
 import io.legado.app.help.ai.AiProofreadProtocol
+import io.legado.app.help.ai.AiProofreadSettings
 import io.legado.app.help.ai.AiProofreadTaskManager
 import io.legado.app.help.ai.AiProofreadTaskState
 import io.legado.app.help.ai.ApplyResultStatus
@@ -116,6 +119,24 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     private var originalContent: String = ""
     private var proofreadDraft: String = ""
     private var showingOriginal: Boolean = false
+    private var displayedSendSettings: AiProofreadSettings? = null
+    private var chapterAlreadyProofread: Boolean = false
+    private var initialEntityCount: Int = 0
+    private var lastStreamContent: String = ""
+    private var lastStreamThinking: String = ""
+    private var followContentBottom: Boolean = true
+    private var followThinkingBottom: Boolean = true
+    private var programmaticScrollContent: Boolean = false
+    private var programmaticScrollThinking: Boolean = false
+
+    private val scrollContentToBottomRunnable = Runnable {
+        if (!isAdded || view == null || !followContentBottom) return@Runnable
+        scrollToBottomDirect(binding.svContent, isContent = true)
+    }
+    private val scrollThinkingToBottomRunnable = Runnable {
+        if (!isAdded || view == null || !followThinkingBottom) return@Runnable
+        scrollToBottomDirect(binding.svThinking, isContent = false)
+    }
 
     private val targetBookUrl: String
         get() = arguments?.getString(ARG_BOOK_URL) ?: ReadBook.book?.bookUrl.orEmpty()
@@ -143,6 +164,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.toolBar.setOnMenuItemClickListener(this)
 
         setupTabs()
+        setupStreamingScrollListeners()
 
         binding.tvCancel.onClick {
             AiProofreadTaskManager.cancel(targetBookUrl, targetChapterIndex)
@@ -159,8 +181,40 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         }
 
         refreshRestoreButtonVisibility()
+        observeConfigChanges()
         observeTaskState()
         loadInitialPreviewAndMaybeStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AiProofreadTaskManager.setDialogVisible(targetBookUrl, targetChapterIndex, true)
+        refreshSendScopeBannerIfIdle()
+    }
+
+    override fun onPause() {
+        AiProofreadTaskManager.setDialogVisible(targetBookUrl, targetChapterIndex, false)
+        super.onPause()
+    }
+
+    override fun onDestroyView() {
+        binding.svContent.removeCallbacks(scrollContentToBottomRunnable)
+        binding.svThinking.removeCallbacks(scrollThinkingToBottomRunnable)
+        AiProofreadTaskManager.setDialogVisible(targetBookUrl, targetChapterIndex, false)
+        super.onDestroyView()
+    }
+
+    private fun observeConfigChanges() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            var first = true
+            AiProofreadConfig.configVersion.collectLatest {
+                if (first) {
+                    first = false
+                    return@collectLatest
+                }
+                refreshSendScopeBannerIfIdle(forceShowScope = true)
+            }
+        }
     }
 
     private fun setupTabs() {
@@ -184,7 +238,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.tvThinking.text = getString(R.string.ai_proofread_thinking_empty)
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
-                binding.etContent.isVisible = tab.position == TAB_RESULT
+                binding.svContent.isVisible = tab.position == TAB_RESULT
                 binding.svSummary.isVisible = tab.position == TAB_SUMMARY
                 binding.svThinking.isVisible = tab.position == TAB_THINKING
             }
@@ -232,21 +286,36 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                             state.statusText.ifBlank { getString(R.string.ai_proofread_connecting) }
                         )
                         if (!showingOriginal && state.streamingContent.isNotEmpty()) {
-                            binding.etContent.setText(state.streamingContent)
+                            lastStreamContent = updateStreamingText(
+                                textView = binding.tvContent,
+                                scrollView = binding.svContent,
+                                newText = state.streamingContent,
+                                previousText = lastStreamContent,
+                                followBottom = followContentBottom,
+                                scrollRunnable = scrollContentToBottomRunnable,
+                            )
                         }
                         if (state.streamingThinking.isNotEmpty()) {
-                            binding.tvThinking.text = state.streamingThinking
+                            lastStreamThinking = updateStreamingText(
+                                textView = binding.tvThinking,
+                                scrollView = binding.svThinking,
+                                newText = state.streamingThinking,
+                                previousText = lastStreamThinking,
+                                followBottom = followThinkingBottom,
+                                scrollRunnable = scrollThinkingToBottomRunnable,
+                            )
                         }
                     }
 
                     AiProofreadTaskState.Status.SUCCEEDED -> {
                         val outcome = state.outcome ?: return@collectLatest
                         originalContent = outcome.originalContent
+                        lastStreamContent = ""
+                        lastStreamThinking = ""
                         if (prevAppliedRef !== outcome) {
                             binding.toolBar.menu.findItem(R.id.menu_ai_toggle_original)?.title =
                                 getString(R.string.ai_proofread_view_original)
-                            binding.etContent.isEnabled = true
-                            binding.etContent.setText(outcome.proofreadContent)
+                            binding.tvContent.text = outcome.proofreadContent
                             binding.tvThinking.text = outcome.thinkingContent.ifBlank {
                                 getString(R.string.ai_proofread_thinking_empty)
                             }
@@ -328,37 +397,56 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 return@launch
             }
             originalContent = loaded.content
-            binding.etContent.setText(loaded.content)
-            if (!loaded.configured) {
-                binding.tvStatus.text = getString(R.string.ai_proofread_please_configure)
-                binding.tvStart.text = getString(R.string.ai_proofread_config)
-                binding.tvStart.onClick {
-                    showDialogFragment<AiProofreadConfigDialog>()
-                }
-            } else if (loaded.alreadyProofread) {
-                binding.tvStatus.text = getString(
-                    R.string.ai_proofread_already_done_status,
-                    loaded.entityCount,
-                )
-                binding.tvStart.text = getString(R.string.ai_proofread_retry)
-                binding.tvStart.onClick { startProofread() }
-            } else {
-                val settings = AiProofreadConfig.snapshot()
-                val onLabel = getString(R.string.ai_proofread_scope_on)
-                val offLabel = getString(R.string.ai_proofread_scope_off)
-                binding.tvStatus.text = getString(
-                    R.string.ai_proofread_send_scope_status,
-                    settings.model,
-                    AiProofreadProtocol.formatTargetHost(settings.apiUrl),
-                    loaded.content.length,
-                    settings.effectivePreviousChapterCount,
-                    if (settings.effectiveAutoExtractContext) onLabel else offLabel,
-                    if (settings.effectiveIncludeBookMemo) onLabel else offLabel,
-                )
-                binding.tvStart.text = getString(R.string.ai_proofread_start)
-                binding.tvStart.onClick { startProofread() }
-            }
+            chapterAlreadyProofread = loaded.alreadyProofread
+            initialEntityCount = loaded.entityCount
+            binding.tvContent.text = loaded.content
+            refreshSendScopeBannerIfIdle(forceShowScope = false)
             refreshRestoreButtonVisibility()
+        }
+    }
+
+    /**
+     * 刷新弹窗顶部的目标服务与发送范围提示，并将本次展示的配置快照保存在 [displayedSendSettings]，
+     * 确保读者点击发送时看到的目标、模型和上下文范围与实际发出的请求完全一致。
+     */
+    private fun refreshSendScopeBannerIfIdle(forceShowScope: Boolean = false) {
+        val currentTask = AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)
+        if (currentTask?.status == AiProofreadTaskState.Status.RUNNING) return
+        val settings = AiProofreadConfig.snapshot()
+        displayedSendSettings = settings
+        if (!settings.isConfigured) {
+            binding.tvStatus.text = getString(R.string.ai_proofread_please_configure)
+            binding.tvStart.text = getString(R.string.ai_proofread_config)
+            binding.tvStart.onClick {
+                showDialogFragment<AiProofreadConfigDialog>()
+            }
+            return
+        }
+        if (lastOutcome != null && !forceShowScope) return
+        val onLabel = getString(R.string.ai_proofread_scope_on)
+        val offLabel = getString(R.string.ai_proofread_scope_off)
+        val scopeText = getString(
+            R.string.ai_proofread_send_scope_status,
+            settings.model,
+            AiProofreadProtocol.formatTargetHost(settings.apiUrl),
+            originalContent.length,
+            settings.effectivePreviousChapterCount,
+            if (settings.effectiveAutoExtractContext) onLabel else offLabel,
+            if (settings.effectiveIncludeBookMemo) onLabel else offLabel,
+        )
+        if (chapterAlreadyProofread && !forceShowScope) {
+            binding.tvStatus.text = getString(
+                R.string.ai_proofread_already_done_status,
+                initialEntityCount,
+            ) + "\n" + scopeText
+            binding.tvStart.text = getString(R.string.ai_proofread_retry)
+            binding.tvStart.onClick { startProofread() }
+        } else {
+            binding.tvStatus.text = scopeText
+            binding.tvStart.text = getString(
+                if (chapterAlreadyProofread || lastOutcome != null) R.string.ai_proofread_retry else R.string.ai_proofread_start
+            )
+            binding.tvStart.onClick { startProofread() }
         }
     }
 
@@ -374,7 +462,8 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     }
 
     private fun startProofread() {
-        if (!AiProofreadConfig.isConfigured) {
+        val settingsToSend = displayedSendSettings ?: AiProofreadConfig.snapshot()
+        if (!settingsToSend.isConfigured) {
             toastOnUi(R.string.ai_proofread_please_configure)
             showDialogFragment<AiProofreadConfigDialog>()
             return
@@ -384,6 +473,10 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         appliedOutcomeRef = reset.appliedOutcomeRef
         proofreadDraft = reset.proofreadDraft
         showingOriginal = reset.showingOriginal
+        lastStreamContent = ""
+        lastStreamThinking = ""
+        followContentBottom = true
+        followThinkingBottom = true
         binding.tvApply.isEnabled = false
         binding.tvDiffStats.isVisible = false
         binding.vSummaryDivider.isVisible = false
@@ -394,14 +487,74 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.tvStart.text = getString(R.string.ai_proofread_start)
         binding.tvStart.onClick { startProofread() }
 
-        // 不再向引擎透传弹窗打开时的旧 originalContent，始终重新读取最新章节缓存作为发送文本与冲突基线
+        // 不再向引擎透传弹窗打开时的旧 originalContent，始终重新读取最新章节缓存作为发送文本与冲突基线；
+        // 同时透传当前弹窗所展示的配置快照，确保界面看到的目标/范围与本次请求完全一致。
         AiProofreadTaskManager.start(
             bookUrl = targetBookUrl,
             chapterIndex = targetChapterIndex,
             sourceContent = null,
             initialStatusText = getString(R.string.ai_proofread_connecting),
             missingChapterError = getString(R.string.ai_proofread_load_chapter_failed),
+            settings = settingsToSend,
         )
+    }
+
+    private fun setupStreamingScrollListeners() {
+        binding.svContent.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            if (programmaticScrollContent) return@setOnScrollChangeListener
+            if (scrollY < oldScrollY && !isNearBottom(binding.svContent)) {
+                followContentBottom = false
+            } else if (isNearBottom(binding.svContent)) {
+                followContentBottom = true
+            }
+        }
+        binding.svThinking.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            if (programmaticScrollThinking) return@setOnScrollChangeListener
+            if (scrollY < oldScrollY && !isNearBottom(binding.svThinking)) {
+                followThinkingBottom = false
+            } else if (isNearBottom(binding.svThinking)) {
+                followThinkingBottom = true
+            }
+        }
+    }
+
+    private fun isNearBottom(scrollView: ScrollView): Boolean {
+        val child = scrollView.getChildAt(0) ?: return true
+        val maxScroll = (child.bottom + scrollView.paddingBottom - scrollView.height).coerceAtLeast(0)
+        return maxScroll - scrollView.scrollY <= 96
+    }
+
+    private fun scrollToBottomDirect(scrollView: ScrollView, isContent: Boolean) {
+        val child = scrollView.getChildAt(0) ?: return
+        val targetY = (child.bottom + scrollView.paddingBottom - scrollView.height).coerceAtLeast(0)
+        if (scrollView.scrollY == targetY) return
+        if (isContent) programmaticScrollContent = true else programmaticScrollThinking = true
+        try {
+            scrollView.scrollTo(0, targetY)
+        } finally {
+            if (isContent) programmaticScrollContent = false else programmaticScrollThinking = false
+        }
+    }
+
+    private fun updateStreamingText(
+        textView: TextView,
+        scrollView: ScrollView,
+        newText: String,
+        previousText: String,
+        followBottom: Boolean,
+        scrollRunnable: Runnable,
+    ): String {
+        if (newText == previousText) return previousText
+        if (previousText.isNotEmpty() && newText.startsWith(previousText)) {
+            textView.append(newText.substring(previousText.length))
+        } else {
+            textView.text = newText
+        }
+        if (followBottom) {
+            scrollView.removeCallbacks(scrollRunnable)
+            scrollView.post(scrollRunnable)
+        }
+        return newText
     }
 
     private fun setLoadingState(loading: Boolean, statusText: String) {
@@ -409,24 +562,33 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         binding.tvStatus.text = statusText
         binding.tvStart.isEnabled = !loading
         binding.tvApply.isEnabled = isApplyButtonEnabled(loading, lastOutcome)
-        binding.etContent.isEnabled = !loading && !showingOriginal
+        // 流式输出期间关闭文本可选中状态，避免 TextView 获取焦点后在更新文本时触发 bringPointIntoView(0) 把滚动条拉回顶部
+        val selectable = !loading
+        if (binding.tvContent.isTextSelectable != selectable) {
+            if (!selectable) binding.tvContent.clearFocus()
+            binding.tvContent.setTextIsSelectable(selectable)
+        }
+        if (binding.tvThinking.isTextSelectable != selectable) {
+            if (!selectable) binding.tvThinking.clearFocus()
+            binding.tvThinking.setTextIsSelectable(selectable)
+        }
     }
 
     private fun toggleOriginalView(item: MenuItem) {
-        if (lastOutcome == null) return
+        val outcome = lastOutcome ?: return
         if (binding.tabLayout.selectedTabPosition != TAB_RESULT) {
             binding.tabLayout.getTabAt(TAB_RESULT)?.select()
         }
         if (!showingOriginal) {
-            proofreadDraft = binding.etContent.text?.toString().orEmpty()
+            proofreadDraft = outcome.proofreadContent
             showingOriginal = true
-            binding.etContent.setText(originalContent)
-            binding.etContent.isEnabled = false
+            binding.tvContent.text = originalContent
+            binding.svContent.scrollTo(0, 0)
             item.title = getString(R.string.ai_proofread_view_result)
         } else {
             showingOriginal = false
-            binding.etContent.setText(proofreadDraft)
-            binding.etContent.isEnabled = true
+            binding.tvContent.text = proofreadDraft.ifEmpty { outcome.proofreadContent }
+            binding.svContent.scrollTo(0, 0)
             item.title = getString(R.string.ai_proofread_view_original)
         }
     }
@@ -483,12 +645,8 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
 
     private fun applyAndSave(forceOverwrite: Boolean = false) {
         val outcome = lastOutcome ?: return
-        val finalContent = if (showingOriginal) {
-            proofreadDraft
-        } else {
-            binding.etContent.text?.toString().orEmpty()
-        }.trim()
-        if (finalContent.isEmpty()) {
+        val finalContent = outcome.proofreadContent
+        if (finalContent.isBlank()) {
             toastOnUi(R.string.ai_proofread_empty_result)
             return
         }
@@ -500,7 +658,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         ?: appDb.bookDao.getBook(targetBookUrl)
                         ?: error(getString(R.string.ai_proofread_load_chapter_failed))
                     val chapter = appDb.bookChapterDao.getChapter(targetBookUrl, targetChapterIndex)
-                        ?: error(getString(R.string.ai_proofread_load_chapter_failed))
+                        ?: return@withContext ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
                     AiProofreadEngine.applyResult(
                         book = book,
                         chapter = chapter,
@@ -518,6 +676,13 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     binding.tvApply.isEnabled = true
                     binding.tvStatus.text = getString(R.string.ai_proofread_backup_failed)
                     toastOnUi(R.string.ai_proofread_backup_failed)
+                    return@onSuccess
+                }
+                if (status == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED) {
+                    // 章节身份已变化或章节已不存在：禁止强制覆盖，防止用旧章结果覆盖新章
+                    binding.tvApply.isEnabled = false
+                    binding.tvStatus.text = getString(R.string.ai_proofread_chapter_changed_cannot_apply)
+                    toastOnUi(R.string.ai_proofread_chapter_changed_cannot_apply)
                     return@onSuccess
                 }
                 if (status != ApplyResultStatus.APPLIED) {

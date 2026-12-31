@@ -5,6 +5,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.book.BookHelp
+import io.legado.app.utils.MD5Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -47,12 +48,82 @@ data class AiProofreadOutcome(
 object AiProofreadEngine {
     private const val MAX_STREAM_CONTINUE_RETRIES = 2
     private const val MIN_STREAM_CONTINUE_CHARS = 20
+    private const val MAX_CHUNK_CHECKPOINTS = 16
 
     /**
-     * 读取指定章节用于校对的原始缓存正文（不套用展示期替换净化规则）。
+     * 分段校对进程内断点缓存：绑定 bookUrl + chapterUrl + 原文哈希 + 分片上限，
+     * 息屏断网导致任务失败后重试时直接跳过已完成的前序分段，不重复发送消耗 Token。
+     */
+    private data class ChunkProgressCheckpoint(
+        val bookUrl: String,
+        val chapterUrl: String,
+        val originalHash: String,
+        val maxChunkChars: Int,
+        val completedParts: List<ProofreadChunk>,
+        val remainingPendingChunks: List<ProofreadChunk>,
+        val totalChunksPlanned: Int,
+        val lengthSplitRetries: Int,
+        val summaries: List<String>,
+        val thinkingParts: List<String>,
+        val runningContext: BookProofreadContext,
+        val allCharacters: List<String>,
+        val allRelationships: List<String>,
+        val allLocations: List<String>,
+        val allItems: List<String>,
+        val plotParts: List<String>,
+        val partialChunkRaw: String = "",
+        val partialChunkThinking: String = "",
+        val partialChunkFinishReason: String? = null,
+    )
+
+    private val chunkCheckpoints = LinkedHashMap<String, ChunkProgressCheckpoint>()
+
+    private fun checkpointKey(bookUrl: String, chapterUrl: String): String = "$bookUrl|$chapterUrl"
+
+    @Synchronized
+    private fun loadChunkCheckpoint(
+        bookUrl: String,
+        chapterUrl: String,
+        originalHash: String,
+        maxChunkChars: Int,
+    ): ChunkProgressCheckpoint? {
+        val cp = chunkCheckpoints[checkpointKey(bookUrl, chapterUrl)] ?: return null
+        val hasUsableProgress = cp.completedParts.isNotEmpty() ||
+            cp.partialChunkRaw.length >= MIN_STREAM_CONTINUE_CHARS
+        if (cp.originalHash != originalHash || cp.maxChunkChars != maxChunkChars ||
+            !hasUsableProgress || cp.remainingPendingChunks.isEmpty()
+        ) {
+            return null
+        }
+        return cp
+    }
+
+    @Synchronized
+    private fun saveChunkCheckpoint(cp: ChunkProgressCheckpoint) {
+        val key = checkpointKey(cp.bookUrl, cp.chapterUrl)
+        chunkCheckpoints.remove(key)
+        chunkCheckpoints[key] = cp
+        while (chunkCheckpoints.size > MAX_CHUNK_CHECKPOINTS) {
+            val oldestKey = chunkCheckpoints.keys.firstOrNull() ?: break
+            chunkCheckpoints.remove(oldestKey)
+        }
+    }
+
+    @Synchronized
+    internal fun clearChunkCheckpoint(bookUrl: String, chapterUrl: String? = null) {
+        if (chapterUrl != null) {
+            chunkCheckpoints.remove(checkpointKey(bookUrl, chapterUrl))
+        } else {
+            val prefix = "$bookUrl|"
+            chunkCheckpoints.keys.removeAll { it.startsWith(prefix) }
+        }
+    }
+
+    /**
+     * 读取指定章节用于校对的原始缓存正文（不套用展示期替换净化规则，完整保留段首缩进与末尾换行）。
      */
     fun loadChapterText(book: Book, chapter: BookChapter): String? {
-        return BookHelp.getContent(book, chapter)?.trim()
+        return BookHelp.getContent(book, chapter)
     }
 
     /**
@@ -121,8 +192,8 @@ object AiProofreadEngine {
         }
 
         val rawSnapshot = loadChapterText(book, chapter)
-        val original = sourceContent?.trim()?.takeIf { it.isNotEmpty() }
-            ?: rawSnapshot?.takeIf { it.isNotEmpty() }
+        val original = sourceContent?.takeIf { it.isNotBlank() }
+            ?: rawSnapshot?.takeIf { it.isNotBlank() }
             ?: throw NoStackTraceException("无法读取当前章节正文，请先加载章节内容")
 
         onProgress?.invoke("正在整理校对上下文…")
@@ -151,21 +222,153 @@ object AiProofreadEngine {
             emptyList()
         }
 
-        val pendingChunks = ArrayDeque(AiProofreadProtocol.splitChapterIntoProofreadChunks(original))
-        var totalChunksPlanned = pendingChunks.size
-        var completedChunks = 0
-        var lengthSplitRetries = 0
-        val maxLengthSplitRetries = 4
+        // 实验性局部补丁与段落纠序模式：先尝试整章 JSON 补丁；校验未通过或请求异常时自动无损回退到标准全文校对
+        if (settings.experimentalPatchMode) {
+            currentCoroutineContext().ensureActive()
+            onProgress?.invoke("正在使用实验性局部补丁模式校对当前章节…")
+            val patchSystemPrompt = AiProofreadProtocol.buildPatchSystemPrompt(
+                customPrompt = settings.customPrompt,
+                includeContextExtraction = useExtractContext,
+            )
+            val patchUserPrompt = AiProofreadProtocol.buildPatchUserPrompt(
+                bookName = book.name,
+                author = book.author,
+                chapterTitle = chapter.title,
+                chapterContent = original,
+                existingContext = existingContext.takeIf { useExtractContext && !it.isEmpty() },
+                bookMemo = bookMemo,
+                previousChapters = prevExcerpts,
+            )
+            val patchAttempt = try {
+                val completion = AiProofreadClient.chatCompletion(
+                    settings = settings,
+                    systemPrompt = patchSystemPrompt,
+                    userPrompt = patchUserPrompt,
+                    stream = true,
+                    onStreamDelta = { deltaRaw, deltaThink ->
+                        onStreamPreview?.invoke(original, deltaThink)
+                        val received = deltaRaw.length + deltaThink.length
+                        if (received > 0) {
+                            onProgress?.invoke("实验性补丁模式接收中 · 已接收 $received 字…")
+                        }
+                    },
+                )
+                AiProofreadProtocol.parseAndApplyPatchResponse(
+                    rawResponse = completion.content,
+                    originalContent = original,
+                    extraThinking = completion.reasoningContent,
+                    finishReason = completion.finishReason,
+                    streamEndedCleanly = completion.streamEndedCleanly,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                PatchApplyResult(
+                    success = false,
+                    errorReason = e.localizedMessage ?: e.javaClass.simpleName,
+                )
+            }
 
-        val proofreadParts = ArrayList<ProofreadChunk>(totalChunksPlanned)
-        val summaries = ArrayList<String>(totalChunksPlanned)
-        val thinkingParts = ArrayList<String>(totalChunksPlanned)
-        var runningContext = existingContext
-        val allCharacters = ArrayList<String>()
-        val allRelationships = ArrayList<String>()
-        val allLocations = ArrayList<String>()
-        val allItems = ArrayList<String>()
-        val plotParts = ArrayList<String>()
+            if (patchAttempt.success) {
+                val combinedSummary = if (
+                    patchAttempt.content.trim() != original.trim() &&
+                    AiProofreadProtocol.isNoChangePlaceholder(patchAttempt.changeSummary)
+                ) {
+                    AiProofreadProtocol.buildLocalDiffDetails(original, patchAttempt.content)
+                        .ifBlank { patchAttempt.changeSummary.ifBlank { "已完成实验性补丁校对" } }
+                } else {
+                    patchAttempt.changeSummary.ifBlank {
+                        buildString {
+                            append("已完成实验性补丁校对（应用 ${patchAttempt.appliedEditCount} 处修改")
+                            if (patchAttempt.reordered) append("，已重排段落顺序")
+                            append("）")
+                        }
+                    }
+                }
+                val mergedContext = if (useExtractContext) {
+                    existingContext.merge(patchAttempt.contextDelta, chapter.index)
+                } else {
+                    existingContext
+                }
+                return AiProofreadOutcome(
+                    originalContent = original,
+                    proofreadContent = patchAttempt.content,
+                    changeSummary = combinedSummary,
+                    diffLine = AiProofreadProtocol.buildDiffSummaryLine(original, patchAttempt.content),
+                    previousChapterCountUsed = prevExcerpts.size,
+                    previousContextEntityCount = existingContext.totalEntityCount,
+                    extractedDelta = patchAttempt.contextDelta,
+                    mergedContext = mergedContext,
+                    thinkingContent = patchAttempt.thinkingContent,
+                    chapterUrl = chapter.url,
+                    sourceRawSnapshot = original,
+                )
+            }
+            onProgress?.invoke("实验性补丁校验未通过（${patchAttempt.errorReason}），自动回退到标准全文校对…")
+        }
+
+        val originalHash = MD5Utils.md5Encode(original)
+        val restoredCheckpoint = loadChunkCheckpoint(
+            bookUrl = book.bookUrl,
+            chapterUrl = chapter.url,
+            originalHash = originalHash,
+            maxChunkChars = settings.maxChunkChars,
+        )
+        val pendingChunks = if (restoredCheckpoint != null) {
+            ArrayDeque(restoredCheckpoint.remainingPendingChunks)
+        } else {
+            ArrayDeque(AiProofreadProtocol.splitChapterIntoProofreadChunks(original, settings.maxChunkChars))
+        }
+        var totalChunksPlanned = restoredCheckpoint?.totalChunksPlanned ?: pendingChunks.size
+        var completedChunks = restoredCheckpoint?.completedParts?.size ?: 0
+        var lengthSplitRetries = restoredCheckpoint?.lengthSplitRetries ?: 0
+        val maxLengthSplitRetries = 6
+
+        val proofreadParts = ArrayList<ProofreadChunk>(totalChunksPlanned).apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.completedParts)
+        }
+        val summaries = ArrayList<String>(totalChunksPlanned).apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.summaries)
+        }
+        val thinkingParts = ArrayList<String>(totalChunksPlanned).apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.thinkingParts)
+        }
+        var runningContext = restoredCheckpoint?.runningContext ?: existingContext
+        val allCharacters = ArrayList<String>().apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.allCharacters)
+        }
+        val allRelationships = ArrayList<String>().apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.allRelationships)
+        }
+        val allLocations = ArrayList<String>().apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.allLocations)
+        }
+        val allItems = ArrayList<String>().apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.allItems)
+        }
+        val plotParts = ArrayList<String>().apply {
+            if (restoredCheckpoint != null) addAll(restoredCheckpoint.plotParts)
+        }
+        var resumedPartialRaw = restoredCheckpoint?.partialChunkRaw.orEmpty()
+        var resumedPartialThinking = restoredCheckpoint?.partialChunkThinking.orEmpty()
+        var resumedPartialFinishReason = restoredCheckpoint?.partialChunkFinishReason
+        if (restoredCheckpoint != null) {
+            val resumeMsg = when {
+                resumedPartialRaw.length >= MIN_STREAM_CONTINUE_CHARS && totalChunksPlanned > 1 ->
+                    "已复用断点进度，继续从第 ${completedChunks + 1}/$totalChunksPlanned 段已接收 ${resumedPartialRaw.length} 字处续写…"
+                resumedPartialRaw.length >= MIN_STREAM_CONTINUE_CHARS ->
+                    "已复用上次中断前已接收的 ${resumedPartialRaw.length} 字，直接续写剩余内容…"
+                else ->
+                    "已复用前 $completedChunks 段进度，继续校对（第 ${completedChunks + 1}/$totalChunksPlanned 段）…"
+            }
+            onProgress?.invoke(resumeMsg)
+            if (proofreadParts.isNotEmpty() || thinkingParts.isNotEmpty()) {
+                onStreamPreview?.invoke(
+                    AiProofreadProtocol.joinProofreadChunks(proofreadParts),
+                    thinkingParts.filter { it.isNotBlank() }.joinToString("\n\n"),
+                )
+            }
+        }
 
         while (pendingChunks.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
@@ -227,36 +430,63 @@ object AiProofreadEngine {
                 }
             }
 
-            val initialCompletion = AiProofreadClient.chatCompletion(
-                settings = settings,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                stream = true,
-                onStreamDelta = { chunkContent, chunkThinking ->
-                    emitStreamPreview(chunkContent, chunkThinking)
-                },
-            )
-            var accumulatedRaw = initialCompletion.content
-            var accumulatedThinking = initialCompletion.reasoningContent
-            var lastFinishReason = initialCompletion.finishReason
-            var streamEndedCleanly = initialCompletion.streamEndedCleanly
+            var accumulatedRaw: String
+            var accumulatedThinking: String
+            var lastFinishReason: String?
+            var streamEndedCleanly: Boolean
+            if (resumedPartialRaw.length >= MIN_STREAM_CONTINUE_CHARS) {
+                // 直接从上次断流/截断处续写，跳过重头请求以复用已生成的输出 Token 与前缀缓存
+                accumulatedRaw = resumedPartialRaw
+                accumulatedThinking = resumedPartialThinking
+                lastFinishReason = resumedPartialFinishReason
+                streamEndedCleanly = false
+                resumedPartialRaw = ""
+                resumedPartialThinking = ""
+                resumedPartialFinishReason = null
+                emitStreamPreview(accumulatedRaw, accumulatedThinking)
+            } else {
+                val initialCompletion = AiProofreadClient.chatCompletion(
+                    settings = settings,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    stream = true,
+                    onStreamDelta = { chunkContent, chunkThinking ->
+                        emitStreamPreview(chunkContent, chunkThinking)
+                    },
+                )
+                accumulatedRaw = initialCompletion.content
+                accumulatedThinking = initialCompletion.reasoningContent
+                lastFinishReason = initialCompletion.finishReason
+                streamEndedCleanly = initialCompletion.streamEndedCleanly
+            }
             var continueRetries = 0
+            var ambiguousContinuationOverlap = false
+            var attemptedLengthContinuation = false
 
-            // 中途断流（如 Software caused connection abort / 意外 EOF）时，携带已接收内容向远端 AI 发起续写
-            while (!streamEndedCleanly &&
-                !lastFinishReason.equals("length", ignoreCase = true) &&
-                accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS &&
-                continueRetries < MAX_STREAM_CONTINUE_RETRIES
+            // 中途断流，或长段（> 800 字）触发 finish_reason=length 时，先尝试携带已生成内容续写（最多 2 次）以复用已消耗输出 Token
+            while (continueRetries < MAX_STREAM_CONTINUE_RETRIES &&
+                accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS
             ) {
+                val isLengthContinue = lastFinishReason.equals("length", ignoreCase = true) &&
+                    chunkText.length > 800
+                val isDisconnectContinue = !streamEndedCleanly &&
+                    !lastFinishReason.equals("length", ignoreCase = true)
+                if (!isLengthContinue && !isDisconnectContinue) break
+
                 currentCoroutineContext().ensureActive()
                 continueRetries += 1
+                if (isLengthContinue) attemptedLengthContinuation = true
                 val segLabel = if (totalChunksPlanned > 1) "（第 ${index + 1}/$totalChunksPlanned 段）" else ""
-                onProgress?.invoke(
+                val continueStatus = if (isLengthContinue) {
+                    "输出触发长度上限，正在从已接收 ${accumulatedRaw.length} 字处续写$segLabel（第 $continueRetries/$MAX_STREAM_CONTINUE_RETRIES 次）…"
+                } else {
                     "连接中断，正在从已接收 ${accumulatedRaw.length} 字处续写$segLabel（第 $continueRetries/$MAX_STREAM_CONTINUE_RETRIES 次）…"
-                )
+                }
+                onProgress?.invoke(continueStatus)
                 val continuePrompt = AiProofreadProtocol.buildContinueUserPrompt(
                     partialResponse = accumulatedRaw,
                     requireContextBlock = useExtractContext,
+                    isLengthLimit = isLengthContinue,
                 )
                 val baseRaw = accumulatedRaw
                 val baseThink = accumulatedThinking
@@ -271,7 +501,7 @@ object AiProofreadEngine {
                         ),
                         stream = true,
                         onStreamDelta = { deltaRaw, deltaThink ->
-                            val mergedRaw = AiProofreadProtocol.mergeStreamContinuation(baseRaw, deltaRaw)
+                            val mergedRaw = AiProofreadProtocol.mergeStreamContinuation(baseRaw, deltaRaw, chunkText)
                             val mergedThink = listOf(baseThink, deltaThink)
                                 .filter { it.isNotBlank() }
                                 .joinToString("\n\n")
@@ -281,15 +511,24 @@ object AiProofreadEngine {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
-                    // 续写请求失败时不覆盖正文，直接跳出并走下方的不完整拦截逻辑
+                    // 续写请求失败时不覆盖正文，直接跳出并走下方的兜底二分拆分或不完整拦截逻辑
                     break
                 }
-                accumulatedRaw = AiProofreadProtocol.mergeStreamContinuation(baseRaw, nextCompletion.content)
+                val mergeResult = AiProofreadProtocol.mergeStreamContinuationChecked(
+                    existing = baseRaw,
+                    continuation = nextCompletion.content,
+                    originalChunk = chunkText,
+                )
+                accumulatedRaw = mergeResult.merged
                 accumulatedThinking = listOf(baseThink, nextCompletion.reasoningContent)
                     .filter { it.isNotBlank() }
                     .joinToString("\n\n")
                 lastFinishReason = nextCompletion.finishReason
                 streamEndedCleanly = nextCompletion.streamEndedCleanly
+                if (mergeResult.hasAmbiguousOverlap) {
+                    ambiguousContinuationOverlap = true
+                    break
+                }
             }
 
             val parsed = AiProofreadProtocol.parseResponse(
@@ -299,20 +538,87 @@ object AiProofreadEngine {
                 finishReason = lastFinishReason,
                 streamEndedCleanly = streamEndedCleanly,
             )
-            // 断流续写仍未完整、finish_reason=length、正文块不完整或字数异常骤降时拦截；
-            // 若长段（> 800 字）仅因 finish_reason=length 被截断，自动二分拆小重试，避免低 max_tokens 后端误失败
-            if (AiProofreadProtocol.isLikelyTruncated(chunkText, parsed)) {
-                val isLengthLimit = lastFinishReason.equals("length", ignoreCase = true)
-                if (isLengthLimit && lengthSplitRetries < maxLengthSplitRetries) {
-                    val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
-                    if (halves != null) {
-                        lengthSplitRetries += 1
-                        pendingChunks.addFirst(halves[1])
-                        pendingChunks.addFirst(halves[0])
-                        totalChunksPlanned += 1
-                        onProgress?.invoke("输出触发长度上限，自动拆分为更小片段重试（共 $totalChunksPlanned 段）…")
-                        continue
+            val isLengthLimit = lastFinishReason.equals("length", ignoreCase = true)
+            val isTruncated = AiProofreadProtocol.isLikelyTruncated(chunkText, parsed)
+            val isCleanEarlyTruncation = streamEndedCleanly && isTruncated && !ambiguousContinuationOverlap
+            val needsFallbackSplit = ((isLengthLimit || attemptedLengthContinuation) &&
+                (ambiguousContinuationOverlap || isTruncated)) || isCleanEarlyTruncation
+
+            // 若长段（> 800 字）触发长度上限续写仍失败，或模型正常结束但偷懒漏段/返回字数异常偏少，自动二分拆小重试
+            if (needsFallbackSplit && lengthSplitRetries < maxLengthSplitRetries) {
+                val halves = AiProofreadProtocol.splitChunkInHalf(chunk)
+                if (halves != null) {
+                    lengthSplitRetries += 1
+                    pendingChunks.addFirst(halves[1])
+                    pendingChunks.addFirst(halves[0])
+                    totalChunksPlanned += 1
+                    val splitMsg = if (isLengthLimit || attemptedLengthContinuation) {
+                        "续写后仍受长度上限限制，自动拆分为更小片段重试（共 $totalChunksPlanned 段）…"
+                    } else {
+                        "当前片段返回字数异常偏少或未完整输出，自动拆分为更小片段重试（共 $totalChunksPlanned 段）…"
                     }
+                    onProgress?.invoke(splitMsg)
+                    continue
+                }
+            }
+
+            if (ambiguousContinuationOverlap) {
+                // 续写衔接存在歧义时不再保留本段半截断点，避免下次重试反复卡在同一处
+                if (proofreadParts.isEmpty()) {
+                    clearChunkCheckpoint(book.bookUrl, chapter.url)
+                } else {
+                    saveChunkCheckpoint(
+                        ChunkProgressCheckpoint(
+                            bookUrl = book.bookUrl,
+                            chapterUrl = chapter.url,
+                            originalHash = originalHash,
+                            maxChunkChars = settings.maxChunkChars,
+                            completedParts = proofreadParts.toList(),
+                            remainingPendingChunks = listOf(chunk) + pendingChunks.toList(),
+                            totalChunksPlanned = totalChunksPlanned,
+                            lengthSplitRetries = lengthSplitRetries,
+                            summaries = summaries.toList(),
+                            thinkingParts = thinkingParts.toList(),
+                            runningContext = runningContext,
+                            allCharacters = allCharacters.toList(),
+                            allRelationships = allRelationships.toList(),
+                            allLocations = allLocations.toList(),
+                            allItems = allItems.toList(),
+                            plotParts = plotParts.toList(),
+                        )
+                    )
+                }
+                val segHint = if (totalChunksPlanned > 1) "第 ${index + 1}/$totalChunksPlanned 段" else "当前章节"
+                throw NoStackTraceException("AI 校对断流续写衔接处存在无法判定的重复片段（$segHint），已保留原正文与档案")
+            }
+
+            // 断流续写仍未完整、finish_reason=length、正文块不完整或字数异常骤降时拦截
+            if (AiProofreadProtocol.isLikelyTruncated(chunkText, parsed)) {
+                // 若本段因断流或长度上限已收到有效半截内容，保存段内断点，下次亮屏/重试直接续写剩余部分
+                if (accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS && (!streamEndedCleanly || isLengthLimit)) {
+                    saveChunkCheckpoint(
+                        ChunkProgressCheckpoint(
+                            bookUrl = book.bookUrl,
+                            chapterUrl = chapter.url,
+                            originalHash = originalHash,
+                            maxChunkChars = settings.maxChunkChars,
+                            completedParts = proofreadParts.toList(),
+                            remainingPendingChunks = listOf(chunk) + pendingChunks.toList(),
+                            totalChunksPlanned = totalChunksPlanned,
+                            lengthSplitRetries = lengthSplitRetries,
+                            summaries = summaries.toList(),
+                            thinkingParts = thinkingParts.toList(),
+                            runningContext = runningContext,
+                            allCharacters = allCharacters.toList(),
+                            allRelationships = allRelationships.toList(),
+                            allLocations = allLocations.toList(),
+                            allItems = allItems.toList(),
+                            plotParts = plotParts.toList(),
+                            partialChunkRaw = accumulatedRaw,
+                            partialChunkThinking = accumulatedThinking,
+                            partialChunkFinishReason = lastFinishReason,
+                        )
+                    )
                 }
                 val segHint = if (totalChunksPlanned > 1) "第 ${index + 1}/$totalChunksPlanned 段" else "当前章节"
                 val reason = when {
@@ -344,6 +650,30 @@ object AiProofreadEngine {
                 runningContext = runningContext.merge(parsed.contextDelta, chapter.index)
             }
             completedChunks += 1
+            if (pendingChunks.isNotEmpty()) {
+                saveChunkCheckpoint(
+                    ChunkProgressCheckpoint(
+                        bookUrl = book.bookUrl,
+                        chapterUrl = chapter.url,
+                        originalHash = originalHash,
+                        maxChunkChars = settings.maxChunkChars,
+                        completedParts = proofreadParts.toList(),
+                        remainingPendingChunks = pendingChunks.toList(),
+                        totalChunksPlanned = totalChunksPlanned,
+                        lengthSplitRetries = lengthSplitRetries,
+                        summaries = summaries.toList(),
+                        thinkingParts = thinkingParts.toList(),
+                        runningContext = runningContext,
+                        allCharacters = allCharacters.toList(),
+                        allRelationships = allRelationships.toList(),
+                        allLocations = allLocations.toList(),
+                        allItems = allItems.toList(),
+                        plotParts = plotParts.toList(),
+                    )
+                )
+            } else {
+                clearChunkCheckpoint(book.bookUrl, chapter.url)
+            }
         }
 
         val combinedContent = AiProofreadProtocol.joinProofreadChunks(proofreadParts)
@@ -408,11 +738,18 @@ object AiProofreadEngine {
         forceOverwrite: Boolean = false,
     ): ApplyResultStatus {
         val currentChapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapter.index)
-        val currentRaw = currentChapter?.let { BookHelp.getContent(book, it) }
+        // 无论是否强制覆盖，只要当前索引章节已不存在或 URL 与请求时不同，均必须停止写回
+        if (currentChapter == null ||
+            (expectedChapterUrl != null && expectedChapterUrl != currentChapter.url) ||
+            currentChapter.url != chapter.url
+        ) {
+            return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
+        }
+        val currentRaw = BookHelp.getContent(book, currentChapter)
         if (!forceOverwrite) {
             val conflict = detectWriteConflict(
                 expectedChapterUrl = expectedChapterUrl,
-                currentChapterUrl = currentChapter?.url,
+                currentChapterUrl = currentChapter.url,
                 expectedSourceRaw = expectedSourceRaw,
                 currentRaw = currentRaw,
             )
@@ -420,9 +757,9 @@ object AiProofreadEngine {
                 return conflict
             }
         }
-        val targetChapter = currentChapter ?: chapter
+        val targetChapter = currentChapter
         val backupSource = currentRaw ?: expectedSourceRaw
-        if (!backupSource.isNullOrEmpty() && backupSource.trim() != proofreadContent.trim()) {
+        if (!backupSource.isNullOrEmpty() && backupSource != proofreadContent) {
             // 写回前必须确认原文备份（绑定 chapterUrl）已可靠落盘且可读，失败则中止写回
             val backedUp = BookOriginalBackupStore.saveBackup(
                 bookUrl = book.bookUrl,
@@ -455,6 +792,7 @@ object AiProofreadEngine {
         BookHelp.saveText(book, chapter, original)
         BookContextMemoryStore.markChapterRestored(book.bookUrl, chapter.index, book.name)
         BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index)
+        clearChunkCheckpoint(book.bookUrl, chapter.url)
         AiProofreadTaskManager.cancel(book.bookUrl, chapter.index)
         return true
     }
@@ -513,12 +851,10 @@ object AiProofreadEngine {
         expectedSourceRaw: String?,
         currentRaw: String?,
     ): ApplyResultStatus {
-        if (expectedChapterUrl != null && expectedChapterUrl != currentChapterUrl) {
+        if (currentChapterUrl == null || (expectedChapterUrl != null && expectedChapterUrl != currentChapterUrl)) {
             return ApplyResultStatus.CONFLICT_CHAPTER_CHANGED
         }
-        if (expectedSourceRaw != null &&
-            (currentRaw == null || currentRaw.trim() != expectedSourceRaw.trim())
-        ) {
+        if (expectedSourceRaw != null && (currentRaw == null || currentRaw != expectedSourceRaw)) {
             return ApplyResultStatus.CONFLICT_CONTENT_CHANGED
         }
         return ApplyResultStatus.APPLIED

@@ -350,6 +350,8 @@ object PreferKey {
     const val aiProofreadIncludeBookMemo = "aiProofreadIncludeBookMemo"
     const val aiProofreadConsentVersion = "aiProofreadConsentVersion"
     const val aiProofreadCustomPrompt = "aiProofreadCustomPrompt"
+    const val aiProofreadMaxChunkChars = "aiProofreadMaxChunkChars"
+    const val aiProofreadExperimentalPatchMode = "aiProofreadExperimentalPatchMode"
     const val readPaddingLargeControls = "readPaddingLargeControls"
     const val showBookMemo = "showBookMemo"
     const val wallpaperColorBackup = "wallpaperColorBackup"

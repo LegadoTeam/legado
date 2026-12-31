@@ -272,6 +272,9 @@ object BookHelp {
             if (saved) {
                 //saveImages(bookSource, book, bookChapter, content)
                 postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
+                if (content.isNotEmpty()) {
+                    io.legado.app.help.ai.AiProofreadTaskManager.onChapterCached(book, bookChapter)
+                }
             }
             saved
         } catch (e: Exception) {

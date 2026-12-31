@@ -22,6 +22,14 @@ data class ProofreadChunk(
 )
 
 /**
+ * 断流续写拼接结果：若首尾出现无法可靠判定的重复片段，标记 [hasAmbiguousOverlap] 交由上层中止自动覆盖。
+ */
+data class ContinuationMergeResult(
+    val merged: String,
+    val hasAmbiguousOverlap: Boolean = false,
+)
+
+/**
  * AI 单次校对解析结果。
  */
 data class ParsedProofreadResponse(
@@ -34,17 +42,52 @@ data class ParsedProofreadResponse(
 )
 
 /**
+ * 实验性补丁模式下的单段落记录，保留该段前原有的精确换行分隔符。
+ */
+data class NumberedParagraph(
+    val index: Int,
+    val text: String,
+    val separatorBefore: String,
+)
+
+/**
+ * 按段落编号拆分后的文档结构，保证零修改还原时与原文逐字一致（含首尾空白与空行）。
+ */
+data class NumberedParagraphDocument(
+    val paragraphs: List<NumberedParagraph>,
+    val trailingSeparator: String,
+)
+
+/**
+ * 实验性补丁模式的解析与本地应用结果。
+ */
+data class PatchApplyResult(
+    val success: Boolean,
+    val content: String = "",
+    val changeSummary: String = "",
+    val contextDelta: BookContextDelta = BookContextDelta(),
+    val thinkingContent: String = "",
+    val appliedEditCount: Int = 0,
+    val reordered: Boolean = false,
+    val errorReason: String = "",
+)
+
+/**
  * AI 校对协议工具：负责 URL 规范化、提示词构建、长章分段与结构化响应解析。
  * 纯 Kotlin 实现，不依赖 Android 运行时，便于单元测试覆盖。
  */
 object AiProofreadProtocol {
     const val CONTENT_START = "<<<PROOFREAD_CONTENT>>>"
     const val CONTENT_END = "<<<END_PROOFREAD_CONTENT>>>"
+    const val PATCH_START = "<<<PATCH_JSON>>>"
+    const val PATCH_END = "<<<END_PATCH_JSON>>>"
     const val SUMMARY_START = "<<<CHANGE_SUMMARY>>>"
     const val SUMMARY_END = "<<<END_CHANGE_SUMMARY>>>"
     const val CONTEXT_START = "<<<CONTEXT_UPDATE>>>"
     const val CONTEXT_END = "<<<END_CONTEXT_UPDATE>>>"
-    const val DEFAULT_MAX_CHUNK_CHARS = 2200
+    const val DEFAULT_MAX_CHUNK_CHARS = 4000
+    const val CHUNK_TAIL_TOLERANCE_RATIO = 0.15
+    const val MAX_CHUNK_TAIL_TOLERANCE_CHARS = 600
 
     private val gson = Gson()
     private val thinkBlockRegex = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
@@ -177,8 +220,8 @@ object AiProofreadProtocol {
 
         sb.appendLine()
         sb.appendLine("=== 待校对的当前章节正文 ===")
-        sb.appendLine(chapterContent.trim())
-        return sb.toString().trim()
+        sb.append(chapterContent)
+        return sb.toString()
     }
 
     /**
@@ -224,9 +267,10 @@ object AiProofreadProtocol {
             .distinct()
             .joinToString("\n\n")
 
-        val cleaned = thinkBlockRegex.replace(rawResponse, "").trim()
+        val cleanedRaw = thinkBlockRegex.replace(rawResponse, "")
+        val cleanedTrimmed = cleanedRaw.trim()
         val lengthCut = finishReason.equals("length", ignoreCase = true)
-        if (cleaned.isEmpty()) {
+        if (cleanedTrimmed.isEmpty()) {
             return ParsedProofreadResponse(
                 proofreadContent = fallbackOriginal,
                 changeSummary = "",
@@ -236,16 +280,20 @@ object AiProofreadProtocol {
             )
         }
 
-        val hasContentStart = cleaned.contains(CONTENT_START)
-        val hasContentEnd = cleaned.contains(CONTENT_END)
-        val extractedContent = extractBlock(cleaned, CONTENT_START, CONTENT_END)
-        val extractedSummary = extractBlock(cleaned, SUMMARY_START, SUMMARY_END).orEmpty().trim()
-        val extractedContextJson = extractBlock(cleaned, CONTEXT_START, CONTEXT_END).orEmpty().trim()
+        val hasContentStart = cleanedRaw.contains(CONTENT_START)
+        val hasContentEnd = cleanedRaw.contains(CONTENT_END)
+        val extractedContent = extractBlock(cleanedRaw, CONTENT_START, CONTENT_END)
+        val extractedSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END).orEmpty().trim()
+        val extractedContextJson = extractBlock(cleanedRaw, CONTEXT_START, CONTEXT_END).orEmpty().trim()
 
         val emptyMarkedContent = hasContentStart && extractedContent.isNullOrBlank()
         val finalContent = when {
-            hasContentStart -> extractedContent.orEmpty().trim()
-            else -> stripCodeFence(cleaned).ifBlank { fallbackOriginal }
+            hasContentStart -> if (emptyMarkedContent) {
+                ""
+            } else {
+                stripFramingNewlines(extractedContent.orEmpty(), hasContentEnd)
+            }
+            else -> stripCodeFence(cleanedTrimmed).ifBlank { fallbackOriginal }
         }
 
         val incompleteMarkers = (hasContentStart && !hasContentEnd) || (!hasContentStart && hasContentEnd)
@@ -279,6 +327,25 @@ object AiProofreadProtocol {
                 text.substring(bodyStart)
             }
         }
+    }
+
+    /**
+     * 仅剥离协议标记紧邻的至多一层外框换行，完整保留正文段首全角空格、缩进及末尾原有换行。
+     */
+    private fun stripFramingNewlines(raw: String, hasEndMarker: Boolean): String {
+        var result = when {
+            raw.startsWith("\r\n") -> raw.substring(2)
+            raw.startsWith("\n") -> raw.substring(1)
+            else -> raw
+        }
+        if (hasEndMarker) {
+            result = when {
+                result.endsWith("\r\n") -> result.substring(0, result.length - 2)
+                result.endsWith("\n") -> result.substring(0, result.length - 1)
+                else -> result
+            }
+        }
+        return result
     }
 
     internal fun parseContextDelta(rawJson: String): BookContextDelta {
@@ -318,14 +385,28 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 当单章字数超过单次安全输出上限（默认 2200 字）时，优先按段落换行、其次按句末标点拆分，
+     * 当单章字数超过单次安全输出上限（默认 4000 字）时，优先按段落换行、其次按句末标点拆分，
      * 严格避开 UTF-16 代理对边界并记录每处切点的原始分隔符，避免超长单段拆分丢字或凭空多出换行。
+     * 开启 [allowSoftTolerance] 时：
+     * 1. 剩余字数超出上限不超过 15%（最多 600 字，如 4000 上限下 ≤ 4600 字）时合并整发，避免切出短尾巴；
+     * 2. 必须拆分时按所需段数尽量均分，避免前重后轻。
      */
     fun splitChapterIntoProofreadChunks(
         content: String,
         maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
+        allowSoftTolerance: Boolean = true,
     ): List<ProofreadChunk> {
-        if (content.length <= maxChunkChars) {
+        if (maxChunkChars <= 0 || content.length <= maxChunkChars) {
+            return listOf(ProofreadChunk(content = content, separatorBefore = ""))
+        }
+        val tailTolerance = if (allowSoftTolerance) {
+            (maxChunkChars * CHUNK_TAIL_TOLERANCE_RATIO).toInt()
+                .coerceIn(0, MAX_CHUNK_TAIL_TOLERANCE_CHARS)
+        } else {
+            0
+        }
+        val softLimit = maxChunkChars + tailTolerance
+        if (content.length <= softLimit) {
             return listOf(ProofreadChunk(content = content, separatorBefore = ""))
         }
         val chunks = ArrayList<ProofreadChunk>()
@@ -334,13 +415,20 @@ object AiProofreadProtocol {
         var pendingSeparator = ""
         while (start < len) {
             val remaining = len - start
-            if (remaining <= maxChunkChars) {
+            if (remaining <= softLimit) {
                 chunks.add(ProofreadChunk(content.substring(start), pendingSeparator))
                 break
             }
-            val rawLimit = (start + maxChunkChars).coerceAtMost(len)
+            val targetLimit = if (allowSoftTolerance) {
+                val chunksNeeded = ((remaining + maxChunkChars - 1) / maxChunkChars).coerceAtLeast(2)
+                val balancedTarget = (remaining + chunksNeeded - 1) / chunksNeeded
+                balancedTarget.coerceIn((maxChunkChars / 2).coerceAtLeast(1), maxChunkChars)
+            } else {
+                maxChunkChars
+            }
+            val rawLimit = (start + targetLimit).coerceAtMost(len)
             val safeLimit = adjustCutForSurrogatePair(content, rawLimit, start)
-            val minCut = start + (maxChunkChars / 2)
+            val minCut = start + (targetLimit / 2)
             val (pieceEnd, nextSeparator, nextStart) = findBestSplitPoint(content, start, minCut, safeLimit)
             chunks.add(ProofreadChunk(content.substring(start, pieceEnd), pendingSeparator))
             pendingSeparator = nextSeparator
@@ -365,7 +453,8 @@ object AiProofreadProtocol {
     fun splitChapterIntoChunks(
         content: String,
         maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
-    ): List<String> = splitChapterIntoProofreadChunks(content, maxChunkChars).map { it.content }
+        allowSoftTolerance: Boolean = true,
+    ): List<String> = splitChapterIntoProofreadChunks(content, maxChunkChars, allowSoftTolerance).map { it.content }
 
     /**
      * 当长段（> [minChunkChars] 字）触发 finish_reason=length 时，避开 UTF-16 代理对二分拆小重试，
@@ -428,6 +517,20 @@ object AiProofreadProtocol {
         safeLimit: Int,
     ): SplitPoint {
         val effectiveMin = minCut.coerceIn(start + 1, safeLimit)
+        // 0. 若上限切点恰好紧贴段落换行（如 2200 字后紧跟 \n　　），直接以该换行作为边界分隔符
+        if (safeLimit > start && safeLimit < text.length && (text[safeLimit] == '\n' || text[safeLimit] == '\r')) {
+            var sepEnd = safeLimit
+            while (sepEnd < text.length && (text[sepEnd] == '\r' || text[sepEnd] == '\n')) {
+                sepEnd++
+            }
+            if (sepEnd < text.length) {
+                return SplitPoint(
+                    pieceEnd = safeLimit,
+                    separator = text.substring(safeLimit, sepEnd),
+                    nextStart = sepEnd,
+                )
+            }
+        }
         // 1. 优先在段落换行处切分，并记录完整的连续换行作为分隔符
         for (i in safeLimit downTo effectiveMin) {
             if (text[i - 1] == '\n') {
@@ -601,6 +704,7 @@ object AiProofreadProtocol {
     fun buildContinueUserPrompt(
         partialResponse: String,
         requireContextBlock: Boolean,
+        isLengthLimit: Boolean = false,
     ): String {
         val tailAnchor = partialResponse.takeLast(120)
         val closingMarkers = buildString {
@@ -616,8 +720,13 @@ object AiProofreadProtocol {
                 append(CONTEXT_END)
             }
         }
+        val reasonLine = if (isLengthLimit) {
+            "上一段输出因达到单次输出长度上限（finish_reason=length）在以下位置截断："
+        } else {
+            "上一段输出因网络连接中断在以下位置戛然而止："
+        }
         return buildString {
-            appendLine("上一段输出因网络连接中断在以下位置戛然而止：")
+            appendLine(reasonLine)
             appendLine("```")
             appendLine(tailAnchor)
             appendLine("```")
@@ -628,11 +737,18 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 拼接断流前已接收内容与续写内容，自动去除模型续写开头可能重复输出的区块头或尾部重叠片段。
+     * 拼接断流前已接收内容与续写内容，仅安全剥离重复的协议起始标记；
+     * 若正文首尾出现相同片段：
+     * - 若原文中本身就存在成对重复（`overlap + overlap`），保留完整拼接不误删；
+     * - 否则无法可靠判定是模型重复输出还是正文固有叠词，标记 [ContinuationMergeResult.hasAmbiguousOverlap] 由上层保留原文并中止自动覆盖。
      */
-    fun mergeStreamContinuation(existing: String, continuation: String): String {
-        if (existing.isEmpty()) return continuation
-        if (continuation.isEmpty()) return existing
+    fun mergeStreamContinuationChecked(
+        existing: String,
+        continuation: String,
+        originalChunk: String? = null,
+    ): ContinuationMergeResult {
+        if (existing.isEmpty()) return ContinuationMergeResult(continuation)
+        if (continuation.isEmpty()) return ContinuationMergeResult(existing)
 
         var next = continuation
         if (existing.contains(CONTENT_START)) {
@@ -641,24 +757,367 @@ object AiProofreadProtocol {
                 next = trimmedNext.removePrefix(CONTENT_START).removePrefix("\r\n").removePrefix("\n")
             }
         }
-        if (next.isEmpty()) return existing
+        if (next.isEmpty()) return ContinuationMergeResult(existing)
 
+        val overlap = findBoundaryOverlap(existing, next)
+        if (overlap != null) {
+            val isLegitimateDoubledInOriginal = originalChunk != null &&
+                originalChunk.contains(overlap + overlap)
+            return ContinuationMergeResult(
+                merged = existing + next,
+                hasAmbiguousOverlap = !isLegitimateDoubledInOriginal,
+            )
+        }
+        return ContinuationMergeResult(merged = existing + next, hasAmbiguousOverlap = false)
+    }
+
+    fun mergeStreamContinuation(
+        existing: String,
+        continuation: String,
+        originalChunk: String? = null,
+    ): String = mergeStreamContinuationChecked(existing, continuation, originalChunk).merged
+
+    private fun findBoundaryOverlap(existing: String, next: String): String? {
         val maxOverlap = minOf(existing.length, next.length, 160)
         for (len in maxOverlap downTo 4) {
-            if (existing.endsWith(next.substring(0, len))) {
-                return existing + next.substring(len)
+            val candidate = next.substring(0, len)
+            if (existing.endsWith(candidate)) {
+                return candidate
             }
         }
-
         val existingTrimEnd = existing.trimEnd()
         val nextTrimStart = next.trimStart('\r', '\n', ' ', '\t')
         val maxTrimmedOverlap = minOf(existingTrimEnd.length, nextTrimStart.length, 160)
         for (len in maxTrimmedOverlap downTo 4) {
-            if (existingTrimEnd.endsWith(nextTrimStart.substring(0, len))) {
-                return existingTrimEnd + nextTrimStart.substring(len)
+            val candidate = nextTrimStart.substring(0, len)
+            if (existingTrimEnd.endsWith(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    /**
+     * 将章节原文拆分为带编号的非空段落，并精确记录每段前后的换行分隔符，
+     * 确保无修改还原时与原文逐字一致（保留段首缩进、空行与末尾换行）。
+     */
+    fun splitIntoNumberedParagraphs(content: String): NumberedParagraphDocument {
+        val paragraphs = ArrayList<NumberedParagraph>()
+        val len = content.length
+        var pos = 0
+        val sepBuf = StringBuilder()
+        while (pos < len) {
+            var lineEnd = pos
+            while (lineEnd < len && content[lineEnd] != '\n' && content[lineEnd] != '\r') {
+                lineEnd++
+            }
+            val lineText = content.substring(pos, lineEnd)
+            var nlEnd = lineEnd
+            if (nlEnd < len && content[nlEnd] == '\r') nlEnd++
+            if (nlEnd < len && content[nlEnd] == '\n') nlEnd++
+            val lineBreak = content.substring(lineEnd, nlEnd)
+
+            if (lineText.isNotEmpty()) {
+                paragraphs.add(
+                    NumberedParagraph(
+                        index = paragraphs.size,
+                        text = lineText,
+                        separatorBefore = sepBuf.toString(),
+                    )
+                )
+                sepBuf.setLength(0)
+                sepBuf.append(lineBreak)
+            } else {
+                sepBuf.append(lineBreak)
+            }
+            pos = nlEnd
+        }
+        return NumberedParagraphDocument(
+            paragraphs = paragraphs,
+            trailingSeparator = sepBuf.toString(),
+        )
+    }
+
+    /**
+     * 实验性局部补丁与段落纠序模式系统提示词：仅输出 JSON 补丁，不整章复述原文。
+     */
+    fun buildPatchSystemPrompt(
+        customPrompt: String = "",
+        includeContextExtraction: Boolean = true,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("你是一位专业的中文网络小说与出版级文本校对编辑（当前为实验性局部补丁模式）。")
+        sb.appendLine("输入正文已按非空段落从 [0] 开始编号。请不要整章复述原文，仅输出需要修改的局部替换与（仅在确实错序时的）段落重排。")
+        sb.appendLine()
+        sb.appendLine("校对原则：")
+        sb.appendLine("1. 忠于原文：只修正明显的错别字、漏字/多字、标点错误、明显语病、人名/称谓前后不一致，以及爬取导致的乱码或段落顺序错乱；禁止改写文风、扩写或删减剧情。")
+        sb.appendLine("2. 精确定位：每条修改必须给出原始段落编号 p、原文中唯一出现的精确子串 find（尽量带 2~6 字上下文避免同段多处匹配）和替换文本 replace。")
+        sb.appendLine("3. 段落纠序：仅当章节段落明显错乱时才输出 order 数组；order 必须是 0 到 N-1 的完整排列，不得遗漏或重复编号。顺序正常时省略 order 或输出 null。")
+        sb.appendLine("4. edits 中的 p 始终指向重排前的原始段落编号；若整章无需修改，输出 \"edits\":[]。")
+        if (customPrompt.isNotBlank()) {
+            sb.appendLine("5. 读者补充校对要求：${customPrompt.trim()}")
+        }
+        sb.appendLine()
+        sb.appendLine("严格按照以下区块标记输出（禁止输出 Markdown 代码块包裹标记）：")
+        sb.appendLine(PATCH_START)
+        sb.appendLine("{\"order\":null,\"edits\":[{\"p\":0,\"find\":\"原文错字片段\",\"replace\":\"修正后片段\"}]}")
+        sb.appendLine(PATCH_END)
+        sb.appendLine(SUMMARY_START)
+        sb.appendLine("逐条简要列出本次修改；若未作修改请写“无明显错漏，未作修改”。")
+        sb.appendLine(SUMMARY_END)
+        if (includeContextExtraction) {
+            sb.appendLine(CONTEXT_START)
+            sb.appendLine("{\"characters\":[],\"relationships\":[],\"locations\":[],\"items\":[],\"plotSummary\":\"\"}")
+            sb.appendLine(CONTEXT_END)
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * 实验性局部补丁模式用户提示词：按 [0] [1] ... 编号展示待校对段落。
+     */
+    fun buildPatchUserPrompt(
+        bookName: String,
+        author: String,
+        chapterTitle: String,
+        chapterContent: String,
+        existingContext: BookProofreadContext?,
+        bookMemo: String?,
+        previousChapters: List<PreviousChapterExcerpt>,
+    ): String {
+        val doc = splitIntoNumberedParagraphs(chapterContent)
+        val sb = StringBuilder()
+        sb.appendLine("书名：$bookName")
+        if (author.isNotBlank()) { sb.appendLine("作者：$author") }
+        sb.appendLine("当前章节：$chapterTitle（共 ${doc.paragraphs.size} 段，编号 0~${(doc.paragraphs.size - 1).coerceAtLeast(0)}）")
+
+        val contextBlock = existingContext?.toPromptTextForChapter(chapterContent).orEmpty()
+        if (contextBlock.isNotBlank()) {
+            sb.appendLine()
+            sb.appendLine("=== 本书已积累的前文档案（人物/关系/地点/物品/剧情） ===")
+            sb.appendLine(contextBlock)
+        }
+
+        if (!bookMemo.isNullOrBlank()) {
+            sb.appendLine()
+            sb.appendLine("=== 读者书籍备忘录 ===")
+            sb.appendLine(bookMemo.trim().take(1500))
+        }
+
+        if (previousChapters.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("=== 紧邻前文内容参考（仅作上下文参考，勿输出到补丁中） ===")
+            previousChapters.forEach { prev ->
+                sb.appendLine("--- ${prev.title} ---")
+                sb.appendLine(prev.content.trim())
             }
         }
 
-        return existing + next
+        sb.appendLine()
+        sb.appendLine("=== 待校对的当前章节（按段落编号） ===")
+        doc.paragraphs.forEach { p ->
+            sb.append('[').append(p.index).append("] ").appendLine(p.text)
+        }
+        return sb.toString().trimEnd()
+    }
+
+    /**
+     * 严格解析并应用实验性补丁响应；任何格式错误、索引越界、非完整排列或片段无法唯一匹配都返回失败，
+     * 供引擎自动无损回退到标准全文校对模式。
+     */
+    fun parseAndApplyPatchResponse(
+        rawResponse: String,
+        originalContent: String,
+        extraThinking: String = "",
+        finishReason: String? = null,
+        streamEndedCleanly: Boolean = true,
+    ): PatchApplyResult {
+        val inlineThinking = thinkBlockRegex.findAll(rawResponse)
+            .map { match ->
+                match.value
+                    .replace(Regex("^</?think>", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("</think>$", RegexOption.IGNORE_CASE), "")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        val combinedThinking = listOf(extraThinking.trim(), inlineThinking)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString("\n\n")
+
+        if (!streamEndedCleanly || finishReason.equals("length", ignoreCase = true)) {
+            return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = if (finishReason.equals("length", ignoreCase = true)) "输出触发长度上限" else "流式响应中断",
+            )
+        }
+
+        val cleanedRaw = thinkBlockRegex.replace(rawResponse, "")
+        if (!cleanedRaw.contains(PATCH_START) || !cleanedRaw.contains(PATCH_END)) {
+            return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = "缺少补丁起止标记",
+            )
+        }
+        val patchJsonRaw = extractBlock(cleanedRaw, PATCH_START, PATCH_END).orEmpty().trim()
+        val patchJson = stripCodeFence(patchJsonRaw)
+        if (patchJson.isBlank()) {
+            return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = "补丁内容为空",
+            )
+        }
+
+        val obj = runCatching { gson.fromJson(patchJson, JsonObject::class.java) }.getOrNull()
+            ?: return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = "补丁 JSON 解析失败",
+            )
+
+        val doc = splitIntoNumberedParagraphs(originalContent)
+        val paragraphCount = doc.paragraphs.size
+        if (paragraphCount == 0) {
+            return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = "章节无可编号段落",
+            )
+        }
+
+        val updatedTexts = doc.paragraphs.map { it.text }.toMutableList()
+        var appliedEditCount = 0
+        val editsElem = obj.get("edits")
+        if (editsElem != null && !editsElem.isJsonNull) {
+            if (!editsElem.isJsonArray) {
+                return PatchApplyResult(
+                    success = false,
+                    thinkingContent = combinedThinking,
+                    errorReason = "edits 字段不是数组",
+                )
+            }
+            for (item in editsElem.asJsonArray) {
+                if (!item.isJsonObject) {
+                    return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "edits 条目格式非法",
+                    )
+                }
+                val editObj = item.asJsonObject
+                val pIndex = runCatching { editObj.get("p")?.asInt }.getOrNull()
+                    ?: return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "缺少段落编号 p",
+                    )
+                if (pIndex !in 0 until paragraphCount) {
+                    return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "段落编号 $pIndex 越界",
+                    )
+                }
+                val find = runCatching { editObj.get("find")?.asString }.getOrNull().orEmpty()
+                val replace = runCatching { editObj.get("replace")?.asString }.getOrNull()
+                    ?: return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "缺少 replace 字段",
+                    )
+                if (find.isEmpty()) {
+                    return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "第 $pIndex 段 find 为空",
+                    )
+                }
+                val currentPara = updatedTexts[pIndex]
+                val firstIdx = currentPara.indexOf(find)
+                if (firstIdx < 0) {
+                    return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "第 $pIndex 段未找到匹配原文",
+                    )
+                }
+                val secondIdx = currentPara.indexOf(find, firstIdx + 1)
+                if (secondIdx >= 0) {
+                    return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "第 $pIndex 段存在多处匹配，无法唯一替换",
+                    )
+                }
+                updatedTexts[pIndex] = currentPara.substring(0, firstIdx) + replace + currentPara.substring(firstIdx + find.length)
+                appliedEditCount += 1
+            }
+        }
+
+        var finalOrder = (0 until paragraphCount).toList()
+        var reordered = false
+        val orderElem = obj.get("order")
+        if (orderElem != null && !orderElem.isJsonNull) {
+            if (!orderElem.isJsonArray) {
+                return PatchApplyResult(
+                    success = false,
+                    thinkingContent = combinedThinking,
+                    errorReason = "order 字段不是数组",
+                )
+            }
+            val parsedOrder = ArrayList<Int>(paragraphCount)
+            for (el in orderElem.asJsonArray) {
+                val idx = runCatching { el.asInt }.getOrNull()
+                    ?: return PatchApplyResult(
+                        success = false,
+                        thinkingContent = combinedThinking,
+                        errorReason = "order 包含非整数索引",
+                    )
+                parsedOrder.add(idx)
+            }
+            if (parsedOrder.size != paragraphCount || parsedOrder.toSet().size != paragraphCount ||
+                parsedOrder.any { it !in 0 until paragraphCount }
+            ) {
+                return PatchApplyResult(
+                    success = false,
+                    thinkingContent = combinedThinking,
+                    errorReason = "order 不是 0..${paragraphCount - 1} 的完整排列",
+                )
+            }
+            reordered = parsedOrder != finalOrder
+            finalOrder = parsedOrder
+        }
+
+        val rebuilt = buildString(originalContent.length + 64) {
+            finalOrder.forEachIndexed { slot, origIndex ->
+                append(doc.paragraphs[slot].separatorBefore)
+                append(updatedTexts[origIndex])
+            }
+            append(doc.trailingSeparator)
+        }
+        if (rebuilt.isBlank() || (originalContent.length >= 200 && rebuilt.length < (originalContent.length * 0.5).toInt())) {
+            return PatchApplyResult(
+                success = false,
+                thinkingContent = combinedThinking,
+                errorReason = "应用补丁后正文字数异常骤降",
+            )
+        }
+
+        val extractedSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END).orEmpty().trim()
+        val extractedContextJson = extractBlock(cleanedRaw, CONTEXT_START, CONTEXT_END).orEmpty().trim()
+        val delta = parseContextDelta(extractedContextJson)
+        return PatchApplyResult(
+            success = true,
+            content = rebuilt,
+            changeSummary = extractedSummary,
+            contextDelta = delta,
+            thinkingContent = combinedThinking,
+            appliedEditCount = appliedEditCount,
+            reordered = reordered,
+        )
     }
 }

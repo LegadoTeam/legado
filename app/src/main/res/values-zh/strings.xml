@@ -74,8 +74,10 @@
     <string name="ai_proofread_failed">校对失败：%1$s</string>
     <string name="ai_proofread_empty_result">校对结果不能为空</string>
     <string name="ai_proofread_applied">已应用校对结果并刷新阅读页</string>
-    <string name="ai_proofread_auto_done_toast">后台 AI 校对完成：%1$s</string>
-    <string name="ai_proofread_bg_ready_toast">后台 AI 校对已完成，打开“AI 校对”可查看并应用：%1$s</string>
+    <string name="ai_proofread_auto_done_toast">AI 校对已完成并自动应用：%1$s</string>
+    <string name="ai_proofread_bg_ready_toast">AI 校对已完成，打开“AI 校对”可查看并应用：%1$s</string>
+    <string name="ai_proofread_failed_toast">AI 校对失败（%1$s）：%2$s</string>
+    <string name="ai_proofread_bg_failed_toast">后续章 AI 校对失败（%1$s）：%2$s</string>
     <string name="ai_proofread_tab_result">校对结果</string>
     <string name="ai_proofread_tab_summary">修改说明</string>
     <string name="ai_proofread_tab_thinking">AI 思考</string>
@@ -100,12 +102,19 @@
     <string name="ai_proofread_restored_original">已还原校对前的章节原文并刷新阅读页</string>
     <string name="ai_proofread_no_original_backup">本章暂无可还原的校对前原文备份</string>
     <string name="ai_proofread_backup_failed">原文备份保存失败，已中止写回并保留原正文</string>
+    <string name="ai_proofread_chapter_changed_cannot_apply">当前位置的章节已更换或不存在，已停止写回以防覆盖其他章节</string>
     <string name="ai_proofread_confirm_enable_title">开启前确认：%1$s</string>
     <string name="ai_proofread_confirm_enable_ok">确认开启</string>
-    <string name="ai_proofread_confirm_enable_msg">发往服务：%1$s（%2$s）\n处理章节：%3$s\n附带内容：%4$s\n费用与备份提示：请求将发往您配置的 AI 接口，可能按 Token 产生 API 费用；长章会按分段发送，若触发长度上限每章最多自动拆分重试 4 次（每次拆分增加 2 次调用），断流最多续写 2 次。写入校对结果前，会在本机保存当前正文（含手工修改）以便断网直接还原。</string>
-    <string name="ai_proofread_chapters_bg">阅读切章时自动校对当前章并预校对下一章（已校对章节自动跳过）</string>
-    <string name="ai_proofread_chapters_manual">仅处理您手动发起校对的章节（若同时开启后台校对，也包含后台预校对章节）</string>
-    <string name="ai_proofread_chapters_auto_apply">校对完成后自动写回本机章节缓存（写回前会自动在本机备份原文，可离线还原）</string>
+    <string name="ai_proofread_confirm_bg_msg">开启后，阅读切章时会自动将当前章与下一章发往 %1$s（%2$s）进行校对（已校对章节自动跳过）。\n\n当前发送范围：%3$s\n分片策略：%4$s\n\n费用提示：后台请求会按 Token 消耗 API 额度；若触发输出长度上限，每章会优先尝试最多 2 次续写，仍不足时最多二分拆小重试 4 次（每次拆分增加 2 次调用），断流最多续写 2 次。</string>
+    <string name="ai_proofread_confirm_auto_apply_msg">开启后，校对完成会自动将结果写回本机章节缓存并刷新阅读页，无需手动点击应用。\n\n安全保护：\n1. 写回前会先在本机可靠备份当前原文（含您的手工修改，并与章节链接绑定），支持断网一键还原；\n2. 若校对期间章节正文已变化、被手工编辑或已换源，会自动跳过写回并保留现状。</string>
+    <string name="ai_proofread_confirm_context_msg">开启后，每次校对除当前章正文外，还会向 %1$s（%2$s）附带额外的上下文信息，以提升人名、专有名词与情节连贯性。\n\n当前附带范围：%3$s\n\n注意：附带上下文会增加输入 Token 消耗，并将所选前文/档案/备忘录一并发送至上述接口。</string>
+    <string name="ai_proofread_confirm_memo_msg">开启后，您为当前书籍编写的个人备忘录内容将随校对请求一并发往 %1$s（%2$s），供 AI 参考。\n\n注意：请确认书籍备忘录中不包含不愿发往外部接口的个人隐私信息。</string>
+    <string name="ai_proofread_confirm_patch_msg">实验模式会为章节段落编号，仅要求 AI（%1$s / %2$s）返回 JSON 局部替换补丁与段落重排顺序，不再整章复述原文。\n\n优势：大幅节省输出 Token 与耗时，并支持修复整章段落顺序错乱。\n说明：对模型的指令遵循与 JSON 格式能力要求较高；若返回格式异常、索引越界或原文片段无法唯一匹配，将自动无损回退到标准全文校对模式（回退时会额外产生 1 次请求）。</string>
+    <string name="ai_proofread_max_chunk_chars">单次发送字数上限（默认 4000，填 0 整章不拆分）</string>
+    <string name="ai_proofread_chunk_strategy_whole">整章发送（不预拆分）</string>
+    <string name="ai_proofread_chunk_strategy_split">超过 %1$d 字时按段拆分</string>
+    <string name="ai_proofread_experimental_patch_title">实验模式：局部补丁与段落纠序</string>
+    <string name="ai_proofread_experimental_patch_desc">仅返回 JSON 修改补丁与段落重排索引，大幅省 Token；校验失败时自动回退全文校对</string>
     <!--App-->
     <string name="app_name">阅读</string>
     <string name="app_name_a">阅读·A</string>

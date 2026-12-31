@@ -906,6 +906,9 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
+        ReadBook.book?.bookUrl?.let { bookUrl ->
+            io.legado.app.help.ai.AiProofreadTaskManager.onReaderResumed(bookUrl, ReadBook.durChapterIndex)
+        }
         updateParagraphMode()
         if (paragraphModeActive) {
             paragraphReaderSession = newParagraphReaderSession()

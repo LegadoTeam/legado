@@ -1105,6 +1105,9 @@ object ReadBook : CoroutineScope by MainScope() {
                 callBack?.upContent()
             }
             loadContent(durChapterIndex.plus(1), upContent, false)
+            book?.bookUrl?.let {
+                io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(it, durChapterIndex)
+            }
             saveRead()
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
@@ -1152,6 +1155,9 @@ object ReadBook : CoroutineScope by MainScope() {
             }
             if (session !== readerSession) return false
             loadContent(durChapterIndex.plus(1), upContent, false)
+            book?.bookUrl?.let {
+                io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(it, durChapterIndex)
+            }
             saveRead()
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
@@ -1190,6 +1196,9 @@ object ReadBook : CoroutineScope by MainScope() {
                 callBack?.upContent()
             }
             loadContent(durChapterIndex.minus(1), upContent, false)
+            book?.bookUrl?.let {
+                io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(it, durChapterIndex)
+            }
             saveRead()
             callBack?.upMenuView()
             curPageChanged(
@@ -1847,10 +1856,10 @@ object ReadBook : CoroutineScope by MainScope() {
             }
 
             publishTextChapterReady(book, textChapter, contentToken)
-            if (!content.failed && chapter.index == durChapterIndex) {
+            if (!content.failed && (chapter.index == durChapterIndex || chapter.index == durChapterIndex + 1)) {
                 io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(
                     book.bookUrl,
-                    chapter.index,
+                    durChapterIndex,
                 )
             }
             return@async
@@ -1983,6 +1992,12 @@ object ReadBook : CoroutineScope by MainScope() {
                 }
             }
             publishTextChapterReady(book, textChapter, contentToken)
+            if (!content.failed && (chapter.index == durChapterIndex || chapter.index == durChapterIndex + 1)) {
+                io.legado.app.help.ai.AiProofreadTaskManager.scheduleBackgroundProofread(
+                    book.bookUrl,
+                    durChapterIndex,
+                )
+            }
         }.onFailure {
             if (it is CancellationException) {
                 return@onFailure

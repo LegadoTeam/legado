@@ -68,21 +68,24 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <io.legado.app.lib.theme.view.ThemeEditText
-            android:id="@+id/et_content"
+        <ScrollView
+            android:id="@+id/sv_content"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@null"
-            android:gravity="top|start"
-            android:hint="@string/ai_proofread_content_hint"
-            android:inputType="textMultiLine|textNoSuggestions"
-            android:lineSpacingMultiplier="1.3"
             android:paddingHorizontal="14dp"
             android:paddingVertical="12dp"
-            android:scrollbars="vertical"
-            android:textColor="@color/primaryText"
-            android:textSize="15sp"
-            tools:ignore="SpeakableTextPresentCheck" />
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/tv_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="@string/ai_proofread_content_hint"
+                android:lineSpacingMultiplier="1.3"
+                android:textColor="@color/primaryText"
+                android:textIsSelectable="true"
+                android:textSize="15sp" />
+        </ScrollView>
 
         <ScrollView
             android:id="@+id/sv_summary"

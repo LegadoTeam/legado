@@ -26,6 +26,10 @@ internal val aiProofreadDeviceLocalPrefKeys = setOf(
     PreferKey.aiProofreadAutoExtractContext,
     PreferKey.aiProofreadIncludeBookMemo,
     PreferKey.aiProofreadPrevChapters,
+    PreferKey.aiProofreadMaxContextChars,
+    PreferKey.aiProofreadCustomPrompt,
+    PreferKey.aiProofreadMaxChunkChars,
+    PreferKey.aiProofreadExperimentalPatchMode,
 )
 
 /**

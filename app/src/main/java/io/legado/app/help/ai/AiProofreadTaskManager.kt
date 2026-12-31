@@ -5,6 +5,8 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.isLocal
 import io.legado.app.model.ReadBook
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
@@ -59,6 +61,7 @@ data class AiProofreadTaskState(
  */
 object AiProofreadTaskManager {
     private const val FAILED_RETRY_COOLDOWN_MS = 5 * 60 * 1000L
+    private const val MAX_RESUME_RETRIES_PER_CHAPTER = 3
     private const val MAX_CACHED_STATES = 20
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -72,12 +75,22 @@ object AiProofreadTaskManager {
     private val backgroundChannel = Channel<Pair<String, Int>>(Channel.UNLIMITED)
     private val activeBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
     private val cancelledBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
+    private val visibleDialogKeys = Collections.synchronizedSet(HashSet<String>())
     private val failedBackgroundAt = ConcurrentHashMap<String, Long>()
+    private val resumeRetryCounts = ConcurrentHashMap<String, Int>()
 
     @Volatile
     private var consumerJob: Job? = null
 
     fun keyOf(bookUrl: String, chapterIndex: Int): String = "$bookUrl#$chapterIndex"
+
+    fun setDialogVisible(bookUrl: String, chapterIndex: Int, visible: Boolean) {
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        val key = keyOf(bookUrl, chapterIndex)
+        if (visible) { visibleDialogKeys.add(key).let { } } else { visibleDialogKeys.remove(key).let { } }
+    }
+
+    private fun isDialogVisible(key: String): Boolean = visibleDialogKeys.contains(key)
 
     fun currentFor(bookUrl: String, chapterIndex: Int): AiProofreadTaskState? {
         return _states.value[keyOf(bookUrl, chapterIndex)]
@@ -131,7 +144,51 @@ object AiProofreadTaskManager {
     }
 
     /**
-     * 在阅读器加载章节完成后触发后台自动校对（当前章 + 预校对下一章）。
+     * 收集当前章及后续已缓存章节索引（按章节顺序）：
+     * - 网络书：扫描当前章之后所有已缓存的非卷章（单次目录枚举，O(1) 判定），自动校对跟着缓存走；
+     * - 本地书：保留当前章 + 下一章的安全窗口，避免本地整本上千章一次性全部排队。
+     */
+    private fun collectCachedFollowUpChapterIndexes(bookUrl: String, fromIndex: Int): List<Int> {
+        val result = ArrayList<Int>()
+        result.add(fromIndex)
+        val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
+            ?: appDb.bookDao.getBook(bookUrl)
+            ?: return result
+        if (book.isLocal) {
+            result.add(fromIndex + 1)
+            return result
+        }
+        val cachedFiles = BookHelp.getChapterFiles(book)
+        if (cachedFiles.isEmpty()) return result
+        val chapters = appDb.bookChapterDao.getChapterList(bookUrl, fromIndex + 1, Int.MAX_VALUE)
+        for (ch in chapters) {
+            if (ch.isVolume) continue
+            if (!cachedFiles.contains(ch.getFileName())) continue
+            if (BookContextMemoryStore.isChapterProofread(bookUrl, ch.index)) continue
+            if (BookContextMemoryStore.isChapterRestored(bookUrl, ch.index)) continue
+            result.add(ch.index)
+        }
+        return result
+    }
+
+    /**
+     * 章节正文缓存落盘回调（由 BookHelp.saveContent 触发）：
+     * 若为当前正在阅读的网络书且位于当前阅读进度及之后，立即自动加入后台校对队列。
+     */
+    fun onChapterCached(book: Book, chapter: BookChapter) {
+        if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
+        if (book.isLocal || chapter.isVolume) return
+        val currentBook = ReadBook.book ?: return
+        if (currentBook.bookUrl != book.bookUrl) return
+        if (chapter.index < ReadBook.durChapterIndex) return
+        if (BookContextMemoryStore.isChapterProofread(book.bookUrl, chapter.index)) return
+        if (BookContextMemoryStore.isChapterRestored(book.bookUrl, chapter.index)) return
+        ensureConsumerStarted()
+        enqueueBackground(book.bookUrl, chapter.index)
+    }
+
+    /**
+     * 在阅读器加载章节完成后触发后台自动校对（当前章 + 后续所有已缓存章节）。
      * 仅在已配置且读者显式开启「后台自动校对」时生效，已校对过的章节会自动跳过。
      */
     fun scheduleBackgroundProofread(bookUrl: String, chapterIndex: Int) {
@@ -139,7 +196,46 @@ object AiProofreadTaskManager {
         if (bookUrl.isBlank() || chapterIndex < 0) return
         ensureConsumerStarted()
         enqueueBackground(bookUrl, chapterIndex)
-        enqueueBackground(bookUrl, chapterIndex + 1)
+        scope.launch {
+            val targets = collectCachedFollowUpChapterIndexes(bookUrl, chapterIndex)
+            for (idx in targets) {
+                enqueueBackground(bookUrl, idx)
+            }
+        }
+    }
+
+    /**
+     * 亮屏或切回阅读页时自动触发：若开启了后台自动校对，对当前章及后续已缓存章节中因息屏断网失败的任务立即解除冷却并重试
+     * （单章最多自动恢复重试 3 次，避免配置错误时无限循环；已完成分段/段内半截内容由 AiProofreadEngine 断点自动复用）。
+     */
+    fun onReaderResumed(bookUrl: String, chapterIndex: Int) {
+        if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
+        if (bookUrl.isBlank() || chapterIndex < 0) return
+        ensureConsumerStarted()
+        scope.launch {
+            val targets = collectCachedFollowUpChapterIndexes(bookUrl, chapterIndex)
+            for (idx in targets) {
+                if (BookContextMemoryStore.isChapterProofread(bookUrl, idx)) continue
+                if (BookContextMemoryStore.isChapterRestored(bookUrl, idx)) continue
+                val key = keyOf(bookUrl, idx)
+                val existing = _states.value[key]
+                if (existing != null &&
+                    (existing.status == AiProofreadTaskState.Status.RUNNING ||
+                        existing.status == AiProofreadTaskState.Status.SUCCEEDED)
+                ) {
+                    continue
+                }
+                val wasFailed = existing?.status == AiProofreadTaskState.Status.FAILED ||
+                    failedBackgroundAt.containsKey(key)
+                if (wasFailed) {
+                    val count = resumeRetryCounts[key] ?: 0
+                    if (count >= MAX_RESUME_RETRIES_PER_CHAPTER) continue
+                    resumeRetryCounts[key] = count + 1
+                    failedBackgroundAt.remove(key)
+                }
+                enqueueBackground(bookUrl, idx)
+            }
+        }
     }
 
     private fun enqueueBackground(bookUrl: String, chapterIndex: Int) {
@@ -249,16 +345,18 @@ object AiProofreadTaskManager {
             if (!isTokenActive(key, token) || !currentCoroutineContext().isActive) return
 
             val allowAutoApply = shouldAutoApply(autoApplyAuthorizedAtStart, AiProofreadConfig.autoApply)
+            val isCurrentChapter = ReadBook.book?.bookUrl == bookUrl && ReadBook.durChapterIndex == chapterIndex
             var applied = false
             var conflict = false
             if (allowAutoApply) {
+                // 当前章开启自动校对时与手动校对保持一致（弹窗未打开时弹完成+应用提醒）；后续章成功静默不打扰
                 val applyStatus = applyOutcomeAndRefresh(
                     key = key,
                     token = token,
                     book = book,
                     chapter = chapter,
                     outcome = outcome,
-                    showToast = true,
+                    showToast = isCurrentChapter && !isDialogVisible(key),
                 )
                 if (applyStatus == null) return // 任务在提交前已被取消
                 applied = applyStatus == ApplyResultStatus.APPLIED
@@ -267,6 +365,7 @@ object AiProofreadTaskManager {
             } else {
                 withContext(Dispatchers.Main) {
                     if (isTokenActive(key, token) &&
+                        !isDialogVisible(key) &&
                         ReadBook.book?.bookUrl == bookUrl &&
                         ReadBook.durChapterIndex == chapterIndex
                     ) {
@@ -276,6 +375,7 @@ object AiProofreadTaskManager {
             }
             if (!isTokenActive(key, token)) return
             failedBackgroundAt.remove(key)
+            resumeRetryCounts.remove(key)
             putStateIfTokenActive(
                 key = key,
                 token = token,
@@ -293,6 +393,7 @@ object AiProofreadTaskManager {
         } catch (e: Throwable) {
             if (!isTokenActive(key, token)) return
             failedBackgroundAt[key] = System.currentTimeMillis()
+            val errReason = e.localizedMessage ?: e.javaClass.simpleName
             putStateIfTokenActive(
                 key = key,
                 token = token,
@@ -300,10 +401,24 @@ object AiProofreadTaskManager {
                     bookUrl = bookUrl,
                     chapterIndex = chapterIndex,
                     status = AiProofreadTaskState.Status.FAILED,
-                    errorMessage = e.localizedMessage ?: e.javaClass.simpleName,
+                    errorMessage = errReason,
                 ),
             ).let { }
-            AppLog.put("后台 AI 校对失败(${chapter.title}): ${e.localizedMessage}", e)
+            AppLog.put("后台 AI 校对失败(${chapter.title}): $errReason", e)
+            // 无论当前章还是后续章，失败且弹窗未打开时均给出明确提醒
+            withContext(Dispatchers.Main) {
+                if (isTokenActive(key, token) &&
+                    !isDialogVisible(key) &&
+                    ReadBook.book?.bookUrl == bookUrl
+                ) {
+                    val toastRes = if (ReadBook.durChapterIndex == chapterIndex) {
+                        R.string.ai_proofread_failed_toast
+                    } else {
+                        R.string.ai_proofread_bg_failed_toast
+                    }
+                    appCtx.toastOnUi(appCtx.getString(toastRes, chapter.title, errReason))
+                }
+            }
         }
     }
 
@@ -313,13 +428,14 @@ object AiProofreadTaskManager {
         sourceContent: String?,
         initialStatusText: String,
         missingChapterError: String,
+        settings: AiProofreadSettings = AiProofreadConfig.snapshot(),
     ) {
         val key = keyOf(bookUrl, chapterIndex)
         failedBackgroundAt.remove(key)
         cancelledBackgroundKeys.add(key).let { }
         backgroundJobs.remove(key)?.cancel()
         manualJobs.remove(key)?.cancel()
-        val autoApplyAuthorizedAtStart = AiProofreadConfig.autoApply
+        val autoApplyAuthorizedAtStart = settings.autoApply
         val token = issueToken(key)
 
         putStateIfTokenActive(
@@ -334,19 +450,23 @@ object AiProofreadTaskManager {
         ).let { }
 
         val job = scope.launch {
+            var chapterTitle = ""
             try {
                 // 读者主动发起手动校对时，解除该章的“已还原防后台重排”标记
                 BookContextMemoryStore.clearChapterRestored(bookUrl, chapterIndex)
+                resumeRetryCounts.remove(key)
                 val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
                     ?: appDb.bookDao.getBook(bookUrl)
                     ?: error(missingChapterError)
                 val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
                     ?: error(missingChapterError)
+                chapterTitle = chapter.title
 
                 val outcome = AiProofreadEngine.proofreadChapter(
                     book = book,
                     chapter = chapter,
                     sourceContent = sourceContent?.takeIf { it.isNotBlank() },
+                    settings = settings,
                     onProgress = { msg ->
                         val cur = _states.value[key]
                         if (cur != null && cur.status == AiProofreadTaskState.Status.RUNNING) {
@@ -372,6 +492,7 @@ object AiProofreadTaskManager {
                 val allowAutoApply = shouldAutoApply(autoApplyAuthorizedAtStart, AiProofreadConfig.autoApply)
                 var applied = false
                 var conflict = false
+                val dialogHidden = !isDialogVisible(key)
                 if (allowAutoApply) {
                     val applyStatus = applyOutcomeAndRefresh(
                         key = key,
@@ -379,12 +500,18 @@ object AiProofreadTaskManager {
                         book = book,
                         chapter = chapter,
                         outcome = outcome,
-                        showToast = false,
+                        showToast = dialogHidden,
                     )
                     if (applyStatus == null) return@launch
                     applied = applyStatus == ApplyResultStatus.APPLIED
                     conflict = applyStatus == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED ||
                         applyStatus == ApplyResultStatus.CONFLICT_CONTENT_CHANGED
+                } else if (dialogHidden) {
+                    withContext(Dispatchers.Main) {
+                        if (isTokenActive(key, token) && !isDialogVisible(key)) {
+                            appCtx.toastOnUi(appCtx.getString(R.string.ai_proofread_bg_ready_toast, chapter.title))
+                        }
+                    }
                 }
                 if (!isTokenActive(key, token)) return@launch
 
@@ -404,6 +531,7 @@ object AiProofreadTaskManager {
                 throw e
             } catch (e: Throwable) {
                 if (!isTokenActive(key, token)) return@launch
+                val errReason = e.localizedMessage ?: e.javaClass.simpleName
                 putStateIfTokenActive(
                     key = key,
                     token = token,
@@ -411,9 +539,17 @@ object AiProofreadTaskManager {
                         bookUrl = bookUrl,
                         chapterIndex = chapterIndex,
                         status = AiProofreadTaskState.Status.FAILED,
-                        errorMessage = e.localizedMessage ?: e.javaClass.simpleName,
+                        errorMessage = errReason,
                     ),
                 ).let { }
+                if (!isDialogVisible(key)) {
+                    withContext(Dispatchers.Main) {
+                        if (isTokenActive(key, token) && !isDialogVisible(key)) {
+                            val label = chapterTitle.ifBlank { "第 ${chapterIndex + 1} 章" }
+                            appCtx.toastOnUi(appCtx.getString(R.string.ai_proofread_failed_toast, label, errReason))
+                        }
+                    }
+                }
             } finally {
                 manualJobs.remove(key)
             }
@@ -465,11 +601,11 @@ object AiProofreadTaskManager {
             val isSameBook = ReadBook.book?.bookUrl == book.bookUrl
             if (isSameBook && ReadBook.durChapterIndex == chapter.index) {
                 ReadBook.loadContent(chapter.index, resetPageOffset = false)
-                if (showToast) {
-                    appCtx.toastOnUi(appCtx.getString(R.string.ai_proofread_auto_done_toast, chapter.title))
-                }
             } else if (isSameBook && ReadBook.durChapterIndex + 1 == chapter.index) {
                 ReadBook.loadContent(chapter.index, resetPageOffset = false)
+            }
+            if (showToast) {
+                appCtx.toastOnUi(appCtx.getString(R.string.ai_proofread_auto_done_toast, chapter.title))
             }
         }
         return status

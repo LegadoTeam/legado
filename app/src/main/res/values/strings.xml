@@ -75,8 +75,10 @@
     <string name="ai_proofread_failed">Proofread failed: %1$s</string>
     <string name="ai_proofread_empty_result">Proofread content cannot be empty</string>
     <string name="ai_proofread_applied">Proofread content applied and saved</string>
-    <string name="ai_proofread_auto_done_toast">AI proofread done: %1$s</string>
-    <string name="ai_proofread_bg_ready_toast">Background AI proofread ready (open AI Proofread to review): %1$s</string>
+    <string name="ai_proofread_auto_done_toast">AI proofread complete &amp; auto-applied: %1$s</string>
+    <string name="ai_proofread_bg_ready_toast">AI proofread complete (open AI Proofread to apply): %1$s</string>
+    <string name="ai_proofread_failed_toast">AI proofread failed (%1$s): %2$s</string>
+    <string name="ai_proofread_bg_failed_toast">Next chapter AI proofread failed (%1$s): %2$s</string>
     <string name="ai_proofread_tab_result">Result</string>
     <string name="ai_proofread_tab_summary">Changes</string>
     <string name="ai_proofread_tab_thinking">Thinking</string>
@@ -101,12 +103,19 @@
     <string name="ai_proofread_restored_original">Restored pre-proofread original chapter text</string>
     <string name="ai_proofread_no_original_backup">No pre-proofread original backup found for this chapter</string>
     <string name="ai_proofread_backup_failed">Failed to save local pre-proofread backup; original chapter text was kept</string>
+    <string name="ai_proofread_chapter_changed_cannot_apply">The chapter at this position has changed or no longer exists; writeback was stopped</string>
     <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>
     <string name="ai_proofread_confirm_enable_ok">Enable</string>
-    <string name="ai_proofread_confirm_enable_msg">Target service: %1$s (%2$s)\nChapters processed: %3$s\nData sent: %4$s\nCost notice: Requests are sent to your configured AI endpoint and may incur API token charges. Long chapters are sent in chunks; hitting the output length limit may trigger up to 4 automatic half-split retries per chapter (+2 API calls per split), and mid-stream disconnects may trigger up to 2 continuation calls. Before any writeback, the current chapter text (including manual edits) is backed up locally for offline restore.</string>
-    <string name="ai_proofread_chapters_bg">Current chapter and next chapter automatically while reading (skipping already proofread chapters)</string>
-    <string name="ai_proofread_chapters_manual">Only chapters you manually proofread (or background chapters if background proofreading is enabled)</string>
-    <string name="ai_proofread_chapters_auto_apply">Automatically writes completed proofread results to local chapter cache (with pre-write local backup for offline restore)</string>
+    <string name="ai_proofread_confirm_bg_msg">Automatically sends the current and next chapter to %1$s (%2$s) while reading (skipping already proofread chapters).\n\nCurrent scope: %3$s\nChunking: %4$s\n\nCost notice: Background requests consume API tokens. If output hits the length limit, it first attempts up to 2 continuations before falling back to up to 4 half-split retries (+2 calls per split); mid-stream disconnects retry up to 2 continuations.</string>
+    <string name="ai_proofread_confirm_auto_apply_msg">Automatically writes completed proofread results to local chapter cache and refreshes the reader without manual confirmation.\n\nSafeguards:\n1. Before writeback, the current text (including manual edits) is backed up locally bound to the chapter URL for offline restore.\n2. If the chapter changes, is edited, or switches source during proofreading, auto-writeback is skipped.</string>
+    <string name="ai_proofread_confirm_context_msg">Sends extra context alongside the current chapter to %1$s (%2$s) to improve character names, terminology, and continuity.\n\nCurrent scope: %3$s\n\nNote: This increases input token usage and shares the selected previous chapters, memory, or memo with the endpoint above.</string>
+    <string name="ai_proofread_confirm_memo_msg">Includes your personal book memo for the current book in requests sent to %1$s (%2$s) as proofreading reference.\n\nNote: Make sure your book memo does not contain private notes you do not wish to send externally.</string>
+    <string name="ai_proofread_confirm_patch_msg">Experimental mode numbers paragraphs and asks %1$s (%2$s) to return only JSON local replacements and a paragraph order array instead of rewriting the full chapter.\n\nBenefits: Saves significant output tokens/time and can fix scrambled paragraph order across the whole chapter.\nNote: Requires stronger instruction-following models. If JSON format, indices, or substring matches fail validation, it automatically falls back to standard full-text proofreading (adding 1 extra request on fallback).</string>
+    <string name="ai_proofread_max_chunk_chars">Max chars per request (default 4000, 0 = whole chapter)</string>
+    <string name="ai_proofread_chunk_strategy_whole">Whole chapter (no pre-split)</string>
+    <string name="ai_proofread_chunk_strategy_split">Split by paragraph over %1$d chars</string>
+    <string name="ai_proofread_experimental_patch_title">Experimental: JSON Patch &amp; Reorder</string>
+    <string name="ai_proofread_experimental_patch_desc">Returns only JSON edits &amp; paragraph order to save output tokens; auto-falls back to full-text on validation failure</string>
     <!--App-->
     <string name="app_name">Legado</string>
     <string name="app_name_a">Legado·A</string>

@@ -1,0 +1,729 @@
+package io.legado.app.help.ai
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import io.legado.app.constant.BookType
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookChapter
+import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.book.BookHelp
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * Android 端到端本地回环隔离测试（不依赖外网和真实 API Key，可在雷电模拟器或真机直接运行）。
+ * 覆盖：
+ * 1. 生僻字代理对、全角缩进与末尾换行原样往返
+ * 2. maxChunkChars=0 默认整章不预拆分（单次请求）
+ * 3. 断流续写（resumeTwin 保留固有叠词 + 无法判定重复拦截保护原文）
+ * 4. finish_reason=length 先续写、仍不足再二分拆小兜底，以及短章（<=800）直接拦截
+ * 5. 换章后即使强制覆盖也必须拦截，以及同章写回 + 离线还原
+ * 6. 实验性局部补丁与段落纠序（成功应用 + 非法补丁自动回退全文校对）
+ */
+@RunWith(AndroidJUnit4::class)
+class AiProofreadLoopbackTest {
+
+    private val createdBooks = ArrayList<Book>()
+    private val servers = ArrayList<LocalSseServer>()
+
+    private inline fun quiet(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @After
+    fun tearDown() {
+        servers.forEach { quiet { it.close() } }
+        servers.clear()
+        createdBooks.forEach { book ->
+            quiet { AiProofreadTaskManager.cancel(book.bookUrl, 0) }
+            quiet { AiProofreadEngine.clearChunkCheckpoint(book.bookUrl) }
+            quiet { BookOriginalBackupStore.deleteBackup(book.bookUrl, 0) }
+            quiet { BookContextMemoryStore.clear(book.bookUrl) }
+            quiet { BookHelp.clearCache(book) }
+            quiet { appDb.bookChapterDao.delByBook(book.bookUrl) }
+            quiet { appDb.bookDao.delete(book) }
+        }
+        createdBooks.clear()
+    }
+
+    private fun createBookAndChapter(
+        content: String,
+        chapterUrlSuffix: String = "ch0",
+    ): Pair<Book, BookChapter> {
+        val id = UUID.randomUUID().toString()
+        val book = Book(
+            bookUrl = "local-loopback-book-$id",
+            name = "回环测试书-$id",
+            author = "测试作者",
+            origin = "local-loopback-origin",
+            originName = "回环测试源",
+            type = BookType.text or BookType.notShelf,
+        )
+        val chapter = BookChapter(
+            url = "local-loopback-chapter-$id-$chapterUrlSuffix",
+            title = "第一章 测试",
+            bookUrl = book.bookUrl,
+            index = 0,
+        )
+        appDb.bookDao.insert(book)
+        appDb.bookChapterDao.insert(chapter)
+        BookHelp.saveText(book, chapter, content)
+        createdBooks.add(book)
+        return book to chapter
+    }
+
+    private fun localSettings(
+        baseUrl: String,
+        maxChunkChars: Int = AiProofreadConfig.DEFAULT_MAX_CHUNK_CHARS,
+        experimentalPatchMode: Boolean = false,
+    ): AiProofreadSettings = AiProofreadSettings(
+        apiUrl = "$baseUrl/v1/chat/completions",
+        apiKey = "",
+        model = "loopback-mock-model",
+        previousChapterCount = 0,
+        maxContextChars = 4000,
+        timeoutSeconds = 30,
+        temperature = 0.2f,
+        includeContext = false,
+        autoExtractContext = false,
+        disableThinking = true,
+        autoBackground = false,
+        autoApply = false,
+        includeBookMemo = false,
+        customPrompt = "",
+        maxChunkChars = maxChunkChars,
+        experimentalPatchMode = experimentalPatchMode,
+    )
+
+    @Test
+    fun echoRoundTripPreservesSurrogatesFullWidthIndentsAndTrailingNewline() = runBlocking {
+        val server = startServer { req ->
+            val rawChunk = extractChunkFromPrompt(req.firstUserMessage)
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$rawChunk\n${AiProofreadProtocol.CONTENT_END}"),
+                finishReason = "stop",
+            )
+        }
+
+        // 1) lineSpace：2200 个「甲」+ 换行 + 两个全角空格 + 200 个「乙」（显式配置 1800 触发跨边界分片）
+        val lineSpace = "甲".repeat(2200) + "\n　　" + "乙".repeat(200)
+        val (book1, ch1) = createBookAndChapter(lineSpace)
+        val out1 = AiProofreadEngine.proofreadChapter(
+            book = book1,
+            chapter = ch1,
+            settings = localSettings(server.baseUrl, maxChunkChars = 1800),
+        )
+        assertEquals(lineSpace, out1.proofreadContent)
+        assertEquals(2403, out1.proofreadContent.length)
+
+        // 2) outerSpace：两个全角空格 +「甲乙丙。」+ 末尾换行
+        val outerSpace = "　　甲乙丙。\n"
+        val (book2, ch2) = createBookAndChapter(outerSpace)
+        val out2 = AiProofreadEngine.proofreadChapter(
+            book = book2,
+            chapter = ch2,
+            settings = localSettings(server.baseUrl, maxChunkChars = 2200),
+        )
+        assertEquals(outerSpace, out2.proofreadContent)
+        assertEquals(7, out2.proofreadContent.length)
+
+        // 3) longRare：2199 个「甲」+「𠮷」(代理对跨 2200 切点) + 399 个「乙」
+        val longRare = "甲".repeat(2199) + "𠮷" + "乙".repeat(399)
+        val (book3, ch3) = createBookAndChapter(longRare)
+        val out3 = AiProofreadEngine.proofreadChapter(
+            book = book3,
+            chapter = ch3,
+            settings = localSettings(server.baseUrl, maxChunkChars = 2200),
+        )
+        assertEquals(longRare, out3.proofreadContent)
+    }
+
+    @Test
+    fun defaultMaxChunkChars4000SoftToleranceAndBalancedSplitAndExplicitZero() = runBlocking {
+        val server = startServer { req ->
+            val rawChunk = extractChunkFromPrompt(req.firstUserMessage)
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$rawChunk\n${AiProofreadProtocol.CONTENT_END}"),
+                finishReason = "stop",
+            )
+        }
+        // 1) 4420 字落在默认 4000 + 15% 容差（4600）内，单次请求整章完成
+        val chapter4420 = "　　林清风沿着青石小径缓缓前行。\n".repeat(260) // 4420 字
+        val (book1, ch1) = createBookAndChapter(chapter4420)
+        val out4420 = AiProofreadEngine.proofreadChapter(
+            book = book1,
+            chapter = ch1,
+            settings = localSettings(server.baseUrl),
+        )
+        assertEquals(1, server.requestCount)
+        assertEquals(chapter4420, out4420.proofreadContent)
+
+        // 2) 6120 字超过 4600 容差，默认 4000 下自动均衡拆成 2 次请求
+        val chapter6120 = "　　林清风沿着青石小径缓缓前行。\n".repeat(360) // 6120 字
+        val (book2, ch2) = createBookAndChapter(chapter6120)
+        val before6120 = server.requestCount
+        val out6120 = AiProofreadEngine.proofreadChapter(
+            book = book2,
+            chapter = ch2,
+            settings = localSettings(server.baseUrl),
+        )
+        assertEquals(2, server.requestCount - before6120)
+        assertEquals(chapter6120, out6120.proofreadContent)
+
+        // 3) 显式配置 0 时，6120 字仍单次整章发送
+        val (book3, ch3) = createBookAndChapter(chapter6120)
+        val beforeZero = server.requestCount
+        val outZero = AiProofreadEngine.proofreadChapter(
+            book = book3,
+            chapter = ch3,
+            settings = localSettings(server.baseUrl, maxChunkChars = 0),
+        )
+        assertEquals(1, server.requestCount - beforeZero)
+        assertEquals(chapter6120, outZero.proofreadContent)
+    }
+
+    @Test
+    fun disconnectContinuationPreservesResumeTwinAndBlocksAmbiguousOverlap() = runBlocking {
+        // 1) resumeTwin：原文固有叠词跨断点不得误删，最终仍为 100 字
+        val twinOriginal = "甲".repeat(46) + "快走快走快走快走" + "乙".repeat(46)
+        val twinServer = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n" + "甲".repeat(46) + "快走快走"),
+                    finishReason = null,
+                    dropConnectionMidStream = true,
+                )
+            } else {
+                SseReply(
+                    chunks = listOf("快走快走" + "乙".repeat(46) + "\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val (book1, ch1) = createBookAndChapter(twinOriginal)
+        val twinOutcome = AiProofreadEngine.proofreadChapter(
+            book = book1,
+            chapter = ch1,
+            settings = localSettings(twinServer.baseUrl),
+        )
+        assertEquals(2, twinServer.requestCount)
+        assertEquals(twinOriginal, twinOutcome.proofreadContent)
+        assertEquals(100, twinOutcome.proofreadContent.length)
+
+        // 2) 原文并无成对叠词但续写重复了末尾片段 -> 必须抛出异常中止写回并保留原文
+        val plainOriginal = "甲".repeat(46) + "天色已晚" + "乙".repeat(46)
+        val ambiguousServer = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n" + "甲".repeat(46) + "天色已晚"),
+                    finishReason = null,
+                    dropConnectionMidStream = true,
+                )
+            } else {
+                SseReply(
+                    chunks = listOf("天色已晚" + "乙".repeat(46) + "\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val (book2, ch2) = createBookAndChapter(plainOriginal)
+        try {
+            AiProofreadEngine.proofreadChapter(
+                book = book2,
+                chapter = ch2,
+                settings = localSettings(ambiguousServer.baseUrl),
+            )
+            fail("Expected ambiguous continuation overlap to fail")
+        } catch (e: NoStackTraceException) {
+            assertTrue(e.message.orEmpty().contains("重复片段"))
+        }
+        assertEquals(plainOriginal, BookHelp.getContent(book2, ch2))
+    }
+
+    @Test
+    fun lengthLimitContinuesFirstThenFallsBackToHalfSplitAndRejectsShortChapter() = runBlocking {
+        // 1) 长章触发 finish_reason=length，先尝试续写且一次成功（总计仅 2 次调用，无需拆分）
+        val longText = "甲".repeat(600) + "乙".repeat(600)
+        val continueOkServer = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n" + "甲".repeat(600)),
+                    finishReason = "length",
+                )
+            } else {
+                assertTrue(req.lastUserMessage.contains("finish_reason=length"))
+                SseReply(
+                    chunks = listOf("乙".repeat(600) + "\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val (book1, ch1) = createBookAndChapter(longText)
+        val out1 = AiProofreadEngine.proofreadChapter(
+            book = book1,
+            chapter = ch1,
+            settings = localSettings(continueOkServer.baseUrl),
+        )
+        assertEquals(2, continueOkServer.requestCount)
+        assertEquals(longText, out1.proofreadContent)
+
+        // 2) 长章含生僻字跨二分点，续写持续触发 length -> 自动兜底二分拆小并逐字无损拼回
+        val retryRare = "甲".repeat(599) + "𠮷" + "乙".repeat(599)
+        val fallbackSplitServer = startServer { req ->
+            val chunk = extractChunkFromPrompt(req.firstUserMessage)
+            if (chunk.length > 700) {
+                // 模拟服务端单次输出上限不足，即使续写仍触发 length
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n" + chunk.take(200)),
+                    finishReason = "length",
+                )
+            } else {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$chunk\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val (book2, ch2) = createBookAndChapter(retryRare)
+        val out2 = AiProofreadEngine.proofreadChapter(
+            book = book2,
+            chapter = ch2,
+            settings = localSettings(fallbackSplitServer.baseUrl),
+        )
+        assertEquals(retryRare, out2.proofreadContent)
+        assertTrue(fallbackSplitServer.requestCount >= 4)
+
+        // 3) 短章（<= 800 字）触发 finish_reason=length 必须直接失败（1 次调用，既不续写也不拆分）
+        val shortText = "白纸上写着甲。".repeat(20)
+        val shortServer = startServer { _ ->
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n白纸上写着甲。"),
+                finishReason = "length",
+            )
+        }
+        val (book3, ch3) = createBookAndChapter(shortText)
+        try {
+            AiProofreadEngine.proofreadChapter(
+                book = book3,
+                chapter = ch3,
+                settings = localSettings(shortServer.baseUrl),
+            )
+            fail("Expected short chapter length limit to fail immediately")
+        } catch (e: NoStackTraceException) {
+            assertTrue(e.message.orEmpty().contains("finish_reason=length"))
+        }
+        assertEquals(1, shortServer.requestCount)
+        assertEquals(shortText, BookHelp.getContent(book3, ch3))
+    }
+
+    @Test
+    fun chapterChangeBlocksForceOverwriteWhileSameChapterAppliesAndRestores() = runBlocking {
+        val originalA = "　　章节A原正文。\n"
+        val (book, chapterA) = createBookAndChapter(originalA, chapterUrlSuffix = "chA")
+
+        // 请求期间同索引 0 被替换成章节 B，并带有手工编辑正文
+        val chapterB = chapterA.copy(
+            url = "${book.bookUrl}-chB",
+            title = "第一章 B",
+        )
+        val manualB = "　　章节B手工修改正文。\n"
+        appDb.bookChapterDao.delByBook(book.bookUrl)
+        appDb.bookChapterDao.insert(chapterB)
+        BookHelp.saveText(book, chapterB, manualB)
+
+        // 即使 forceOverwrite = true，换章也必须返回 CONFLICT_CHAPTER_CHANGED，保护 B 正文
+        val blockedStatus = AiProofreadEngine.applyResult(
+            book = book,
+            chapter = chapterA,
+            proofreadContent = "　　章节A校对后正文。\n",
+            extractedDelta = null,
+            saveContext = false,
+            expectedChapterUrl = chapterA.url,
+            expectedSourceRaw = originalA,
+            forceOverwrite = true,
+        )
+        assertEquals(ApplyResultStatus.CONFLICT_CHAPTER_CHANGED, blockedStatus)
+        assertEquals(manualB, BookHelp.getContent(book, chapterB))
+
+        // 同章正常写回 -> 备份成功 -> 离线还原精确恢复原文本并标记已还原
+        val proofreadB = "　　章节B校对后正文。\n"
+        val appliedStatus = AiProofreadEngine.applyResult(
+            book = book,
+            chapter = chapterB,
+            proofreadContent = proofreadB,
+            extractedDelta = null,
+            saveContext = false,
+            expectedChapterUrl = chapterB.url,
+            expectedSourceRaw = manualB,
+            forceOverwrite = false,
+        )
+        assertEquals(ApplyResultStatus.APPLIED, appliedStatus)
+        assertEquals(proofreadB, BookHelp.getContent(book, chapterB))
+        assertTrue(BookOriginalBackupStore.hasBackup(book.bookUrl, chapterB.index, chapterB.url))
+
+        val restored = AiProofreadEngine.restoreOriginal(book, chapterB)
+        assertTrue(restored)
+        assertEquals(manualB, BookHelp.getContent(book, chapterB))
+        val ctx = BookContextMemoryStore.load(book.bookUrl, book.name)
+        assertTrue(ctx.isChapterRestored(chapterB.index))
+        assertFalse(ctx.isChapterProofread(chapterB.index))
+    }
+
+    @Test
+    fun experimentalPatchModeAppliesEditsAndReorderingAndFallsBackWhenInvalid() = runBlocking {
+        val original = "　　第二段先出场了，主角林青风推开木门。\n\n　　第一段其实应该在前面，院中落叶满地。\n"
+
+        // 1) 合法 JSON 补丁 + 段落纠序 [1, 0]：单次请求完成并保留原有空行与缩进
+        val okPatchServer = startServer { _ ->
+            val reply = """
+                ${AiProofreadProtocol.PATCH_START}
+                {"order":[1,0],"edits":[{"p":0,"find":"主角林青风","replace":"主角林清风"}]}
+                ${AiProofreadProtocol.PATCH_END}
+                ${AiProofreadProtocol.SUMMARY_START}
+                - [错字] “林青风” -> “林清风”
+                - [段落纠序] 交换第 0、1 段顺序
+                ${AiProofreadProtocol.SUMMARY_END}
+            """.trimIndent()
+            SseReply(chunks = listOf(reply), finishReason = "stop")
+        }
+        val (book1, ch1) = createBookAndChapter(original)
+        val okOut = AiProofreadEngine.proofreadChapter(
+            book = book1,
+            chapter = ch1,
+            settings = localSettings(okPatchServer.baseUrl, experimentalPatchMode = true),
+        )
+        assertEquals(1, okPatchServer.requestCount)
+        assertEquals(
+            "　　第一段其实应该在前面，院中落叶满地。\n\n　　第二段先出场了，主角林清风推开木门。\n",
+            okOut.proofreadContent,
+        )
+
+        // 2) 非法补丁（order 重复索引）-> 自动无损回退到标准全文校对模式
+        val fallbackFixed = "　　第二段先出场了，主角林清风推开木门。\n\n　　第一段其实应该在前面，院中落叶满地。\n"
+        val fallbackServer = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.PATCH_START}\n{\"order\":[0,0],\"edits\":[]}\n${AiProofreadProtocol.PATCH_END}"),
+                    finishReason = "stop",
+                )
+            } else {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$fallbackFixed\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val (book2, ch2) = createBookAndChapter(original)
+        val fallbackOut = AiProofreadEngine.proofreadChapter(
+            book = book2,
+            chapter = ch2,
+            settings = localSettings(fallbackServer.baseUrl, experimentalPatchMode = true),
+        )
+        assertEquals(2, fallbackServer.requestCount)
+        assertEquals(fallbackFixed, fallbackOut.proofreadContent)
+    }
+
+    @Test
+    fun multiChunkRetryResumesFromCompletedCheckpointWithoutResendingFirstChunk() = runBlocking {
+        val part1 = "甲".repeat(1000)
+        val part2 = "乙".repeat(1000)
+        val fullText = "$part1\n$part2"
+        val (book, ch) = createBookAndChapter(fullText)
+
+        val sentChunks = CopyOnWriteArrayList<String>()
+        val server = startServer { req ->
+            val chunk = extractChunkFromPrompt(req.firstUserMessage)
+            sentChunks.add(chunk)
+            if (req.requestIndex == 1) {
+                // 第 2 段首次请求直接模拟息屏断网导致失败
+                SseReply(chunks = listOf("断"), finishReason = null, dropConnectionMidStream = true)
+            } else {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$chunk\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val settings = localSettings(server.baseUrl, maxChunkChars = 1200)
+
+        try {
+            AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+            fail("Expected first attempt to fail on chunk 2")
+        } catch (_: NoStackTraceException) {
+        }
+        assertEquals(2, server.requestCount)
+
+        // 重试应直接复用第 1 段断点，只重发第 2 段（总计 3 次请求而非 4 次）
+        val resumedOutcome = AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+        assertEquals(3, server.requestCount)
+        assertEquals(part2, sentChunks.last())
+        assertEquals(fullText, resumedOutcome.proofreadContent)
+    }
+
+    @Test
+    fun wholeChapterDisconnectRetryResumesDirectlyFromPartialStreamCheckpoint() = runBlocking {
+        val firstHalf = "甲".repeat(500)
+        val secondHalf = "乙".repeat(500)
+        val fullText = "$firstHalf\n$secondHalf"
+        val (book, ch) = createBookAndChapter(fullText)
+
+        val retryPhase = AtomicBoolean(false)
+        val server = startServer { req ->
+            when {
+                req.requestIndex == 0 -> SseReply(
+                    // 首次请求流式输出前半段后模拟息屏断网
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$firstHalf"),
+                    finishReason = null,
+                    dropConnectionMidStream = true,
+                )
+                !retryPhase.get() -> SseReply(
+                    // 同次任务内的立即续写仍处于息屏无网状态，继续断流导致本次任务失败并保存段内断点
+                    chunks = emptyList(),
+                    finishReason = null,
+                    dropConnectionMidStream = true,
+                )
+                else -> {
+                    // 亮屏重试时必须直接携带 assistant 半截内容发起续写，不再重头请求
+                    assertTrue(req.lastUserMessage.contains("中断"))
+                    SseReply(
+                        chunks = listOf("\n$secondHalf\n${AiProofreadProtocol.CONTENT_END}"),
+                        finishReason = "stop",
+                    )
+                }
+            }
+        }
+        val settings = localSettings(server.baseUrl, maxChunkChars = 0)
+
+        try {
+            AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+            fail("Expected first attempt to fail after disconnect")
+        } catch (_: NoStackTraceException) {
+        }
+        val requestsAfterFirstAttempt = server.requestCount
+        retryPhase.set(true)
+
+        val resumed = AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+        // 重试仅发起 1 次续写请求即可补全整章，无需重头重新生成前半段
+        assertEquals(requestsAfterFirstAttempt + 1, server.requestCount)
+        assertEquals(fullText, resumed.proofreadContent)
+    }
+
+    private fun extractChunkFromPrompt(userMessage: String): String {
+        val marker = "=== 待校对的当前章节正文 ===\n"
+        val raw = if (userMessage.contains(marker)) {
+            userMessage.substringAfter(marker)
+        } else {
+            userMessage
+        }
+        return raw.removeSuffix("\n/no_think").removeSuffix("/no_think")
+    }
+
+    private fun startServer(handler: (CapturedRequest) -> SseReply): LocalSseServer {
+        val server = LocalSseServer(handler)
+        server.start()
+        servers.add(server)
+        return server
+    }
+
+    private data class CapturedRequest(
+        val requestIndex: Int,
+        val firstUserMessage: String,
+        val lastUserMessage: String,
+        val messageCount: Int,
+    )
+
+    private data class SseReply(
+        val chunks: List<String>,
+        val finishReason: String? = "stop",
+        val dropConnectionMidStream: Boolean = false,
+    )
+
+    /**
+     * 零外部依赖的轻量本地 SSE Mock 服务，绑定本机回环随机空闲端口。
+     */
+    private class LocalSseServer(
+        private val handler: (CapturedRequest) -> SseReply,
+    ) {
+        private val gson = Gson()
+        private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        private val serverSocket = ServerSocket(0, 16, loopback)
+        private val counter = AtomicInteger(0)
+        private val activeSockets = CopyOnWriteArrayList<Socket>()
+
+        @Volatile
+        private var closed = false
+
+        val baseUrl: String
+            get() = URI("http", null, loopback.hostAddress, serverSocket.localPort, null, null, null).toString()
+
+        val requestCount: Int
+            get() = counter.get()
+
+        fun start() {
+            thread(isDaemon = true, name = "ai-proofread-loopback-${serverSocket.localPort}") {
+                while (!closed) {
+                    val socket = try {
+                        serverSocket.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    activeSockets.add(socket)
+                    thread(isDaemon = true) {
+                        try {
+                            handleClient(socket)
+                        } catch (_: Exception) {
+                        } finally {
+                            activeSockets.remove(socket)
+                            try { socket.close() } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun handleClient(socket: Socket) {
+            socket.soTimeout = 10_000
+            val input = BufferedInputStream(socket.getInputStream())
+            val headerBytes = ByteArrayOutputStream()
+            var prev3 = 0
+            var prev2 = 0
+            var prev1 = 0
+            while (true) {
+                val b = input.read()
+                if (b == -1) return
+                headerBytes.write(b)
+                if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                    break
+                }
+                prev3 = prev2
+                prev2 = prev1
+                prev1 = b
+            }
+            val headersText = headerBytes.toString(StandardCharsets.UTF_8.name())
+            val contentLength = headersText.lines()
+                .firstOrNull { it.lowercase().startsWith("content-length:") }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.toIntOrNull()
+                ?: 0
+            val bodyBuf = ByteArray(contentLength)
+            var readTotal = 0
+            while (readTotal < contentLength) {
+                val n = input.read(bodyBuf, readTotal, contentLength - readTotal)
+                if (n <= 0) break
+                readTotal += n
+            }
+            val bodyText = String(bodyBuf, 0, readTotal, StandardCharsets.UTF_8)
+            val reqObj = runCatching { gson.fromJson(bodyText, JsonObject::class.java) }.getOrNull()
+            val messages = reqObj?.getAsJsonArray("messages") ?: JsonArray()
+            val userMessages = ArrayList<String>()
+            for (elem in messages) {
+                val obj = elem.asJsonObject
+                if (obj.get("role")?.asString == "user") {
+                    userMessages.add(obj.get("content")?.asString.orEmpty())
+                }
+            }
+            val captured = CapturedRequest(
+                requestIndex = counter.getAndIncrement(),
+                firstUserMessage = userMessages.firstOrNull().orEmpty(),
+                lastUserMessage = userMessages.lastOrNull().orEmpty(),
+                messageCount = messages.size(),
+            )
+            val reply = handler(captured)
+            writeSseResponse(socket.getOutputStream(), reply, socket)
+        }
+
+        private fun writeSseResponse(out: OutputStream, reply: SseReply, socket: Socket) {
+            if (reply.dropConnectionMidStream) {
+                // 使用带未完成 Content-Length 的响应并在中途强制 RST 断开，稳定复现 OkHttp 读流 IOException
+                val ssePayload = buildSseBody(reply.chunks, finishReason = null, includeDone = false)
+                val declaredLength = ssePayload.size + 4096
+                val header = (
+                    "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                        "Content-Length: $declaredLength\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ).toByteArray(StandardCharsets.UTF_8)
+                out.write(header)
+                out.write(ssePayload)
+                out.flush()
+                try { socket.setSoLinger(true, 0) } catch (_: Throwable) {}
+                try { socket.close() } catch (_: Throwable) {}
+                return
+            }
+
+            val ssePayload = buildSseBody(reply.chunks, reply.finishReason, includeDone = true)
+            val header = (
+                "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                    "Content-Length: ${ssePayload.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray(StandardCharsets.UTF_8)
+            out.write(header)
+            out.write(ssePayload)
+            out.flush()
+        }
+
+        private fun buildSseBody(
+            chunks: List<String>,
+            finishReason: String?,
+            includeDone: Boolean,
+        ): ByteArray {
+            val sb = StringBuilder()
+            chunks.forEach { piece ->
+                val delta = JsonObject().apply { addProperty("content", piece) }
+                val choice = JsonObject().apply { add("delta", delta) }
+                val frame = JsonObject().apply {
+                    add("choices", JsonArray().apply { add(choice) })
+                }
+                sb.append("data: ").append(gson.toJson(frame)).append("\n\n")
+            }
+            if (finishReason != null) {
+                val choice = JsonObject().apply {
+                    add("delta", JsonObject())
+                    addProperty("finish_reason", finishReason)
+                }
+                val frame = JsonObject().apply {
+                    add("choices", JsonArray().apply { add(choice) })
+                }
+                sb.append("data: ").append(gson.toJson(frame)).append("\n\n")
+            }
+            if (includeDone) {
+                sb.append("data: [DONE]\n\n")
+            }
+            return sb.toString().toByteArray(StandardCharsets.UTF_8)
+        }
+
+        fun close() {
+            closed = true
+            try { serverSocket.close() } catch (_: Throwable) {}
+            activeSockets.forEach { try { it.close() } catch (_: Throwable) {} }
+            activeSockets.clear()
+        }
+    }
+}
