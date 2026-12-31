@@ -367,9 +367,15 @@ class QualityUi(
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         binding.qualityBottom.doOnLayout { applySubtitleBottomScrim() }
+        // 圆形页 pager 底边挂 quality_bottom 顶边，字幕页挂 PARENT_ID，两者高度差即底栏高度；
+        // 以当前底边挂法 + 底栏实时高度计算，屏幕/横竖屏/底栏尺寸变化时随时拿到最新圆形页高度
+        pager.bottomInsetProvider = {
+            if (quality && pagerBottomTarget == ConstraintSet.PARENT_ID) {
+                binding.qualityBottom.height
+            } else 0
+        }
         binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            pager.subtitleBottomInset =
-                if (quality && showingSubtitleList) binding.qualityBottom.height else 0
+            pager.onAnchorGeometryChanged()
         }
         applyQualityMode(false)
     }
@@ -1430,10 +1436,6 @@ class QualityUi(
     }
 
     private fun applyPagerBottom(qualityMode: Boolean) {
-        // 字幕页 pager 比圆形页多占的高度 = 底部栏高度；传给字幕定位器抵消两页高度差，
-        // 保持现有约束链挂法不变（圆形页挂 quality_bottom、字幕页挂 PARENT_ID）
-        pager.subtitleBottomInset =
-            if (qualityMode && showingSubtitleList) binding.qualityBottom.height else 0
         val pv = binding.playerPager
         val orig = origPagerLp ?: run {
             origPagerLp = pv.layoutParams

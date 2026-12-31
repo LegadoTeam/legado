@@ -71,17 +71,33 @@ class AudioSubtitlePager(
     }
 
     /**
-     * 字幕页 pager 底边相对圆形页（quality_bottom 顶边）向下多占的高度。
-     * 圆形页为 0；字幕页为底部栏实测高度。仅用于抵消两页高度差，使实时字幕
-     * 在两种页面高度下的屏幕绝对位置完全一致，不改变任何布局约束。
+     * 实时提供字幕页 pager 比圆形页多占的高度（= 底部栏当前实测高度）。
+     * 圆形页高度 = pager.height - 该值，屏幕/横竖屏/底栏尺寸变化时随时可取最新值，
+     * 用它抵消两页高度差，使实时字幕在两种页面高度下的屏幕绝对位置完全一致，
+     * 不改变任何布局约束。
      */
-    var subtitleBottomInset = 0
-    private var lastRvHeight = -1
+    var bottomInsetProvider: (() -> Int)? = null
+    private var lastAnchorOffset = -1
 
     private fun anchorOffset(recyclerView: RecyclerView): Int {
-        val effectiveH = (recyclerView.height - if (isShowingSubtitleList) subtitleBottomInset else 0)
-            .coerceAtLeast(1)
+        val inset = if (qualityMode && isShowingSubtitleList) bottomInsetProvider?.invoke() ?: 0 else 0
+        val effectiveH = (recyclerView.height - inset).coerceAtLeast(1)
         return (effectiveH * .32f).roundToInt()
+    }
+
+    /** 外部几何（底栏高度等）变化后调用：锚点变了就用 MD3 动画平滑衔接，不生硬跳。 */
+    fun onAnchorGeometryChanged() {
+        if (!qualityMode || !isShowingSubtitleList) return
+        syncAnchorOffset(subtitleBinding.rvSubtitleList)
+    }
+
+    private fun syncAnchorOffset(rv: RecyclerView) {
+        val offset = anchorOffset(rv)
+        val previous = lastAnchorOffset
+        lastAnchorOffset = offset
+        if (previous >= 0 && offset != previous) {
+            scrollToActive(smooth = true)
+        }
     }
 
     init {
@@ -144,16 +160,16 @@ class AudioSubtitlePager(
             })
             addOnLayoutChangeListener { rv, _, _, _, _, _, _, _, _ ->
                 // 尾部留白 = 当前高度 - 锚点偏移，使章节末尾字幕也能停在实时字幕的同一高度
-                val bottomSpace = (rv.height - anchorOffset(rv)).coerceAtLeast(0)
+                val offset = anchorOffset(rv)
+                val bottomSpace = (rv.height - offset).coerceAtLeast(0)
                 if (rv.paddingBottom != bottomSpace) {
                     rv.setPadding(rv.paddingStart, rv.paddingTop, rv.paddingEnd, bottomSpace)
                 }
-                // 高度发生变化（圆形页↔字幕页、横竖屏、底栏尺寸变化）时，用与点击字幕相同的
-                // MD3 动画把实时字幕平滑接到新锚点，不再生硬跳一下
-                if (qualityMode && isShowingSubtitleList && rv.height != lastRvHeight) {
-                    val firstMeasure = lastRvHeight < 0
-                    lastRvHeight = rv.height
-                    if (!firstMeasure) scrollToActive(smooth = true)
+                // 高度/底栏尺寸变化导致锚点改变时，用与点击字幕相同的 MD3 动画衔接
+                if (qualityMode && isShowingSubtitleList) {
+                    val previous = lastAnchorOffset
+                    lastAnchorOffset = offset
+                    if (previous >= 0 && offset != previous) scrollToActive(smooth = true)
                 }
             }
             setOnTouchListener { _, event ->
