@@ -2114,4 +2114,3 @@ class QualityUi(
         backdrop.clearEffect()
     }
 }
-
