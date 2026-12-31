@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookSourceCheckState
 import io.legado.app.data.entities.Cache
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.SourceConfig
 import io.legado.app.model.jsSource.JsSourceUpsert
@@ -42,6 +43,79 @@ class BookSourceCheckStateTest {
     @After fun cleanUp() {
         database?.close()
         context.deleteDatabase(name)
+    }
+
+    @Test fun largeScriptsSurviveReplacementSelectionAndOrderedBackupReads() {
+        val dao = open().bookSourceDao
+        val key = "https://large.invalid"
+        // Exactly 3 MiB in UTF-8, with both Chinese and emoji split across 512 KiB boundaries.
+        val script = "/*" + "中📖".repeat((3 * 1024 * 1024 - 5) / 7) + "*/\n"
+        assertEquals(3 * 1024 * 1024, script.toByteArray().size)
+        val large = BookSource(bookSourceUrl = key, bookSourceName = "脚本", customOrder = 2, mainJs = script)
+        val first = BookSource(bookSourceUrl = "https://first.invalid", bookSourceName = "First", customOrder = 1)
+        val last = BookSource(bookSourceUrl = "https://last.invalid", bookSourceName = "Last", customOrder = 3)
+        dao.insert(last, large, first)
+        assertTrue(dao.getBookSourcePart(key)!!.hasJs)
+        assertTrue(dao.hasJsSource(key))
+        assertTrue(dao.getMainJs(key) == script)
+        assertTrue(dao.getBookSource(key)?.mainJs == script)
+        assertTrue(dao.getBookSourceAddBook(key)?.mainJs == script)
+
+        val library = script + "var answer = 42;"
+        val rule = ContentRule(content = "正文📖", nextContentUrl = "a.next@href")
+        dao.insert(large.copy(
+            bookSourceName = "规则", enabled = false, mainJs = null, jsLib = library,
+            header = "", loginUrl = null, ruleContent = rule
+        ))
+        assertFalse(dao.hasJsSource(key))
+        assertTrue(dao.getBookSourceAddBook(key) == null)
+        val saved = checkNotNull(dao.getBookSource(key))
+        assertFalse(dao.getBookSourcePart(key)!!.hasJs)
+        assertEquals("规则", saved.bookSourceName)
+        assertTrue(saved.mainJs == null)
+        assertTrue(saved.jsLib == library)
+        assertEquals("", saved.header)
+        assertNull(saved.loginUrl)
+        assertEquals(rule, saved.ruleContent)
+
+        val selected = dao.getBookSources(listOf(key, first.bookSourceUrl)).associateBy { it.bookSourceUrl }
+        assertEquals(setOf(key, first.bookSourceUrl), selected.keys)
+        assertTrue(selected[key]?.jsLib == library)
+        val all = dao.all
+        assertEquals(listOf(first.bookSourceUrl, key, last.bookSourceUrl), all.map { it.bookSourceUrl })
+        assertTrue(all[1].jsLib == library)
+        assertTrue(dao.search("规则").single().jsLib == library)
+        dao.enable(key, false)
+        assertNull(dao.getBookSourceAddBook(key))
+        assertTrue(dao.allDisabled.single().jsLib == library)
+    }
+
+    @Test fun mcpReplacementOfAnOversizedSourcePreservesItsUserSettings() = runBlocking {
+        val url = "https://$name.invalid"
+        val dao = appDb.bookSourceDao
+        val original = BookSource(
+            bookSourceUrl = url, bookSourceName = "Original", bookSourceGroup = "收藏",
+            enabled = false, enabledExplore = false, customOrder = 37, weight = 12, respondTime = 96,
+            jsLib = "/*" + "中".repeat(800_000) + "*/",
+        )
+        try {
+            dao.insert(original)
+            val replacement = """{"bookSourceUrl":"$url","bookSourceName":"Updated","searchUrl":"/search"}"""
+            val saved = McpSourceStore.saveDeclarative(replacement)
+            val read = checkNotNull(dao.getBookSource(url))
+            assertEquals("Updated", read.bookSourceName)
+            assertEquals("/search", read.searchUrl)
+            assertNull(read.jsLib)
+            assertFalse(read.enabled)
+            assertFalse(read.enabledExplore)
+            assertEquals("收藏", read.bookSourceGroup)
+            assertEquals(37, read.customOrder)
+            assertEquals(12, read.weight)
+            assertEquals(96L, read.respondTime)
+            assertEquals(saved.lastUpdateTime, McpSourceStore.saveDeclarative(replacement).lastUpdateTime)
+        } finally {
+            dao.delete(url)
+        }
     }
 
     @Test fun sourceReplacementAtEitherAddressInvalidatesOnlyTheStaleEdit() {

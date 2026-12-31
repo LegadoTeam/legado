@@ -18,7 +18,6 @@ import io.legado.app.model.CheckSourceResult
 import io.legado.app.model.Debug
 import io.legado.app.model.jsSource.JsSourceEngine
 import io.legado.app.model.jsSource.JsSourceUpsert
-import io.legado.app.utils.GSON
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.printOnDebug
 import io.modelcontextprotocol.kotlin.sdk.server.ClientConnection
@@ -356,7 +355,7 @@ object McpToolServer {
         ) { request ->
             try {
                 val summaries = McpFormat.summarizeSources(
-                    appDb.bookSourceDao.all,
+                    appDb.bookSourceDao.allPart,
                     request.arguments.str("search"),
                 )
                 ok("共 ${summaries.size} 条\n${McpFormat.truncate(McpFormat.toPrettyJson(summaries))}")
@@ -369,7 +368,7 @@ object McpToolServer {
 
         server.addTool(
             name = "get_source",
-            description = "按 bookSourceUrl 读取书源 JSON，超长内容最多返回 200000 字符。",
+            description = "按 bookSourceUrl 读取完整的书源 JSON。",
             inputSchema = ToolSchema(
                 properties = buildJsonObject {
                     put("url", stringProp("书源 bookSourceUrl"))
@@ -383,7 +382,7 @@ object McpToolServer {
                     ?: return@addTool err("参数 url 不能为空")
                 val source = appDb.bookSourceDao.getBookSource(url)
                     ?: return@addTool err("未找到书源，请检查书源地址")
-                ok(McpFormat.truncate(McpFormat.prettyJson(GSON.toJson(source)), 200_000))
+                ok(McpFormat.toPrettyJson(source))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

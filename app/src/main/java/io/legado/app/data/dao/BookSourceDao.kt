@@ -5,9 +5,12 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.sqlite.db.SupportSQLiteQuery
 import io.legado.app.constant.AppPattern
+import io.legado.app.data.entities.BOOK_SOURCE_QUERY_CHUNK_SIZE
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourceCheckState
 import io.legado.app.data.entities.BookSourcePart
@@ -52,14 +55,17 @@ interface BookSourceDao {
     fun flowSearchWithCheckDetail(searchKey: String): Flow<List<BookSourcePart>>
 
     @Query(
-        """select * from book_sources 
+        """select bookSourceUrl from book_sources
         where bookSourceName like '%' || :searchKey || '%'
         or bookSourceGroup like '%' || :searchKey || '%'
         or bookSourceUrl like '%' || :searchKey || '%'
         or bookSourceComment like '%' || :searchKey || '%' 
         order by customOrder asc"""
     )
-    fun search(searchKey: String): List<BookSource>
+    fun searchKeys(searchKey: String): List<String>
+
+    @Transaction
+    fun search(searchKey: String): List<BookSource> = getBookSources(searchKeys(searchKey))
 
     @Query(
         """select bp.*
@@ -82,12 +88,15 @@ interface BookSourceDao {
     fun flowGroupSearch(sourceGroup: String): Flow<List<BookSourcePart>>
 
     @Query(
-        """select t2.* from book_sources as t2
+        """select t2.bookSourceUrl from book_sources as t2
         where """ + NON_EMPTY_SOURCE_GROUP_CONDITION + """
         """ + SOURCE_GROUP_MEMBERSHIP_FILTER + """
         order by t2.customOrder asc"""
     )
-    fun groupSearch(sourceGroup: String): List<BookSource>
+    fun groupSearchKeys(sourceGroup: String): List<String>
+
+    @Transaction
+    fun groupSearch(sourceGroup: String): List<BookSource> = getBookSources(groupSearchKeys(sourceGroup))
 
     @Query("select * from book_sources_part where enabled = 1 order by customOrder asc")
     fun flowEnabled(): Flow<List<BookSourcePart>>
@@ -156,13 +165,16 @@ interface BookSourceDao {
     fun flowExploreGroupsUnProcessed(): Flow<List<String>>
 
     @Query(
-        """select * from book_sources 
+        """select bookSourceUrl from book_sources
         where bookSourceGroup like '%' || :group || '%' order by customOrder asc"""
     )
-    fun getByGroup(group: String): List<BookSource>
+    fun getByGroupKeys(group: String): List<String>
+
+    @Transaction
+    fun getByGroup(group: String): List<BookSource> = getBookSources(getByGroupKeys(group))
 
     @Query(
-        """select * from book_sources 
+        """select bookSourceUrl from book_sources
         where enabled = 1 
         and (bookSourceGroup = :group
             or bookSourceGroup like :group || ',%' 
@@ -170,7 +182,10 @@ interface BookSourceDao {
             or bookSourceGroup like  '%,' || :group || ',%')
         order by customOrder asc"""
     )
-    fun getEnabledByGroup(group: String): List<BookSource>
+    fun getEnabledByGroupKeys(group: String): List<String>
+
+    @Transaction
+    fun getEnabledByGroup(group: String): List<BookSource> = getBookSources(getEnabledByGroupKeys(group))
 
     @Query(
         """select t2.* from book_sources_part as t2
@@ -181,13 +196,16 @@ interface BookSourceDao {
     fun getEnabledPartByGroup(sourceGroup: String): List<BookSourcePart>
 
     @Query(
-        """select * from book_sources 
+        """select bookSourceUrl from book_sources
         where bookUrlPattern != 'NONE' and bookSourceType = :type order by customOrder asc"""
     )
-    fun getEnabledByType(type: Int): List<BookSource>
+    fun getEnabledByTypeKeys(type: Int): List<String>
 
-    @Query("select * from book_sources where enabled = 1 and bookSourceUrl = :baseUrl")
-    fun getBookSourceAddBook(baseUrl: String): BookSource?
+    @Transaction
+    fun getEnabledByType(type: Int): List<BookSource> = getBookSources(getEnabledByTypeKeys(type))
+
+    fun getBookSourceAddBook(baseUrl: String): BookSource? =
+        getBookSource(baseUrl)?.takeIf { it.enabled }
 
     @get:Query(
         """select bp.* 
@@ -199,38 +217,89 @@ interface BookSourceDao {
     )
     val hasBookUrlPattern: List<BookSourcePart>
 
-    @get:Query("select * from book_sources where bookSourceGroup is null or bookSourceGroup = ''")
-    val noGroup: List<BookSource>
+    @get:Query("select bookSourceUrl from book_sources where bookSourceGroup is null or bookSourceGroup = ''")
+    val noGroupKeys: List<String>
 
-    @get:Query("select * from book_sources order by customOrder asc")
+    @Transaction
+    fun readNoGroup(): List<BookSource> = getBookSources(noGroupKeys)
+
+    val noGroup: List<BookSource>
+        get() = readNoGroup()
+
+    @get:Query("select bookSourceUrl from book_sources order by customOrder asc")
+    val allKeys: List<String>
+
+    @Transaction
+    fun readAllSources(): List<BookSource> {
+        val keys = allKeys
+        return getBookSources(keys).also { check(it.size == keys.size) { "书源读取不完整" } }
+    }
+
     val all: List<BookSource>
+        get() = readAllSources()
 
     @get:Query("select * from book_sources_part order by customOrder asc")
     val allPart: List<BookSourcePart>
 
-    @get:Query("select * from book_sources where enabled = 1 order by customOrder")
+    @get:Query("select bookSourceUrl from book_sources where enabled = 1 order by customOrder")
+    val allEnabledKeys: List<String>
+
+    @Transaction
+    fun readAllEnabled(): List<BookSource> = getBookSources(allEnabledKeys)
+
     val allEnabled: List<BookSource>
+        get() = readAllEnabled()
 
     @get:Query("select * from book_sources_part where enabled = 1 order by customOrder asc")
     val allEnabledPart: List<BookSourcePart>
 
-    @get:Query("select * from book_sources where enabled = 0 order by customOrder")
+    @get:Query("select bookSourceUrl from book_sources where enabled = 0 order by customOrder")
+    val allDisabledKeys: List<String>
+
+    @Transaction
+    fun readAllDisabled(): List<BookSource> = getBookSources(allDisabledKeys)
+
     val allDisabled: List<BookSource>
+        get() = readAllDisabled()
 
     @get:Query(
-        """select * from book_sources 
+        """select bookSourceUrl from book_sources
         where """ + BOOK_SOURCE_NO_GROUP_FILTER
     )
+    val allNoGroupKeys: List<String>
+
+    @Transaction
+    fun readAllNoGroup(): List<BookSource> = getBookSources(allNoGroupKeys)
+
     val allNoGroup: List<BookSource>
+        get() = readAllNoGroup()
 
-    @get:Query("select * from book_sources where enabledExplore = 1 order by customOrder")
+    @get:Query("select bookSourceUrl from book_sources where enabledExplore = 1 order by customOrder")
+    val allEnabledExploreKeys: List<String>
+
+    @Transaction
+    fun readAllEnabledExplore(): List<BookSource> = getBookSources(allEnabledExploreKeys)
+
     val allEnabledExplore: List<BookSource>
+        get() = readAllEnabledExplore()
 
-    @get:Query("select * from book_sources where enabledExplore = 0 order by customOrder")
+    @get:Query("select bookSourceUrl from book_sources where enabledExplore = 0 order by customOrder")
+    val allDisabledExploreKeys: List<String>
+
+    @Transaction
+    fun readAllDisabledExplore(): List<BookSource> = getBookSources(allDisabledExploreKeys)
+
     val allDisabledExplore: List<BookSource>
+        get() = readAllDisabledExplore()
 
-    @get:Query("select * from book_sources where loginUrl is not null and loginUrl != ''")
+    @get:Query("select bookSourceUrl from book_sources where loginUrl is not null and loginUrl != ''")
+    val allLoginKeys: List<String>
+
+    @Transaction
+    fun readAllLogin(): List<BookSource> = getBookSources(allLoginKeys)
+
     val allLogin: List<BookSource>
+        get() = readAllLogin()
 
     @get:Query(
         """select bp.*
@@ -251,11 +320,40 @@ interface BookSourceDao {
     )
     val allEnabledGroupsUnProcessed: List<String>
 
-    @Query("select * from book_sources where bookSourceUrl = :key")
-    fun getBookSource(key: String): BookSource?
+    @Query("select * from book_sources where bookSourceUrl = :key and " + SOURCE_FITS_WINDOW)
+    fun getSourceRow(key: String): BookSource?
 
-    @Query("select * from book_sources where bookSourceUrl in (:keys)")
-    fun getBookSources(keys: List<String>): List<BookSource>
+    fun getBookSource(key: String): BookSource? =
+        getSourceRow(key) ?: if (has(key)) readLargeSource(key) else null
+
+    @Query("select * from book_sources where bookSourceUrl in (:keys) and " + SOURCE_FITS_WINDOW)
+    fun getSourceRows(keys: List<String>): List<BookSource>
+
+    // 保留筛选、备份的原始顺序。普通书源仍批量读取，只对超出窗口的行分块。
+    @Transaction
+    fun getBookSources(keys: List<String>): List<BookSource> =
+        keys.distinct().chunked(BOOK_SOURCE_QUERY_CHUNK_SIZE).flatMap { batch ->
+            val rows = getSourceRows(batch).associateBy { it.bookSourceUrl }
+            batch.mapNotNull { key -> rows[key] ?: readLargeSource(key) }
+        }
+
+    @Transaction
+    fun readLargeSource(key: String): BookSource? =
+        getSourceMetadata(key)?.let { restoreSourceText(it) }
+
+    @Query("""select bookSourceUrl, bookSourceName, bookSourceGroup, bookSourceType,
+        customOrder, enabled, enabledExplore, enabledCookieJar, lastUpdateTime, respondTime,
+        weight, eventListener, customButton, null as bookUrlPattern, null as jsLib,
+        null as concurrentRate, null as header, null as loginUrl, null as loginUi,
+        null as loginCheckJs, null as coverDecodeJs, null as bookSourceComment,
+        null as variableComment, null as exploreUrl, null as exploreScreen, null as searchUrl,
+        null as ruleExplore, null as ruleSearch, null as ruleBookInfo, null as ruleToc,
+        null as ruleContent, null as ruleReview, null as mainJs
+        from book_sources where bookSourceUrl = :key""")
+    fun getSourceMetadata(key: String): BookSource?
+
+    @RawQuery
+    fun sourceChunk(query: SupportSQLiteQuery): ByteArray?
 
     @Query("select * from book_sources_part where bookSourceUrl = :key")
     fun getBookSourcePart(key: String): BookSourcePart?
@@ -266,8 +364,8 @@ interface BookSourceDao {
     @Query("SELECT EXISTS(select 1 from book_sources where bookSourceUrl = :key)")
     fun has(key: String): Boolean
 
-    @Query("select mainJs from book_sources where bookSourceUrl = :key")
-    fun getMainJs(key: String): String?
+    @Transaction
+    fun getMainJs(key: String): String? = readSourceScript(key)
 
     fun hasJsSource(key: String): Boolean {
         return !getMainJs(key).isNullOrBlank()
