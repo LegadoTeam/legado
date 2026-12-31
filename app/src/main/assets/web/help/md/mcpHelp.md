@@ -5,7 +5,7 @@
 ## 管理书源
 
 - `list_sources` 列出书源摘要，可用 `search` 按名称或 URL 筛选。
-- `get_source` 读取书源 JSON。将摘要中的 `bookSourceUrl` 填入 `url`，超长内容会截断。
+- 将摘要中的 `bookSourceUrl` 填入 `url`，调用 `get_source` 可读取完整的书源 JSON。纯 JS 书源的脚本在 `mainJs` 字段中。
 - `save_source` 保存单个书源，同地址会覆盖。参数 `source` 接受 JS 脚本原文或声明式书源的 JSON 字符串。
 - `delete_sources` 按 `urls` 数组删除一个或多个书源。
 

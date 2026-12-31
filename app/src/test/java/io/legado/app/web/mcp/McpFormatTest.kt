@@ -1,7 +1,9 @@
 package io.legado.app.web.mcp
 
+import com.google.gson.JsonParser
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.BookSourcePart
+import io.legado.app.data.entities.rule.ContentRule
 import io.legado.app.model.CheckSourceResult
 import io.legado.app.model.CheckSourceStatus
 import org.junit.Assert.assertEquals
@@ -22,22 +24,54 @@ class McpFormatTest {
 
     @Test
     fun summarizeFilterAndShape() {
-        val a = BookSource(bookSourceName = "起点", bookSourceUrl = "https://a.com")
-        val b = BookSource(bookSourceName = "笔趣", bookSourceUrl = "https://b.com")
+        val sources = listOf(
+            BookSourcePart(bookSourceName = "起点", bookSourceUrl = "https://a.com"),
+            BookSourcePart(
+                bookSourceName = "笔趣",
+                bookSourceUrl = "https://b.com",
+                bookSourceGroup = "小说",
+                enabled = false,
+                hasJs = true,
+            ),
+        )
 
-        val all = McpFormat.summarizeSources(listOf(a, b), null)
-        val hit = McpFormat.summarizeSources(listOf(a, b), "B.COM")
-
+        val all = McpFormat.summarizeSources(sources, null)
         assertEquals(2, all.size)
         assertEquals("起点", all[0]["bookSourceName"])
         assertEquals(false, all[0]["isJsSource"])
-        assertEquals(1, hit.size)
-        assertEquals("https://b.com", hit[0]["bookSourceUrl"])
+        assertEquals("", all[0]["bookSourceGroup"])
+        assertEquals("https://b.com", all[1]["bookSourceUrl"])
+        assertEquals(true, all[1]["isJsSource"])
+        assertEquals(false, all[1]["enabled"])
+        assertEquals("小说", all[1]["bookSourceGroup"])
+        assertEquals(listOf(all[0]), McpFormat.summarizeSources(sources, "起"))
+        assertEquals(listOf(all[1]), McpFormat.summarizeSources(sources, "B.COM"))
+    }
+
+    @Test
+    fun sourceJsonKeepsLargeScriptsAndTrailingFields() {
+        val script = "/*" + "中文📖".repeat(70_000) + "*/\nvar end = \"末尾\";"
+        val source = BookSource(
+            bookSourceName = "大书源",
+            bookSourceUrl = "https://large.test",
+            jsLib = "var library = true;",
+            ruleContent = ContentRule(content = ".chapter@text"),
+            mainJs = script,
+            customButton = true,
+        )
+
+        assertTrue(script.length > 200_000)
+        val json = JsonParser.parseString(McpFormat.toPrettyJson(source)).asJsonObject
+        assertEquals(source.bookSourceName, json["bookSourceName"].asString)
+        assertEquals(source.bookSourceUrl, json["bookSourceUrl"].asString)
+        assertEquals(source.jsLib, json["jsLib"].asString)
+        assertEquals(".chapter@text", json.getAsJsonObject("ruleContent")["content"].asString)
+        assertTrue(script == json["mainJs"].asString)
+        assertTrue(json["customButton"].asBoolean)
     }
 
     @Test
     fun prettyJsonAndTruncateBoundary() {
-        assertTrue(McpFormat.prettyJson("{\"a\":1}").contains("\n"))
         assertTrue(McpFormat.toPrettyJson(mapOf("a" to 1)).contains("\n"))
         assertEquals("abc", McpFormat.truncate("abc", 5))
         val cut = McpFormat.truncate("abcdef", 5)
