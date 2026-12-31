@@ -1991,11 +1991,27 @@ class ReadAloudMenuUiTest {
 
     private fun swipePage(next: Boolean) {
         // Start within the page so Android's edge-back gesture does not consume the swipe.
+        // Keep the gesture above the floating read-aloud controls, which can sit around 70% height.
         val offset = if (next) .3f else -.3f
-        onView(withId(R.id.read_view)).perform(GeneralSwipeAction(Swipe.FAST,
-            { view -> GeneralLocation.CENTER.calculateCoordinates(view).also { it[0] += view.width * offset } },
-            { view -> GeneralLocation.CENTER.calculateCoordinates(view).also { it[0] -= view.width * offset } },
-            Press.FINGER))
+        val before = ReadBook.durPageIndex
+        repeat(2) {
+            onView(withId(R.id.read_view)).perform(GeneralSwipeAction(Swipe.FAST,
+                { view -> GeneralLocation.CENTER.calculateCoordinates(view).also {
+                    it[0] += view.width * offset
+                    it[1] -= view.height * .25f
+                } },
+                { view -> GeneralLocation.CENTER.calculateCoordinates(view).also {
+                    it[0] -= view.width * offset
+                    it[1] -= view.height * .25f
+                } },
+                Press.FINGER))
+            val deadline = SystemClock.uptimeMillis() + 1000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (ReadBook.durPageIndex != before) return
+                SystemClock.sleep(20)
+            }
+            instrumentation.waitForIdleSync()
+        }
     }
 
     private fun playbackFlag(name: String, value: Boolean) {
