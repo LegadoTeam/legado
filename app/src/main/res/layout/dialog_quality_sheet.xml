@@ -28,6 +28,7 @@
         android:id="@+id/sheet_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipChildren="false"
         android:clipToPadding="false"
         android:fillViewport="false"
         android:overScrollMode="ifContentScrolls">
@@ -36,6 +37,8 @@
             android:id="@+id/sheet_content"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:paddingHorizontal="16dp"
             android:paddingBottom="16dp" />
     </androidx.core.widget.NestedScrollView>
