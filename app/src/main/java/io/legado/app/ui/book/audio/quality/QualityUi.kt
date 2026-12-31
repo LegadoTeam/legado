@@ -24,8 +24,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
@@ -323,8 +321,6 @@ class QualityUi(
                 isUserSeeking = false
             }
         })
-        // 仅扩大进度条的触摸命中区到 48dp，不改控件高度、间距或任何视觉
-        installProgressTouchDelegate()
         // 读屏聚焦进度条时拼接当前时间/百分比；读取现有文本，不额外改 UI 或刷新频率
         binding.qualityProgress.accessibilityValueProvider = {
             val current = binding.tvDurTime.text?.toString().orEmpty()
@@ -2030,23 +2026,6 @@ class QualityUi(
         return am?.isEnabled == true && am.isTouchExplorationEnabled
     }
 
-    private fun installProgressTouchDelegate() {
-        val parent = binding.qualityBottom
-        val progress = binding.qualityProgress
-        parent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (progress.height <= 0) return@addOnLayoutChangeListener
-            val rect = Rect()
-            progress.getHitRect(rect)
-            val extra = (dp(48f) - progress.height).coerceAtLeast(0)
-            if (extra <= 0) return@addOnLayoutChangeListener
-            val topExtra = min(extra / 2, rect.top)
-            val bottomExtra = extra - topExtra
-            rect.top -= topExtra
-            rect.bottom += bottomExtra
-            parent.touchDelegate = ExpandedTouchDelegate(rect, progress)
-        }
-    }
-
     /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
@@ -2136,44 +2115,3 @@ class QualityUi(
     }
 }
 
-/**
- * 进度条扩大触摸区转发：系统 TouchDelegate 会把扩展区点按映射到目标中心，
- * 丢失原横坐标；这里保留横坐标，只把纵坐标限制到目标高度内。
- */
-internal class ExpandedTouchDelegate(
-    bounds: Rect,
-    private val target: View,
-) : TouchDelegate(bounds, target) {
-    private val hitBounds = Rect(bounds)
-    private var tracking = false
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (!target.isEnabled || !hitBounds.contains(event.x.toInt(), event.y.toInt())) {
-                    tracking = false
-                    return false
-                }
-                tracking = true
-            }
-            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!tracking) return false
-            }
-            else -> return false
-        }
-        val mapped = MotionEvent.obtain(event)
-        val maxY = (target.height - 1).coerceAtLeast(0).toFloat()
-        val localX = event.x - target.left
-        val localY = (event.y - target.top).coerceIn(0f, maxY)
-        mapped.setLocation(localX, localY)
-        val handled = target.dispatchTouchEvent(mapped)
-        mapped.recycle()
-        if (event.actionMasked == MotionEvent.ACTION_UP ||
-            event.actionMasked == MotionEvent.ACTION_CANCEL ||
-            (event.actionMasked == MotionEvent.ACTION_DOWN && !handled)
-        ) {
-            tracking = false
-        }
-        return handled
-    }
-}
