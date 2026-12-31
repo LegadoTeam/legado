@@ -328,6 +328,36 @@ java.hexDecodeToString(hex: String)
 utf8 编码为hexString
 java.hexEncodeToString(utf8: String)
 ```
+* WebAssembly（试验）
+
+书源规则和 JS 书源可直接使用 `WebAssembly`。下面这个小模块导出一个 32 位整数加法函数，整段可直接放进 JS 规则中，结果为 `42`。
+
+```js
+var bytes = new Uint8Array([
+    0,97,115,109,1,0,0,0,
+    1,7,1,96,2,127,127,1,127,
+    3,2,1,0,
+    7,7,1,3,97,100,100,0,0,
+    10,9,1,7,0,32,0,32,1,106,11
+]);
+var module = new WebAssembly.Module(bytes);
+var instance = new WebAssembly.Instance(module);
+instance.exports.add(20, 22);
+```
+
+也可以把最后三行换成下面的表达式。传入字节得到 `{module, instance}`，传入已编译的模块直接得到实例。JS 书源函数里要用 `return` 返回整条链。
+
+```js
+WebAssembly.instantiate(bytes, {}).then(function (pair) {
+    return pair.instance.exports.add(20, 22);
+});
+```
+
+- 可传 `ArrayBuffer`、指定范围的类型化数组或 `java.base64DecodeToByteArray(...)` 返回的字节。仅使用可信模块。可用 `WebAssembly.validate(bytes)` 检查当前支持范围，或用 `WebAssembly.compile(bytes)` 得到模块的 Promise。
+- 支持 `WebAssembly.Module.exports(module)` 和 `WebAssembly.Module.imports(module)`。首版仅支持不依赖外部导入的数值函数，`i64` 对应 BigInt。暂不支持导入函数、表、内存导出、数据段、启动段、WASI 和流式加载。
+- 模块最大 64 KiB，内部线性内存最多 16 页（1 MiB），每次调用最多执行 100 万条指令。执行陷阱或超限后需重新创建实例。
+- 规则结束时可取得由以上接口发起、已经完成的 Promise 链结果。请使用同步写法或 `.then()`，没有浏览器事件循环，不等待网络等外部异步任务。
+
 * 标识id
 ```js
 java.randomUUID()

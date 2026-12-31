@@ -233,7 +233,7 @@ object RhinoScriptEngine {
     }
 
     fun unwrapReturnValue(result: Any?): Any? {
-        var result1 = result
+        var result1 = RhinoWebAssembly.unwrapResult(result)
         if (result1 is Wrapper) {
             result1 = result1.unwrap()
         }

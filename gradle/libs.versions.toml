@@ -38,6 +38,7 @@ ktor = "3.6.0"
 
 #kotlinxSerialization = "1.8.0"
 swiperefreshlayout = "1.2.0"
+chicory = "1.5.2"
 collection = "1.6.0"
 
 zxingLite = "3.5.0"
@@ -84,6 +85,7 @@ viewpager2 = "1.1.0"
 firebaseBom = "34.14.1"
 
 [libraries]
+chicory-runtime = { module = "com.dylibso.chicory:runtime", version.ref = "chicory" }
 
 activity-activity = { module = "androidx.activity:activity", version.ref = "activity" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }

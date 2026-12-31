@@ -114,6 +114,7 @@ object RhinoClassShutter : ClassShutter {
             add("java.lang.reflect")
             add("java.lang.invoke")
             add("io.legado.app.data.dao")
+            add("com.dylibso.chicory")
             add("com.script")
             add("org.mozilla")
             add("sun")

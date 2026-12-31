@@ -50,6 +50,7 @@ internal fun verifyBookSourceRequests(engine: CronetEngine): String {
     check(!RhinoClassShutter.visibleToScripts("java.lang.Class"))
     check(!RhinoClassShutter.visibleToScripts("android.database.Cursor"))
     check(!RhinoClassShutter.visibleToScripts("libcore.io.Os"))
+    check(!RhinoClassShutter.visibleToScripts("com.dylibso.chicory.runtime.Instance"))
     val server = object : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response {
             val html = when (session.uri) {
@@ -75,6 +76,7 @@ internal fun verifyBookSourceRequests(engine: CronetEngine): String {
             ruleToc = TocRule(chapterList = "a", chapterName = "text", chapterUrl = "href"),
             ruleContent = ContentRule(content = "p@text"),
         )
+        verifyBookSourceWasm(source)
         val urls = setOf("$base/search?q=River", "$base/detail", "$base/toc", "$base/chapter")
         verifyCronetRequests(engine, urls) {
             runBlocking {
@@ -95,5 +97,29 @@ internal fun verifyBookSourceRequests(engine: CronetEngine): String {
         return "bookSource=search,info,toc,content"
     } finally {
         server.stop()
+    }
+}
+
+private fun verifyBookSourceWasm(source: BookSource) {
+    val results = source.evalJS(
+        """
+        (function () {
+            const bytes = new Uint8Array([
+                0,97,115,109,1,0,0,0,
+                1,7,1,96,2,127,127,1,127,
+                3,2,1,0,
+                7,7,1,3,97,100,100,0,0,
+                10,9,1,7,0,32,0,32,1,106,11
+            ]);
+            const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+            const sync = instance.exports.add(19, 23);
+            return WebAssembly.instantiate(bytes).then(function (pair) {
+                return sync + "|" + pair.instance.exports.add(44, -2);
+            });
+        })()
+        """.trimIndent()
+    )
+    check(results == "42|42") {
+        "Unexpected WebAssembly results from book source: $results"
     }
 }
