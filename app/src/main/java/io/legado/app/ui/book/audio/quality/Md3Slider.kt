@@ -110,6 +110,8 @@ class Md3Slider @JvmOverloads constructor(
 
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
+        // 禁用态整体淡出而不是让每一笔半透明绘制，否则圆点与下方轨道重叠处会叠色变深。
+        alpha = if (enabled) 1f else DISABLED_ALPHA
         if (!enabled) resetTouch()
         invalidate()
     }
@@ -210,17 +212,16 @@ class Md3Slider @JvmOverloads constructor(
         val right = (w - thumbRadius).coerceAtLeast(left)
         val fraction = progress()
         val thumbX = left + (right - left) * fraction
-        val alpha = if (isEnabled) 1f else 0.38f
 
         val inactiveStart = (thumbX + gap).coerceAtMost(right)
         if (inactiveStart < right) {
-            trackPaint.color = applyAlpha(inactiveColor, alpha)
+            trackPaint.color = inactiveColor
             rect.set(inactiveStart, cy - trackHalfHeight, right, cy + trackHalfHeight)
             canvas.drawRoundRect(rect, trackHalfHeight, trackHalfHeight, trackPaint)
         }
         val activeEnd = (thumbX - gap).coerceAtLeast(left)
         if (activeEnd > left) {
-            trackPaint.color = applyAlpha(activeColor, alpha)
+            trackPaint.color = activeColor
             rect.set(left, cy - trackHalfHeight, activeEnd, cy + trackHalfHeight)
             canvas.drawRoundRect(rect, trackHalfHeight, trackHalfHeight, trackPaint)
         }
@@ -234,19 +235,16 @@ class Md3Slider @JvmOverloads constructor(
             for (i in 0..intervals) {
                 val tickX = left + (right - left) * (i.toFloat() / intervals)
                 if (abs(tickX - thumbX) < gap + tickRadius) continue
-                tickPaint.color = applyAlpha(
-                    if (tickX < thumbX) activeTickColor else inactiveTickColor,
-                    alpha,
-                )
+                tickPaint.color = if (tickX < thumbX) activeTickColor else inactiveTickColor
                 canvas.drawCircle(tickX, cy, tickRadius, tickPaint)
             }
         }
 
         if (pressFraction > 0f) {
-            haloPaint.color = applyAlpha(thumbColor, 0.12f * pressFraction * alpha)
+            haloPaint.color = applyAlpha(thumbColor, 0.12f * pressFraction)
             canvas.drawCircle(thumbX, cy, haloRadius, haloPaint)
         }
-        thumbPaint.color = applyAlpha(thumbColor, alpha)
+        thumbPaint.color = thumbColor
         canvas.drawCircle(thumbX, cy, thumbRadius * (1f + 0.10f * pressFraction), thumbPaint)
     }
 
@@ -295,5 +293,6 @@ class Md3Slider @JvmOverloads constructor(
 
     private companion object {
         const val MAX_TICKS = 24
+        const val DISABLED_ALPHA = 0.38f
     }
 }
