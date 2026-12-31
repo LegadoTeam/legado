@@ -4,6 +4,7 @@ import androidx.collection.LruCache
 import com.google.gson.reflect.TypeToken
 import com.script.CompiledScript
 import com.script.ScriptBindings
+import com.script.SharedGlobalStateHandle
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.constant.AppLog
 import io.legado.app.exception.NoStackTraceException
@@ -33,9 +34,21 @@ object SharedJsScope {
     private val cacheFolder by lazy { File(appCtx.cacheDir, "shareJs") }
     private val aCache by lazy { ACache.get(cacheFolder) }
 
-    private val scopeMap = LruCache<String, WeakReference<ScriptBindings>>(16)
+    // Only direct calls without a source use this small, weak cache.
+    private data class LibraryKey(val digest: String, val files: Set<String>)
+    private class LibrarySlot {
+        var bindings: WeakReference<ScriptBindings>? = null
+    }
+
+    private val scopeMap = LruCache<LibraryKey, LibrarySlot>(16)
+    private val downloads = mutableMapOf<String, Lazy<Result<String>>>()
     private val scopeLock = Any()
-    private val scopeCreationLocks = ConcurrentHashMap<String, ScopeCreationLock>()
+    // Up to 16 entries and at most 1M source characters. The exact script
+    // text is the key, so a late response cannot replace a newer version.
+    private val compiledLibraries = object : LruCache<String, Lazy<CompiledScript>>(1024 * 1024) {
+        override fun sizeOf(key: String, value: Lazy<CompiledScript>) = maxOf(64 * 1024, key.length)
+    }
+
     private const val CRYPTO_JS_ASSET = "scripts/cryptojs.min.js"
     private const val SECURE_RANDOM_BINDING = "__legadoSecureRandomInt"
 
@@ -105,81 +118,63 @@ object SharedJsScope {
         getScope(jsLib, coroutineContext, null)
 
     internal fun getScope(
-        jsLib: String?, coroutineContext: CoroutineContext?, task: TaskCookieStore?
+        jsLib: String?,
+        coroutineContext: CoroutineContext?,
+        task: TaskCookieStore?,
+        state: SharedGlobalStateHandle? = null,
     ): ScriptBindings? {
-        if (jsLib.isNullOrBlank()) {
-            return null
+        if (jsLib.isNullOrBlank()) return null
+
+        fun load() = createScope().also { scope ->
+            installCryptoJs(scope, coroutineContext)
+            evaluateJsLib(jsLib, scope, coroutineContext)
+            preventExtensions(scope)
         }
-        val key = MD5Utils.md5Encode(jsLib)
-        // A warm task need not wait for another task downloading the same library.
-        if (task == null) {
-            getCachedScope(key)?.let { return it }
-        } else {
-            task.librarySlot(key).bindings?.let { return it }
-        }
-        val creationLock = acquireScopeCreationLock(scopeCreationLocks, key)
-        try {
-            return synchronized(creationLock.monitor) {
-                // Explicit globals are only one source of state. The evaluated library
-                // also owns mutable objects and closures, so isolate its parent too.
-                val slot = task?.librarySlot(key)
-                val cached = if (slot == null) getCachedScope(key) else slot.bindings
-                cached ?: createScope().also { scope ->
-                    installCryptoJs(scope, coroutineContext)
-                    evaluateJsLib(jsLib, scope, coroutineContext)
-                    preventExtensions(scope)
-                    if (slot != null) {
-                        scope.attachPrivateGlobal()
-                        slot.bindings = scope
-                    } else {
-                        synchronized(scopeLock) {
-                            scopeMap.put(key, WeakReference(scope))
-                        }
-                    }
+
+        if (task != null) {
+            val slot = task.librarySlot(MD5Utils.md5Encode(jsLib))
+            return synchronized(slot) {
+                slot.bindings ?: load().also {
+                    it.attachPrivateGlobal()
+                    slot.bindings = it
                 }
             }
-        } finally {
-            releaseScopeCreationLock(scopeCreationLocks, key, creationLock)
+        }
+        if (state != null) return state.getOrCreateLibrary { load() }
+
+        val key = LibraryKey(MD5Utils.md5Encode(jsLib), libraryFiles(jsLib))
+        val slot = synchronized(scopeLock) {
+            scopeMap[key] ?: LibrarySlot().also { scopeMap.put(key, it) }
+        }
+        return synchronized(slot) {
+            slot.bindings?.get() ?: load().also { slot.bindings = WeakReference(it) }
         }
     }
 
     fun remove(jsLib: String?) = remove(jsLib, null)
 
     internal fun remove(jsLib: String?, task: TaskCookieStore?) {
-        if (jsLib.isNullOrBlank()) {
-            return
-        }
+        if (jsLib.isNullOrBlank()) return
         val key = MD5Utils.md5Encode(jsLib)
-        val creationLock = acquireScopeCreationLock(scopeCreationLocks, key)
-        try {
-            synchronized(creationLock.monitor) {
-                if (task != null && !task.clearLibrary(key)) return
-                parseJsLibMap(jsLib)?.values?.forEach { value ->
-                    if (value.isAbsUrl()) {
-                        val fileName = MD5Utils.md5Encode(value)
-                        aCache.remove(fileName)
-                    }
-                }
-                if (task != null) return
-                synchronized(scopeLock) {
-                    scopeMap.remove(key)
-                }
-                ScriptBindings.removeSharedGlobalStates("$key:")
+        val files = libraryFiles(jsLib)
+        synchronized(scopeLock) {
+            if (task != null && !task.clearLibrary(key)) return
+            files.forEach { file ->
+                downloads.remove(file)
+                aCache.remove(file)
             }
-        } finally {
-            releaseScopeCreationLock(scopeCreationLocks, key, creationLock)
+            if (task != null) return
+            scopeMap.snapshot().keys.forEach { cached ->
+                if (cached.digest == key || cached.files.any { it in files }) scopeMap.remove(cached)
+            }
+            ScriptBindings.removeSharedGlobalStates("$key:", files)
         }
     }
 
-    private fun getCachedScope(key: String): ScriptBindings? {
-        return synchronized(scopeLock) {
-            val reference = scopeMap[key] ?: return@synchronized null
-            reference.get() ?: run {
-                scopeMap.remove(key)
-                null
-            }
-        }
-    }
+    internal fun libraryFiles(jsLib: String): Set<String> =
+        parseJsLibMap(jsLib)?.values.orEmpty()
+            .filter { it.isAbsUrl() }
+            .mapTo(mutableSetOf()) { MD5Utils.md5Encode(it) }
 
     private fun <K : Any> acquireScopeCreationLock(
         locks: ConcurrentHashMap<K, ScopeCreationLock>,
@@ -261,26 +256,52 @@ object SharedJsScope {
         if (jsMap != null) {
             jsMap.values.forEach { value ->
                 if (value.isAbsUrl()) {
-                    val fileName = MD5Utils.md5Encode(value)
-                    var js = aCache.getAsString(fileName)
-                    if (js == null) {
-                        js = runBlocking {
-                            okHttpClient.newCallStrResponse {
-                                url(value)
-                            }.body
-                        }
-                        if (js != null) {
-                            aCache.put(fileName, js)
-                        } else {
-                            throw NoStackTraceException("下载jsLib-${value}失败")
-                        }
-                    }
-                    RhinoScriptEngine.eval(js, scope, coroutineContext)
+                    evaluateLibrary(loadRemoteLibrary(value), scope, coroutineContext)
                 }
             }
         } else {
-            RhinoScriptEngine.eval(jsLib, scope, coroutineContext)
+            evaluateLibrary(jsLib, scope, coroutineContext)
         }
+    }
+
+    private fun evaluateLibrary(js: String, scope: ScriptBindings, context: CoroutineContext?) {
+        // RhinoContext.normalizeLegacySource consults the runtime scope when
+        // recovering old block declarations, including earlier files in a map.
+        if ("let" in js || "const" in js) {
+            RhinoScriptEngine.eval(js, scope, context)
+            return
+        }
+        val script = synchronized(compiledLibraries) {
+            compiledLibraries[js] ?: lazy { RhinoScriptEngine.compile(js) }.also {
+                compiledLibraries.put(js, it)
+            }
+        }
+        script.value.eval(scope, context)
+    }
+
+    private fun loadRemoteLibrary(address: String): String {
+        val file = MD5Utils.md5Encode(address)
+        val download = synchronized(scopeLock) {
+            aCache.getAsString(file)?.let { return it }
+            downloads.getOrPut(file) {
+                lazy {
+                    runCatching {
+                        runBlocking { okHttpClient.newCallStrResponse { url(address) }.body }
+                            ?: throw NoStackTraceException("下载jsLib-$address 失败")
+                    }
+                }
+            }
+        }
+        // Fetch outside the cache lock. A refresh detaches this download without
+        // waiting for it, so late results can only reach the original callers.
+        val result = download.value
+        synchronized(scopeLock) {
+            if (downloads[file] === download) {
+                downloads.remove(file)
+                result.onSuccess { aCache.put(file, it) }
+            }
+        }
+        return result.getOrThrow()
     }
 
     private fun parseJsLibMap(jsLib: String): Map<String, String>? {

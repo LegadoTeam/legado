@@ -421,7 +421,7 @@ class AnalyzeUrl(
             bindings["infoMap"] = infoMap
         }
         val sharedGlobalStateKey = source?.getSharedGlobalStateKey()
-        val sharedScope = source?.getShareScope(coroutineContext)
+        val sharedScope = source?.getShareScope(coroutineContext, sharedGlobalStateKey)
             ?: SharedJsScope.getCryptoScope(source ?: this, coroutineContext)
         val scope = if (sharedScope == null) {
             RhinoScriptEngine.getRuntimeScope(bindings)

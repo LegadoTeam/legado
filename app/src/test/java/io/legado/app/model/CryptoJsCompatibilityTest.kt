@@ -6,6 +6,8 @@ import com.script.rhino.RhinoScriptEngine
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.source.clearSharedGlobalState
+import io.legado.app.help.source.getShareScope
+import io.legado.app.help.source.getSharedGlobalStateKey
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.jsSource.JsSourceConfig
@@ -397,6 +399,55 @@ class CryptoJsCompatibilityTest {
     }
 
     @Test
+    fun `library objects and closures belong to one source generation`() {
+        val jsLib = """
+            var box = { count: 0 };
+            var nextCount = (function() {
+                var count = 0;
+                return function() { return ++count; };
+            })();
+        """.trimIndent()
+        val step = "[++box.count, nextCount()].join('|')"
+        val book = BookSource(bookSourceUrl = "https://127.0.0.1/first", jsLib = jsLib)
+        val other = book.copy(bookSourceUrl = "https://127.0.0.1/second")
+        val rss = RssSource(sourceUrl = book.bookSourceUrl, jsLib = jsLib)
+
+        assertEquals("1|1", book.evalJS(step))
+        val compiled = field("compiledLibraries").get(SharedJsScope) as LruCache<*, *>
+        val script = requireNotNull(compiled.snapshot()[jsLib])
+        assertEquals("1|1", other.evalJS(step))
+        assertSame(script, compiled.snapshot()[jsLib])
+        assertEquals("1|1", rss.evalJS(step))
+        assertEquals("2|2", AnalyzeRule(source = book.copy()).evalJS(step))
+
+        val oldHandle = requireNotNull(book.getSharedGlobalStateKey())
+        val oldLibrary = requireNotNull(book.getShareScope())
+        book.clearSharedGlobalState()
+        val delayed = ScriptBindings().apply { chainTo(oldLibrary, oldHandle) }
+        assertEquals("3|3", RhinoScriptEngine.eval("globalThis.late = true; $step", delayed))
+
+        assertEquals("undefined", book.evalJS("typeof globalThis.late"))
+        assertEquals("1|1", book.copy().evalJS(step))
+        assertEquals("2|2", other.evalJS(step))
+        assertEquals("2|2", rss.evalJS(step))
+    }
+
+    @Test
+    fun `legacy const in a library keeps scope aware compilation`() {
+        val jsLib = """
+            with ({}) {}
+            function readLegacy() {
+                if (true) { const visible = 'ok'; }
+                return visible;
+            }
+        """.trimIndent()
+        val source = BookSource(bookSourceUrl = "https://127.0.0.1/legacy", jsLib = jsLib)
+        assertEquals("ok", source.evalJS("readLegacy()"))
+        val compiled = field("compiledLibraries").get(SharedJsScope) as LruCache<*, *>
+        assertTrue(jsLib !in compiled.snapshot())
+    }
+
+    @Test
     fun `production state cleanup is source specific and refresh aware`() {
         val jsLib = "var cleanupLibraryMarker = true;"
         val sourceKey = "https://127.0.0.1/shared-key"
@@ -719,6 +770,7 @@ class CryptoJsCompatibilityTest {
     private fun resetScopes() {
         clearCryptoScopes()
         clearCustomScopes()
+        (field("compiledLibraries").get(SharedJsScope) as LruCache<*, *>).evictAll()
         ScriptBindings.clearSharedGlobalStates()
     }
 
@@ -732,8 +784,6 @@ class CryptoJsCompatibilityTest {
     private fun clearCustomScopes() {
         val cache = field("scopeMap").get(SharedJsScope) as LruCache<*, *>
         cache.evictAll()
-        val locks = field("scopeCreationLocks").get(SharedJsScope) as MutableMap<*, *>
-        locks.clear()
     }
 
     private fun field(name: String): Field {

@@ -831,6 +831,96 @@ class AutoTaskBatchInstrumentedTest {
         }
     }
 
+    private class LibraryServer(holdFirst: Boolean = false) : NanoHTTPD("127.0.0.1", 0) {
+        val url by lazy { "http://127.0.0.1:$listeningPort/${UUID.randomUUID()}.js" }
+        val requests = AtomicInteger()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(if (holdFirst) 1 else 0)
+
+        fun source(name: String) = BookSource(
+            bookSourceUrl = "$url#$name",
+            jsLib = """{"$name":"$url"}"""
+        )
+
+        override fun serve(session: IHTTPSession): Response {
+            val version = requests.incrementAndGet()
+            if (version == 1) {
+                started.countDown()
+                release.await(15, TimeUnit.SECONDS)
+            }
+            return newFixedLengthResponse(
+                Response.Status.OK, "application/javascript", "var libVersion = 'v$version';"
+            )
+        }
+    }
+
+    @Test
+    fun refreshingRemoteLibraryFromJsInvalidatesWarmAliasesAfterCurrentEvaluation() {
+        val server = LibraryServer()
+        val other = LibraryServer()
+        server.start()
+        other.start()
+        val source = server.source("original")
+        val alias = server.source("alias").apply {
+            jsLib = """{"first":"${other.url}","second":"${server.url}"}"""
+        }
+        val unrelated = other.source("unrelated")
+        try {
+            unrelated.evalJS("globalThis.marker = 'kept'")
+            assertEquals("v1", alias.evalJS("globalThis.previous = libVersion; libVersion"))
+            assertEquals("v1", source.evalJS("source.refreshJSLib(); libVersion"))
+            assertEquals("v2|undefined", alias.evalJS("[libVersion, typeof globalThis.previous].join('|')"))
+            assertEquals("v2", source.evalJS("libVersion"))
+            assertEquals("kept", unrelated.evalJS("globalThis.marker"))
+            assertEquals(2, server.requests.get())
+            assertEquals(1, other.requests.get())
+        } finally {
+            server.stop()
+            other.stop()
+            SharedJsScope.remove(source.jsLib)
+            SharedJsScope.remove(alias.jsLib)
+        }
+    }
+
+    @Test
+    fun refreshingPendingLibraryDoesNotWaitForOrReuseOldDownload() =
+        checkPendingLibraryRefresh(throughAlias = false)
+
+    @Test
+    fun refreshingPendingLibraryThroughAliasRejectsLateWrites() =
+        checkPendingLibraryRefresh(throughAlias = true)
+
+    private fun checkPendingLibraryRefresh(throughAlias: Boolean) {
+        val server = LibraryServer(holdFirst = true)
+        server.start()
+        val source = server.source("original")
+        val target = if (throughAlias) server.source("alias") else source
+        val probe = server.source("probe")
+        try {
+            runBlocking(Dispatchers.IO) {
+                val pending = async { source.evalJS("globalThis.previous = libVersion; libVersion") }
+                try {
+                    assertTrue(server.started.await(10, TimeUnit.SECONDS))
+                    val refresh = async { target.refreshJSLib() }
+                    withTimeout(5_000) { refresh.await() }
+                } finally {
+                    server.release.countDown()
+                }
+                assertEquals("v1", pending.await())
+            }
+            // A never-used library key can only pick up the old download from disk.
+            assertEquals("v2", probe.evalJS("libVersion"))
+            assertEquals("v2|undefined", source.evalJS("[libVersion, typeof globalThis.previous].join('|')"))
+            assertEquals(2, server.requests.get())
+        } finally {
+            server.release.countDown()
+            server.stop()
+            SharedJsScope.remove(source.jsLib)
+            SharedJsScope.remove(target.jsLib)
+            SharedJsScope.remove(probe.jsLib)
+        }
+    }
+
     @Test
     fun warmTaskLibraryDoesNotWaitForAnotherTasksDownload() = runBlocking(Dispatchers.IO) {
         val started = CountDownLatch(1)
