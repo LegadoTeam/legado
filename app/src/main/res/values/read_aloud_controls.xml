@@ -9,6 +9,8 @@
     <string formatted="false" name="read_aloud_controls_auto_hide">自动隐藏</string>
     <string formatted="false" name="read_aloud_controls_drag">允许拖动</string>
     <string formatted="false" name="read_aloud_controls_dock">贴靠左右边缘</string>
+    <string formatted="false" name="read_aloud_controls_button_slide">胶囊按钮滑入渐显</string>
+    <string formatted="false" name="read_aloud_controls_button_slide_summary">长条切封面胶囊时暂停与关闭按钮从胶囊向右滑入；关闭则原地渐显</string>
     <string formatted="false" name="read_aloud_controls_size">长条控件宽度（dp）</string>
     <string formatted="false" name="read_aloud_controls_size_summary">120–432dp，最大不超过屏幕；高度、文字和暂停圆钮随宽度缩放</string>
     <string formatted="false" name="read_aloud_controls_opacity">背景不透明度（%）</string>

@@ -1672,6 +1672,7 @@ class BackupOptionsTest {
             PreferKey.readAloudControlsAutoHide to true,
             PreferKey.readAloudControlsDrag to true,
             PreferKey.readAloudControlsDock to true,
+            PreferKey.readAloudControlsButtonSlide to true,
             PreferKey.readAloudControlsWidth to 185,
             PreferKey.readAloudControlsSize to 60,
             PreferKey.readAloudControlsOpacity to 75,

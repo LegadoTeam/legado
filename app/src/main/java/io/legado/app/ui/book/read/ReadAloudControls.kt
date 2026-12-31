@@ -475,9 +475,12 @@ class ReadAloudControls(
         }
         val toWidth = barWidth
         val targetLeft = preferredBarLeft(toWidth, barHeight)
-        // 长条→胶囊时，暂停/X 从胶囊封面右缘随进度向右滑出到最终落点，找回旧版滑出观感；
+        // 开关开启且长条→胶囊时，暂停/X 从胶囊封面右缘随进度向右滑出到最终落点；
         // 只作用于按钮自身的渐显段，不恢复旧版多扣 capsuleRawLeft 造成的 28px 偏移。
-        val capsuleRevealShift = if (immersive && toWidth < fromWidth) {
+        // 关闭时位移为 0，保持固定落点原地渐显。
+        val capsuleRevealShift = if (immersive && toWidth < fromWidth &&
+            prefs.getBoolean(PreferKey.readAloudControlsButtonSlide, false)
+        ) {
             capsuleButtonSize / 2f + capsuleGap
         } else 0f
         if (exitingCapsule) {
