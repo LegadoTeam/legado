@@ -1,6 +1,8 @@
 package io.legado.app.lib.cronet
 
 import fi.iki.elonen.NanoHTTPD
+import io.legado.app.R
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.update.AppUpdateGitHub
 import io.legado.app.help.update.AppVariant
@@ -8,6 +10,7 @@ import io.legado.app.help.update.selectUpdateRelease
 import io.legado.app.help.update.toUpdateInfo
 import kotlinx.coroutines.runBlocking
 import org.chromium.net.CronetEngine
+import splitties.init.appCtx
 
 internal fun verifyUpdateRequests(engine: CronetEngine): String {
     val stable = "legado_app_3.26122500_universal_release.apk"
@@ -23,6 +26,13 @@ internal fun verifyUpdateRequests(engine: CronetEngine): String {
     val path = "/repos/LegadoTeam/legado/releases"
     val server = object : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response {
+            if (session.uri == "/limited" || session.uri == "/denied") {
+                return newFixedLengthResponse(Response.Status.FORBIDDEN, "text/plain", "refused")
+                    .apply {
+                        addHeader("Cache-Control", "no-store")
+                        if (session.uri == "/limited") addHeader("Retry-After", "61")
+                    }
+            }
             val json = when (session.uri) {
                 path -> "[${release(beta, true)},${release(stable, false)}]"
                 "$path/tags/beta" -> release(beta, true)
@@ -69,7 +79,33 @@ internal fun verifyUpdateRequests(engine: CronetEngine): String {
                 check(preview.backupDownloadUrl == null)
             }
         }
-        return "updates=stable,beta"
+        // Exercise both 403 messages through the same client, including the localized resources.
+        runBlocking {
+            for (route in listOf("limited", "denied")) {
+                val failureClient = okHttpClient.newBuilder().apply {
+                    interceptors().add(0) { chain ->
+                        val request = chain.request()
+                        check(request.url.host == "api.github.com")
+                        chain.proceed(request.newBuilder().url("$base/$route").build())
+                    }
+                }.build()
+                val expected = if (route == "limited") {
+                    appCtx.getString(R.string.update_rate_limited_wait, 403, 2L)
+                } else {
+                    appCtx.getString(R.string.update_access_denied)
+                }
+                for (preview in listOf(false, true)) {
+                    val error = runCatching {
+                        if (preview) AppUpdateGitHub.getBetaRelease(failureClient)
+                        else AppUpdateGitHub.getLatestRelease(failureClient)
+                    }.exceptionOrNull()
+                    check(error is NoStackTraceException && error.message == expected) {
+                        "Unexpected $route result (beta=$preview): $error"
+                    }
+                }
+            }
+        }
+        return "updates=stable,beta,limited,denied"
     } finally {
         server.stop()
     }

@@ -2,6 +2,7 @@ package io.legado.app.help.update
 
 import android.os.Build
 import androidx.annotation.Keep
+import androidx.annotation.StringRes
 import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.exception.NoStackTraceException
@@ -12,7 +13,9 @@ import io.legado.app.help.http.text
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.CoroutineScope
+import okhttp3.Headers
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import splitties.init.appCtx
 
 @Keep
@@ -26,18 +29,11 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
     internal suspend fun getLatestRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
         val lastReleaseUrl =
             "https://api.github.com/repos/LegadoTeam/legado/releases?per_page=30"
-        val res = client.newCallResponse {
-            url(lastReleaseUrl)
-        }
-        if (!res.isSuccessful) {
-            throw NoStackTraceException("获取新版本出错(${res.code})")
-        }
-        val body = res.body.text()
-        if (body.isBlank()) {
-            throw NoStackTraceException("获取新版本出错")
+        val body = client.newCallResponse { url(lastReleaseUrl) }.use {
+            it.releaseBody(R.string.check_update_failed)
         }
         val releases = GSON.fromJsonArray<GithubRelease>(body).getOrElse {
-                throw NoStackTraceException("获取新版本出错 " + it.localizedMessage)
+            throw NoStackTraceException(appCtx.getString(R.string.check_update_failed))
         }
         return releases
             .filterNot { it.isPreRelease }
@@ -46,18 +42,9 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
     }
 
     internal suspend fun getBetaRelease(client: OkHttpClient = okHttpClient): List<AppReleaseInfo> {
-        val res = client.newCallResponse {
+        val body = client.newCallResponse {
             url("https://api.github.com/repos/LegadoTeam/legado/releases/tags/beta")
-        }
-        if (!res.isSuccessful) {
-            throw NoStackTraceException(
-                "${appCtx.getString(R.string.check_beta_update_failed)}(${res.code})"
-            )
-        }
-        val body = res.body.text()
-        if (body.isBlank()) {
-            throw NoStackTraceException(appCtx.getString(R.string.check_beta_update_failed))
-        }
+        }.use { it.releaseBody(R.string.check_beta_update_failed) }
         return runCatching {
             GSON.fromJson(body, GithubRelease::class.java).gitReleaseToAppReleaseInfo()
         }.getOrElse {
@@ -65,6 +52,21 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
                 appCtx.getString(R.string.check_beta_update_failed) + " " + it.localizedMessage
             )
         }
+    }
+
+    private fun Response.releaseBody(@StringRes failureMessage: Int): String {
+        if (!isSuccessful) {
+            val limit = gitHubUpdateRateLimit(code, headers)
+            val message = when {
+                limit?.minutes != null ->
+                    appCtx.getString(R.string.update_rate_limited_wait, code, limit.minutes)
+                limit != null -> appCtx.getString(R.string.update_rate_limited, code)
+                code == 403 -> appCtx.getString(R.string.update_access_denied)
+                else -> "${appCtx.getString(failureMessage)} ($code)"
+            }
+            throw NoStackTraceException(message)
+        }
+        return body.text().ifBlank { throw NoStackTraceException(appCtx.getString(failureMessage)) }
     }
 
     override fun check(
@@ -106,6 +108,26 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             throw NoStackTraceException(appCtx.getString(R.string.latest_beta_version))
         }.timeout(10000)
     }
+}
+
+internal data class UpdateRateLimit(val minutes: Long?)
+
+// An ordinary 403 does not prove that the GitHub API quota was exhausted.
+internal fun gitHubUpdateRateLimit(
+    code: Int,
+    headers: Headers,
+    nowSeconds: Long = System.currentTimeMillis() / 1000
+): UpdateRateLimit? {
+    if (code != 403 && code != 429) return null
+    val exhausted = headers["X-RateLimit-Remaining"] == "0"
+    val now = headers.getDate("Date")?.time?.div(1000) ?: nowSeconds
+    val retry = headers["Retry-After"]?.toLongOrNull()?.takeIf { it >= 0 }
+        ?: headers.getDate("Retry-After")?.let { it.time / 1000 - now }
+    if (code == 403 && !exhausted && retry == null) return null
+    val reset = if (exhausted) headers["X-RateLimit-Reset"]?.toLongOrNull() else null
+    val wait = maxOf(retry ?: 0L, reset?.minus(now) ?: 0L)
+    // Ignore unusable clocks and malformed delays, while keeping the rate-limit notice.
+    return UpdateRateLimit(wait.takeIf { it in 1L..86_400L }?.let { (it + 59) / 60 })
 }
 
 internal fun AppReleaseInfo.toUpdateInfo(isBeta: Boolean = false): AppUpdate.UpdateInfo {
