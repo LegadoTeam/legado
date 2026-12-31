@@ -270,6 +270,10 @@
     <string name="source_rule_s">源规则说明</string>
     <string name="check_update">检查更新</string>
     <string name="check_beta_update">检查测试版更新</string>
+    <string name="check_update_failed">检查更新失败</string>
+    <string name="update_access_denied">版本查询被拒绝（403），请稍后重试或切换网络</string>
+    <string name="update_rate_limited">GitHub 请求已限流（%1$d），请稍后重试</string>
+    <string name="update_rate_limited_wait">GitHub 请求已限流（%1$d），请在 %2$d 分钟后重试</string>
     <string name="check_beta_update_failed">检查测试版更新失败</string>
     <string name="beta_update_unsupported">当前安装包不能直接升级测试版，仅支持 beta 签名的 release 或 releaseA 安装包</string>
     <string name="beta_update_no_compatible_apk">发现新版测试版，但没有适用于当前设备的安装包</string>
