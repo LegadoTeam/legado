@@ -102,6 +102,8 @@ class Md3Slider @JvmOverloads constructor(
     private var pressFraction = 0f
     private var pressAnimator: ValueAnimator? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    /** 拖动期间圆点跟随手指连续移动，不随步进值跳动；松手后再落到吸附后的值。 */
+    private var draggingFraction: Float? = null
 
     init {
         isFocusable = true
@@ -133,6 +135,7 @@ class Md3Slider @JvmOverloads constructor(
     }
 
     private fun progress(): Float {
+        draggingFraction?.let { return it }
         val span = valueTo - valueFrom
         if (span == 0f) return 0f
         return ((value - valueFrom) / span).coerceIn(0f, 1f)
@@ -176,17 +179,22 @@ class Md3Slider @JvmOverloads constructor(
 
     private fun resetTouch() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        draggingFraction = null
         parent?.requestDisallowInterceptTouchEvent(false)
         animatePress(false)
+        invalidate()
     }
 
     private fun updateFromTouch(x: Float) {
         val usable = (width - 2f * thumbRadius).coerceAtLeast(1f)
         val fraction = ((x - thumbRadius) / usable).coerceIn(0f, 1f)
+        draggingFraction = fraction
         val next = snap(valueFrom + fraction * (valueTo - valueFrom))
         if (next != value) {
             value = next
             onValueChange?.invoke(next)
+        } else {
+            invalidate()
         }
     }
 
