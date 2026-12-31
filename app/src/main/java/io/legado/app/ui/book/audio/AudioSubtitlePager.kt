@@ -70,6 +70,20 @@ class AudioSubtitlePager(
         scrollToActive(smooth = true)
     }
 
+    /**
+     * 字幕页 pager 底边相对圆形页（quality_bottom 顶边）向下多占的高度。
+     * 圆形页为 0；字幕页为底部栏实测高度。仅用于抵消两页高度差，使实时字幕
+     * 在两种页面高度下的屏幕绝对位置完全一致，不改变任何布局约束。
+     */
+    var subtitleBottomInset = 0
+    private var lastRvHeight = -1
+
+    private fun anchorOffset(recyclerView: RecyclerView): Int {
+        val effectiveH = (recyclerView.height - if (isShowingSubtitleList) subtitleBottomInset else 0)
+            .coerceAtLeast(1)
+        return (effectiveH * .32f).roundToInt()
+    }
+
     init {
         // 预加载的页面视图需要在 ViewPager2 内部 RecyclerView 中以全尺寸布局
         fun pageParams() = RecyclerView.LayoutParams(
@@ -88,12 +102,14 @@ class AudioSubtitlePager(
             override fun onPageSelected(position: Int) {
                 val showingList = position == 1
                 if (showingList) {
-                    // 进入字幕页立即定位当前播放项，不依赖 3 秒空闲自动回位
+                    // 进入字幕页用 MD3 曲线平滑归位到实时字幕，不再瞬时定位造成上下跳
                     userInteracting = false
                     lastUserTouchAt = 0L
-                    scrollToActive(smooth = false)
                     subtitleBinding.rvSubtitleList.doOnLayout {
-                        if (isShowingSubtitleList) scrollToActive(smooth = false)
+                        if (isShowingSubtitleList) scrollToActive(smooth = true)
+                    }
+                    subtitleBinding.rvSubtitleList.doOnNextLayout {
+                        if (isShowingSubtitleList) scrollToActive(smooth = true)
                     }
                     scheduleAutoReturn()
                 } else {
@@ -126,11 +142,18 @@ class AudioSubtitlePager(
                     outRect.bottom = gap
                 }
             })
-            doOnLayout { rv ->
-                // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
-                val bottomSpace = (rv.height * .62f).roundToInt()
+            addOnLayoutChangeListener { rv, _, _, _, _, _, _, _, _ ->
+                // 尾部留白 = 当前高度 - 锚点偏移，使章节末尾字幕也能停在实时字幕的同一高度
+                val bottomSpace = (rv.height - anchorOffset(rv)).coerceAtLeast(0)
                 if (rv.paddingBottom != bottomSpace) {
                     rv.setPadding(rv.paddingStart, rv.paddingTop, rv.paddingEnd, bottomSpace)
+                }
+                // 高度发生变化（圆形页↔字幕页、横竖屏、底栏尺寸变化）时，用与点击字幕相同的
+                // MD3 动画把实时字幕平滑接到新锚点，不再生硬跳一下
+                if (qualityMode && isShowingSubtitleList && rv.height != lastRvHeight) {
+                    val firstMeasure = lastRvHeight < 0
+                    lastRvHeight = rv.height
+                    if (!firstMeasure) scrollToActive(smooth = true)
                 }
             }
             setOnTouchListener { _, event ->
@@ -344,8 +367,10 @@ class AudioSubtitlePager(
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
         val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
-        val offset = (recyclerView.height * .32f).roundToInt()
+        val offset = anchorOffset(recyclerView)
         if (!smooth) {
+            // 归位动画进行中不被实时进度跟位的瞬时定位打断
+            if (qualityMode && recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
             // 直接定位：走同一条路径，不留下"先推到下沿"的中间态
             recyclerView.stopScroll()
             scrollingTo = -1

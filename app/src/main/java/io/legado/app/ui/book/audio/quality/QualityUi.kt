@@ -367,6 +367,10 @@ class QualityUi(
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         binding.qualityBottom.doOnLayout { applySubtitleBottomScrim() }
+        binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            pager.subtitleBottomInset =
+                if (quality && showingSubtitleList) binding.qualityBottom.height else 0
+        }
         applyQualityMode(false)
     }
 
@@ -1426,6 +1430,10 @@ class QualityUi(
     }
 
     private fun applyPagerBottom(qualityMode: Boolean) {
+        // 字幕页 pager 比圆形页多占的高度 = 底部栏高度；传给字幕定位器抵消两页高度差，
+        // 保持现有约束链挂法不变（圆形页挂 quality_bottom、字幕页挂 PARENT_ID）
+        pager.subtitleBottomInset =
+            if (qualityMode && showingSubtitleList) binding.qualityBottom.height else 0
         val pv = binding.playerPager
         val orig = origPagerLp ?: run {
             origPagerLp = pv.layoutParams
