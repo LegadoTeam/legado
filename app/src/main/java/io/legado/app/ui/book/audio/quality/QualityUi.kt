@@ -439,22 +439,6 @@ class QualityUi(
         applySubtitleBottomScrim()
     }
 
-    /**
-     * 仅完整字幕页：底栏自身带自上而下的渐变 alpha 遮罩（0 / 0.25 / 0.58 / 0.83 / 0.90，
-     * 位置 0 / 8% / 33% / 67% / 100%），复用主背景三层，只挡滚动字幕，不做二次模糊/降采样。
-     * 作为 qualityBottom 自身背景，天然随 translationY / alpha 一起下移淡出；圆形页不设背景。
-     */
-    private fun applySubtitleBottomScrim() {
-        if (!quality || !showingSubtitleList) {
-            binding.qualityBottom.background = null
-            return
-        }
-        val s = colors?.surface ?: 0xFF191C20.toInt()
-        binding.qualityBottom.background = ScrimDrawable(
-            floatArrayOf(0f, 0.25f, 0.58f, 0.83f, 0.90f).map { withAlpha(s, it) }.toIntArray(),
-        )
-    }
-
     /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager.subtitleRowFade 同步驱动。 */
     private fun applySubtitleBottomScrim() {
         binding.qualityBottom.background = null
