@@ -41,6 +41,7 @@ data class AiProofreadTaskState(
     val conflictDetected: Boolean = false,
     val streamingContent: String = "",
     val streamingThinking: String = "",
+    val chapterUrl: String = "",
 ) {
     enum class Status {
         RUNNING,
@@ -76,6 +77,7 @@ object AiProofreadTaskManager {
     private val activeBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
     private val cancelledBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
     private val explicitlyCancelledKeys = Collections.synchronizedSet(HashSet<String>())
+    private val explicitlyCancelledUrls = Collections.synchronizedSet(HashSet<String>())
     private val visibleDialogKeys = Collections.synchronizedSet(HashSet<String>())
     private val failedBackgroundAt = ConcurrentHashMap<String, Long>()
     private val resumeRetryCounts = ConcurrentHashMap<String, Int>()
@@ -84,6 +86,19 @@ object AiProofreadTaskManager {
     private var consumerJob: Job? = null
 
     fun keyOf(bookUrl: String, chapterIndex: Int): String = "$bookUrl#$chapterIndex"
+
+    private fun urlKeyOf(bookUrl: String, chapterUrl: String): String = "$bookUrl|$chapterUrl"
+
+    private fun isExplicitlyCancelled(
+        bookUrl: String,
+        chapterIndex: Int,
+        chapterUrl: String? = null,
+    ): Boolean {
+        if (!chapterUrl.isNullOrBlank() && explicitlyCancelledUrls.contains(urlKeyOf(bookUrl, chapterUrl))) {
+            return true
+        }
+        return explicitlyCancelledKeys.contains(keyOf(bookUrl, chapterIndex))
+    }
 
     fun setDialogVisible(bookUrl: String, chapterIndex: Int, visible: Boolean) {
         if (bookUrl.isBlank() || chapterIndex < 0) return
@@ -165,7 +180,7 @@ object AiProofreadTaskManager {
         for (ch in chapters) {
             if (ch.isVolume) continue
             if (!cachedFiles.contains(ch.getFileName())) continue
-            if (explicitlyCancelledKeys.contains(keyOf(bookUrl, ch.index))) continue
+            if (isExplicitlyCancelled(bookUrl, ch.index, ch.url)) continue
             if (BookContextMemoryStore.isChapterProofread(bookUrl, ch.index, ch.url)) continue
             if (BookContextMemoryStore.isChapterRestored(bookUrl, ch.index, ch.url)) continue
             result.add(ch.index)
@@ -183,7 +198,7 @@ object AiProofreadTaskManager {
         val currentBook = ReadBook.book ?: return
         if (currentBook.bookUrl != book.bookUrl) return
         if (chapter.index < ReadBook.durChapterIndex) return
-        if (explicitlyCancelledKeys.contains(keyOf(book.bookUrl, chapter.index))) return
+        if (isExplicitlyCancelled(book.bookUrl, chapter.index, chapter.url)) return
         if (BookContextMemoryStore.isChapterProofread(book.bookUrl, chapter.index, chapter.url)) return
         if (BookContextMemoryStore.isChapterRestored(book.bookUrl, chapter.index, chapter.url)) return
         ensureConsumerStarted()
@@ -219,8 +234,8 @@ object AiProofreadTaskManager {
             val targets = collectCachedFollowUpChapterIndexes(bookUrl, chapterIndex)
             for (idx in targets) {
                 val key = keyOf(bookUrl, idx)
-                if (explicitlyCancelledKeys.contains(key)) continue
                 val chUrl = appDb.bookChapterDao.getChapter(bookUrl, idx)?.url
+                if (isExplicitlyCancelled(bookUrl, idx, chUrl)) continue
                 if (BookContextMemoryStore.isChapterProofread(bookUrl, idx, chUrl)) continue
                 if (BookContextMemoryStore.isChapterRestored(bookUrl, idx, chUrl)) continue
                 val existing = _states.value[key]
@@ -246,7 +261,7 @@ object AiProofreadTaskManager {
     private fun enqueueBackground(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null) {
         val key = keyOf(bookUrl, chapterIndex)
         // 明确取消的任务不可被自动入队（切回阅读页/缓存完成/翻页）静默复活，必须由用户主动重新发起
-        if (explicitlyCancelledKeys.contains(key)) return
+        if (isExplicitlyCancelled(bookUrl, chapterIndex, chapterUrl)) return
         if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex, chapterUrl)) return
         val lastFailed = failedBackgroundAt[key]
         if (lastFailed != null && System.currentTimeMillis() - lastFailed < FAILED_RETRY_COOLDOWN_MS) {
@@ -259,6 +274,8 @@ object AiProofreadTaskManager {
         ) {
             return
         }
+        // 已通过显式取消校验，清理此前手动启动/一次性取消残留的标记，避免后续合法重试被消费者静默丢弃
+        cancelledBackgroundKeys.remove(key).let { }
         if (activeBackgroundKeys.add(key)) {
             backgroundChannel.trySend(bookUrl to chapterIndex).let { }
         }
@@ -304,6 +321,7 @@ object AiProofreadTaskManager {
             ?: appDb.bookDao.getBook(bookUrl)
             ?: return
         val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex) ?: return
+        if (isExplicitlyCancelled(bookUrl, chapterIndex, chapter.url)) return
         if (BookContextMemoryStore.isChapterProofread(bookUrl, chapterIndex, chapter.url)) return
         if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex, chapter.url)) return
         val sourceContent = AiProofreadEngine.loadChapterText(book, chapter)
@@ -319,6 +337,7 @@ object AiProofreadTaskManager {
                 chapterIndex = chapterIndex,
                 status = AiProofreadTaskState.Status.RUNNING,
                 statusText = appCtx.getString(R.string.ai_proofread_connecting),
+                chapterUrl = chapter.url,
             ),
         )
         if (!started) return
@@ -392,6 +411,7 @@ object AiProofreadTaskManager {
                     outcome = outcome,
                     autoApplied = applied,
                     conflictDetected = conflict,
+                    chapterUrl = chapter.url,
                 ),
             ).let { }
         } catch (e: CancellationException) {
@@ -408,6 +428,7 @@ object AiProofreadTaskManager {
                     chapterIndex = chapterIndex,
                     status = AiProofreadTaskState.Status.FAILED,
                     errorMessage = errReason,
+                    chapterUrl = chapter.url,
                 ),
             ).let { }
             AppLog.put("后台 AI 校对失败(${chapter.title}): $errReason", e)
@@ -437,9 +458,16 @@ object AiProofreadTaskManager {
         settings: AiProofreadSettings = AiProofreadConfig.snapshot(),
     ) {
         val key = keyOf(bookUrl, chapterIndex)
+        val knownUrl = _states.value[key]?.chapterUrl?.takeIf { it.isNotBlank() }
+            ?: _states.value[key]?.outcome?.chapterUrl?.takeIf { it.isNotBlank() }
         failedBackgroundAt.remove(key)
         explicitlyCancelledKeys.remove(key).let { }
-        cancelledBackgroundKeys.add(key).let { }
+        if (!knownUrl.isNullOrBlank()) {
+            explicitlyCancelledUrls.remove(urlKeyOf(bookUrl, knownUrl)).let { }
+        }
+        if (activeBackgroundKeys.contains(key)) {
+            cancelledBackgroundKeys.add(key).let { }
+        }
         backgroundJobs.remove(key)?.cancel()
         manualJobs.remove(key)?.cancel()
         val autoApplyAuthorizedAtStart = settings.autoApply
@@ -453,11 +481,13 @@ object AiProofreadTaskManager {
                 chapterIndex = chapterIndex,
                 status = AiProofreadTaskState.Status.RUNNING,
                 statusText = initialStatusText,
+                chapterUrl = knownUrl.orEmpty(),
             ),
         ).let { }
 
         val job = scope.launch {
             var chapterTitle = ""
+            var resolvedChapterUrl = knownUrl.orEmpty()
             try {
                 resumeRetryCounts.remove(key)
                 val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
@@ -465,9 +495,15 @@ object AiProofreadTaskManager {
                     ?: error(missingChapterError)
                 val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
                     ?: error(missingChapterError)
+                resolvedChapterUrl = chapter.url
+                explicitlyCancelledUrls.remove(urlKeyOf(bookUrl, chapter.url)).let { }
                 // 读者主动发起手动校对时，解除该章的“已还原防后台重排”标记
                 BookContextMemoryStore.clearChapterRestored(bookUrl, chapterIndex, chapter.url)
                 chapterTitle = chapter.title
+                val curRunning = _states.value[key]
+                if (curRunning != null && curRunning.status == AiProofreadTaskState.Status.RUNNING && curRunning.chapterUrl != chapter.url) {
+                    putStateIfTokenActive(key, token, curRunning.copy(chapterUrl = chapter.url)).let { }
+                }
 
                 val outcome = AiProofreadEngine.proofreadChapter(
                     book = book,
@@ -532,6 +568,7 @@ object AiProofreadTaskManager {
                         outcome = outcome,
                         autoApplied = applied,
                         conflictDetected = conflict,
+                        chapterUrl = resolvedChapterUrl,
                     ),
                 ).let { }
             } catch (e: CancellationException) {
@@ -547,6 +584,7 @@ object AiProofreadTaskManager {
                         chapterIndex = chapterIndex,
                         status = AiProofreadTaskState.Status.FAILED,
                         errorMessage = errReason,
+                        chapterUrl = resolvedChapterUrl,
                     ),
                 ).let { }
                 if (!isDialogVisible(key)) {
@@ -636,10 +674,21 @@ object AiProofreadTaskManager {
     /**
      * 同时取消该章节的手动任务、运行中的后台任务及排队中的后台任务，并立即失效其任务代次。
      */
-    fun cancel(bookUrl: String, chapterIndex: Int) {
+    fun cancel(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null) {
         val key = keyOf(bookUrl, chapterIndex)
+        val effectiveUrl = chapterUrl?.takeIf { it.isNotBlank() }
+            ?: _states.value[key]?.chapterUrl?.takeIf { it.isNotBlank() }
+            ?: _states.value[key]?.outcome?.chapterUrl?.takeIf { it.isNotBlank() }
+            ?: ReadBook.curTextChapter?.chapter
+                ?.takeIf { it.bookUrl == bookUrl && it.index == chapterIndex }
+                ?.url
+                ?.takeIf { it.isNotBlank() }
         invalidateToken(key)
-        explicitlyCancelledKeys.add(key).let { }
+        if (!effectiveUrl.isNullOrBlank()) {
+            explicitlyCancelledUrls.add(urlKeyOf(bookUrl, effectiveUrl)).let { }
+        } else {
+            explicitlyCancelledKeys.add(key).let { }
+        }
         cancelledBackgroundKeys.add(key).let { }
         activeBackgroundKeys.remove(key).let { }
         manualJobs.remove(key)?.cancel()

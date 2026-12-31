@@ -830,27 +830,36 @@ object AiProofreadProtocol {
         } else {
             existing
         }
-        val nextBody = next.substringBefore(CONTENT_END)
+        var nextBody = next.substringBefore(CONTENT_END)
+        if (next.contains(CONTENT_END) && !originalChunk.endsWith("\n")) {
+            nextBody = when {
+                nextBody.endsWith("\r\n") -> nextBody.substring(0, nextBody.length - 2)
+                nextBody.endsWith("\n") -> nextBody.substring(0, nextBody.length - 1)
+                else -> nextBody
+            }
+        }
         val exactMatch = existingBody.endsWith(overlap) && nextBody.startsWith(overlap)
+        val trimmedExistingBody = existingBody.trimEnd()
+        val trimmedNextBody = nextBody.trimStart('\r', '\n', ' ', '\t')
         val leftBase = if (exactMatch) {
             existingBody.dropLast(overlap.length)
         } else {
-            existingBody.trimEnd().dropLast(overlap.length)
+            trimmedExistingBody.dropLast(overlap.length)
         }
         val rightBase = if (exactMatch) {
             nextBody.drop(overlap.length)
         } else {
-            nextBody.trimStart('\r', '\n', ' ', '\t').drop(overlap.length)
+            trimmedNextBody.drop(overlap.length)
         }
         val leftAnchor = leftBase.takeLast(minOf(16, leftBase.length))
         val rightAnchor = rightBase.take(minOf(16, rightBase.length))
-        val doubled = overlap + overlap
-        if (leftAnchor.isEmpty() && rightAnchor.isEmpty()) {
-            return originalChunk == doubled
+        if (exactMatch) {
+            val expected = leftAnchor + overlap + overlap + rightAnchor
+            return originalChunk.contains(expected)
         }
-        val leftOk = leftAnchor.isEmpty() || originalChunk.contains(leftAnchor + doubled)
-        val rightOk = rightAnchor.isEmpty() || originalChunk.contains(doubled + rightAnchor)
-        return leftOk && rightOk
+        val betweenWs = existingBody.substring(trimmedExistingBody.length) +
+            nextBody.substring(0, nextBody.length - trimmedNextBody.length)
+        return originalChunk.contains(leftAnchor + overlap + betweenWs + overlap + rightAnchor)
     }
 
     fun mergeStreamContinuation(

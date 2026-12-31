@@ -90,9 +90,33 @@ object AiProofreadEngine {
 
     private fun checkpointKey(bookUrl: String, chapterUrl: String): String = "$bookUrl|$chapterUrl"
 
-    internal fun buildCheckpointRequestSignature(settings: AiProofreadSettings): String {
+    internal fun buildCheckpointRequestSignature(
+        settings: AiProofreadSettings,
+        bookMemo: String? = null,
+        existingContext: BookProofreadContext? = null,
+        previousChapters: List<PreviousChapterExcerpt> = emptyList(),
+    ): String {
+        val normalizedUrl = AiProofreadProtocol.normalizeChatCompletionsUrl(settings.apiUrl)
+        val memoHash = if (settings.effectiveIncludeBookMemo) {
+            MD5Utils.md5Encode(bookMemo.orEmpty())
+        } else {
+            ""
+        }
+        val contextHash = if (settings.effectiveAutoExtractContext) {
+            MD5Utils.md5Encode(existingContext?.toPromptText().orEmpty())
+        } else {
+            ""
+        }
+        val prevHash = if (settings.effectivePreviousChapterCount > 0) {
+            MD5Utils.md5Encode(
+                previousChapters.joinToString("\u0000") { "${it.index}|${it.title}|${it.content}" }
+            )
+        } else {
+            ""
+        }
         val raw = buildString {
-            append(settings.apiUrl.trim().trimEnd('/')).append('|')
+            append(normalizedUrl).append('|')
+            append(MD5Utils.md5Encode(settings.apiKey.trim())).append('|')
             append(settings.model.trim()).append('|')
             append(settings.customPrompt).append('|')
             append(settings.includeContext).append('|')
@@ -103,7 +127,10 @@ object AiProofreadEngine {
             append(settings.maxChunkChars).append('|')
             append(settings.disableThinking).append('|')
             append(settings.temperature).append('|')
-            append(settings.experimentalPatchMode)
+            append(settings.experimentalPatchMode).append('|')
+            append(memoHash).append('|')
+            append(contextHash).append('|')
+            append(prevHash)
         }
         return MD5Utils.md5Encode(raw)
     }
@@ -118,11 +145,15 @@ object AiProofreadEngine {
     ): ChunkProgressCheckpoint? {
         val key = checkpointKey(bookUrl, chapterUrl)
         val cp = chunkCheckpoints[key] ?: return null
+        val isUnrecoverableShortLength = cp.completedParts.isEmpty() &&
+            cp.partialChunkFinishReason.equals("length", ignoreCase = true) &&
+            (cp.remainingPendingChunks.firstOrNull()?.content?.length ?: 0) <= 800
         val hasUsableProgress = cp.completedParts.isNotEmpty() ||
             cp.partialChunkRaw.length >= MIN_STREAM_CONTINUE_CHARS
         if (cp.originalHash != originalHash ||
             cp.maxChunkChars != maxChunkChars ||
             cp.requestSignature != requestSignature ||
+            isUnrecoverableShortLength ||
             !hasUsableProgress ||
             cp.remainingPendingChunks.isEmpty()
         ) {
@@ -343,7 +374,12 @@ object AiProofreadEngine {
         }
 
         val originalHash = MD5Utils.md5Encode(original)
-        val requestSignature = buildCheckpointRequestSignature(settings)
+        val requestSignature = buildCheckpointRequestSignature(
+            settings = settings,
+            bookMemo = bookMemo,
+            existingContext = existingContext,
+            previousChapters = prevExcerpts,
+        )
         val restoredCheckpoint = loadChunkCheckpoint(
             bookUrl = book.bookUrl,
             chapterUrl = chapter.url,
@@ -878,7 +914,7 @@ object AiProofreadEngine {
         BookContextMemoryStore.markChapterRestored(book.bookUrl, chapter.index, book.name, chapter.url)
         BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index, chapter.url)
         clearChunkCheckpoint(book.bookUrl, chapter.url)
-        AiProofreadTaskManager.cancel(book.bookUrl, chapter.index)
+        AiProofreadTaskManager.cancel(book.bookUrl, chapter.index, chapter.url)
         return RestoreResultStatus.RESTORED
     }
 

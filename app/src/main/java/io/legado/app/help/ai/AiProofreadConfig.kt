@@ -137,26 +137,32 @@ object AiProofreadConfig {
     const val DEFAULT_AUTO_APPLY = false
     const val DEFAULT_INCLUDE_BOOK_MEMO = false
     const val DEFAULT_EXPERIMENTAL_PATCH_MODE = false
-    const val CURRENT_CONSENT_VERSION = 2
+    private const val LEGACY_CONSENT_VERSION = 2
+    const val CURRENT_CONSENT_VERSION = 3
 
     @Volatile
     private var consentMigrationChecked = false
 
     /**
-     * 首次配置或从旧设置升级时，将后台校对、自动写回和附带上下文统一重置为关闭，
-     * 等待读者阅读说明后分别主动开启。
+     * 首次配置或从旧设置升级时，重置未经当前版本授权的敏感开关：
+     * - 从 < 2 升级：统一重置后台校对、自动写回和附带上下文为关闭；
+     * - 从 2 升级到 3：后台范围已从「当前章 + 下一章」扩大到「当前章及后续所有已缓存章节」，
+     *   不能沿用旧两章授权，仅重置后台自动校对为关闭，保留其余已单独确认的开关。
      */
     @Synchronized
     fun ensureSafeDefaultsMigrated() {
         if (consentMigrationChecked) return
         val savedVersion = appCtx.getPrefInt(PreferKey.aiProofreadConsentVersion, 0)
-        if (savedVersion < CURRENT_CONSENT_VERSION) {
+        if (savedVersion < LEGACY_CONSENT_VERSION) {
             appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
             appCtx.putPrefBoolean(PreferKey.aiProofreadAutoApply, DEFAULT_AUTO_APPLY)
             appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeContext, DEFAULT_INCLUDE_CONTEXT)
             appCtx.putPrefBoolean(PreferKey.aiProofreadAutoExtractContext, DEFAULT_AUTO_EXTRACT_CONTEXT)
             appCtx.putPrefBoolean(PreferKey.aiProofreadIncludeBookMemo, DEFAULT_INCLUDE_BOOK_MEMO)
             appCtx.putPrefInt(PreferKey.aiProofreadPrevChapters, DEFAULT_PREVIOUS_CHAPTER_COUNT)
+            appCtx.putPrefInt(PreferKey.aiProofreadConsentVersion, CURRENT_CONSENT_VERSION)
+        } else if (savedVersion < CURRENT_CONSENT_VERSION) {
+            appCtx.putPrefBoolean(PreferKey.aiProofreadAutoBackground, DEFAULT_AUTO_BACKGROUND)
             appCtx.putPrefInt(PreferKey.aiProofreadConsentVersion, CURRENT_CONSENT_VERSION)
         }
         consentMigrationChecked = true
@@ -167,14 +173,17 @@ object AiProofreadConfig {
         savedConsentVersion: Int,
     ): AiProofreadSettings {
         if (savedConsentVersion >= CURRENT_CONSENT_VERSION) return settings
-        return settings.copy(
-            autoBackground = DEFAULT_AUTO_BACKGROUND,
-            autoApply = DEFAULT_AUTO_APPLY,
-            includeContext = DEFAULT_INCLUDE_CONTEXT,
-            autoExtractContext = DEFAULT_AUTO_EXTRACT_CONTEXT,
-            includeBookMemo = DEFAULT_INCLUDE_BOOK_MEMO,
-            previousChapterCount = DEFAULT_PREVIOUS_CHAPTER_COUNT,
-        )
+        if (savedConsentVersion < LEGACY_CONSENT_VERSION) {
+            return settings.copy(
+                autoBackground = DEFAULT_AUTO_BACKGROUND,
+                autoApply = DEFAULT_AUTO_APPLY,
+                includeContext = DEFAULT_INCLUDE_CONTEXT,
+                autoExtractContext = DEFAULT_AUTO_EXTRACT_CONTEXT,
+                includeBookMemo = DEFAULT_INCLUDE_BOOK_MEMO,
+                previousChapterCount = DEFAULT_PREVIOUS_CHAPTER_COUNT,
+            )
+        }
+        return settings.copy(autoBackground = DEFAULT_AUTO_BACKGROUND)
     }
 
     fun getProviders(): List<AiProofreadProvider> {

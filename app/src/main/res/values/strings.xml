@@ -46,7 +46,7 @@
     <string name="ai_proofread_timeout">Timeout (seconds)</string>
     <string name="ai_proofread_auto_extract_context">Auto-extract and maintain book context (characters, relationships, locations, items)</string>
     <string name="ai_proofread_disable_thinking">Disable thinking mode (faster, recommended for proofreading)</string>
-    <string name="ai_proofread_auto_background">Auto-proofread chapters in background while reading</string>
+    <string name="ai_proofread_auto_background">Auto-proofread current &amp; subsequent cached chapters in background</string>
     <string name="ai_proofread_auto_apply">Auto-apply and save when proofreading finishes</string>
     <string name="ai_proofread_custom_prompt">Extra proofreading instructions (optional)</string>
     <string name="ai_proofread_test_connection">Test</string>
@@ -105,6 +105,7 @@
     <string name="ai_proofread_restore_conflict_title">Manual Edits Detected Before Restore</string>
     <string name="ai_proofread_restore_conflict_msg">You manually edited this chapter after proofreading. Restoring will overwrite those edits. Restore the pre-proofread original anyway?</string>
     <string name="ai_proofread_restore_conflict_overwrite">Overwrite &amp; Restore</string>
+    <string name="ai_proofread_scope_updated_confirm">Settings updated. Please review the target service and sending scope above, then tap again to start.</string>
     <string name="ai_proofread_backup_failed">Failed to save local pre-proofread backup; original chapter text was kept</string>
     <string name="ai_proofread_chapter_changed_cannot_apply">The chapter at this position has changed or no longer exists; writeback was stopped</string>
     <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>

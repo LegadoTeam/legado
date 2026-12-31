@@ -641,6 +641,8 @@ class AiProofreadLoopbackTest {
         assertFalse(BookOriginalBackupStore.hasBackup(book.bookUrl, chB.index, chB.url))
         assertTrue(BookContextMemoryStore.isChapterProofread(book.bookUrl, movedA.index, movedA.url))
         assertFalse(BookContextMemoryStore.isChapterProofread(book.bookUrl, chB.index, chB.url))
+        assertTrue(BookContextMemoryStore.isChapterProofread(book.bookUrl, movedA.index))
+        assertFalse(BookContextMemoryStore.isChapterProofread(book.bookUrl, chB.index))
 
         // 2) edit：校对后再手工编辑 A，直接还原必须识别冲突并保留手改内容与备份，显式强制覆盖才还原
         val manualEditedA = "　　第一章A校对后又被用户手工润色。\n"

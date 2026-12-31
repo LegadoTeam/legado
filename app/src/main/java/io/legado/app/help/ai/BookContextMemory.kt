@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.constant.AppLog
+import io.legado.app.data.appDb
 import io.legado.app.utils.MD5Utils
 import splitties.init.appCtx
 import java.io.File
@@ -42,6 +43,7 @@ data class BookProofreadContext(
     val restoredChapterIndices: List<Int> = emptyList(),
     val proofreadChapterUrls: List<String> = emptyList(),
     val restoredChapterUrls: List<String> = emptyList(),
+    val usesUrlIdentity: Boolean = false,
     val lastUpdatedChapterIndex: Int = -1,
     val updatedAt: Long = 0L,
 ) {
@@ -55,8 +57,8 @@ data class BookProofreadContext(
         if (normalizedUrl != null) {
             if (normalizedUrl in proofreadChapterUrls) return true
             if (normalizedUrl in restoredChapterUrls) return false
-            // 已启用按 chapterUrl 的稳定章节身份记录时，不再回退到易漂移的索引，避免目录前插后误标新章节
-            if (proofreadChapterUrls.isNotEmpty() || restoredChapterUrls.isNotEmpty()) return false
+            // 已启用按 chapterUrl 的稳定章节身份记录时，不再回退到易漂移的索引，避免目录前插或清空 URL 列表后误标新章节
+            if (usesUrlIdentity || proofreadChapterUrls.isNotEmpty() || restoredChapterUrls.isNotEmpty()) return false
         }
         return chapterIndex in proofreadChapterIndices
     }
@@ -66,7 +68,7 @@ data class BookProofreadContext(
         if (normalizedUrl != null) {
             if (normalizedUrl in restoredChapterUrls) return true
             if (normalizedUrl in proofreadChapterUrls) return false
-            if (proofreadChapterUrls.isNotEmpty() || restoredChapterUrls.isNotEmpty()) return false
+            if (usesUrlIdentity || proofreadChapterUrls.isNotEmpty() || restoredChapterUrls.isNotEmpty()) return false
         }
         return chapterIndex in restoredChapterIndices
     }
@@ -110,6 +112,7 @@ data class BookProofreadContext(
             } else {
                 restoredChapterUrls
             },
+            usesUrlIdentity = usesUrlIdentity || normalizedUrl != null,
             updatedAt = now,
         )
     }
@@ -168,6 +171,7 @@ data class BookProofreadContext(
                 proofreadChapterUrls
             },
             restoredChapterUrls = updatedRestoredUrls,
+            usesUrlIdentity = usesUrlIdentity || normalizedUrl != null,
             updatedAt = now,
         )
     }
@@ -289,6 +293,7 @@ data class BookProofreadContext(
         })
         add("proofreadChapterUrls", stringArray(proofreadChapterUrls))
         add("restoredChapterUrls", stringArray(restoredChapterUrls))
+        addProperty("usesUrlIdentity", usesUrlIdentity)
         addProperty("lastUpdatedChapterIndex", lastUpdatedChapterIndex)
         addProperty("updatedAt", updatedAt)
     }.toString()
@@ -334,6 +339,12 @@ data class BookProofreadContext(
                     .filter { it.isNotBlank() }
                     .distinct()
                     .takeLast(MAX_PROOFREAD_CHAPTER_RECORDS),
+                usesUrlIdentity = readBoolean(
+                    obj,
+                    "usesUrlIdentity",
+                    readStringList(obj, "proofreadChapterUrls").any { it.isNotBlank() } ||
+                        readStringList(obj, "restoredChapterUrls").any { it.isNotBlank() },
+                ),
                 lastUpdatedChapterIndex = readInt(obj, "lastUpdatedChapterIndex", -1),
                 updatedAt = readLong(obj, "updatedAt", 0L),
             )
@@ -356,6 +367,11 @@ data class BookProofreadContext(
         private fun readLong(obj: JsonObject, key: String, default: Long): Long {
             val elem = obj.get(key) ?: return default
             return runCatching { elem.asLong }.getOrDefault(default)
+        }
+
+        private fun readBoolean(obj: JsonObject, key: String, default: Boolean): Boolean {
+            val elem = obj.get(key) ?: return default
+            return runCatching { elem.asBoolean }.getOrDefault(default)
         }
 
         private fun readStringList(obj: JsonObject, key: String): List<String> {
@@ -471,6 +487,15 @@ object BookContextMemoryStore {
         return File(dir, "$key.json")
     }
 
+    private fun resolveChapterUrl(bookUrl: String, chapterIndex: Int, chapterUrl: String?): String? {
+        val explicit = chapterUrl?.takeIf { it.isNotBlank() }
+        if (explicit != null) return explicit
+        if (bookUrl.isBlank() || chapterIndex < 0) return null
+        return runCatching {
+            appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)?.url?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
     @Synchronized
     fun load(bookUrl: String, bookName: String = ""): BookProofreadContext {
         val file = fileFor(bookUrl)
@@ -491,7 +516,8 @@ object BookContextMemoryStore {
     @Synchronized
     fun isChapterProofread(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null): Boolean {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return false
-        return load(bookUrl).isChapterProofread(chapterIndex, chapterUrl)
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
+        return load(bookUrl).isChapterProofread(chapterIndex, resolvedUrl)
     }
 
     @Synchronized
@@ -523,7 +549,8 @@ object BookContextMemoryStore {
         } else {
             latest
         }
-        val finalContext = withEntities.markChapterProofread(chapterIndex, chapterUrl)
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
+        val finalContext = withEntities.markChapterProofread(chapterIndex, resolvedUrl)
         save(finalContext)
         return finalContext
     }
@@ -536,8 +563,9 @@ object BookContextMemoryStore {
         chapterUrl: String? = null,
     ) {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
         val current = load(bookUrl, bookName)
-        val updated = current.markChapterProofread(chapterIndex, chapterUrl)
+        val updated = current.markChapterProofread(chapterIndex, resolvedUrl)
         if (updated !== current) {
             save(updated)
         }
@@ -546,8 +574,9 @@ object BookContextMemoryStore {
     @Synchronized
     fun unmarkChapterProofread(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null) {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
         val current = load(bookUrl)
-        val updated = current.unmarkChapterProofread(chapterIndex, chapterUrl)
+        val updated = current.unmarkChapterProofread(chapterIndex, resolvedUrl)
         if (updated !== current) {
             save(updated)
         }
@@ -556,7 +585,8 @@ object BookContextMemoryStore {
     @Synchronized
     fun isChapterRestored(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null): Boolean {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return false
-        return load(bookUrl).isChapterRestored(chapterIndex, chapterUrl)
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
+        return load(bookUrl).isChapterRestored(chapterIndex, resolvedUrl)
     }
 
     @Synchronized
@@ -567,16 +597,18 @@ object BookContextMemoryStore {
         chapterUrl: String? = null,
     ) {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
         val current = load(bookUrl, bookName)
-        val updated = current.markChapterRestored(chapterIndex, chapterUrl)
+        val updated = current.markChapterRestored(chapterIndex, resolvedUrl)
         save(updated)
     }
 
     @Synchronized
     fun clearChapterRestored(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null) {
         if (bookUrl.isBlank() || (chapterIndex < 0 && chapterUrl.isNullOrBlank())) return
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
         val current = load(bookUrl)
-        val updated = current.clearChapterRestored(chapterIndex, chapterUrl)
+        val updated = current.clearChapterRestored(chapterIndex, resolvedUrl)
         if (updated !== current) {
             save(updated)
         }

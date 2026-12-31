@@ -1245,4 +1245,142 @@ class AiProofreadProtocolTest {
             tempDir.deleteRecursively().let { }
         }
     }
+
+    @Test
+    fun consentVersionThreeResetsExpandedBackgroundScopeOnly() {
+        val v2Settings = AiProofreadSettings(
+            apiUrl = "https://api.example.com/v1/chat/completions",
+            apiKey = "sk-v2",
+            model = "demo-model",
+            previousChapterCount = 2,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = true,
+            autoExtractContext = true,
+            autoBackground = true,
+            autoApply = true,
+            includeBookMemo = true,
+            customPrompt = "",
+        )
+        val upgraded = AiProofreadConfig.migrateLegacySettings(v2Settings, savedConsentVersion = 2)
+        assertFalse(upgraded.autoBackground)
+        assertTrue(upgraded.autoApply)
+        assertTrue(upgraded.includeContext)
+        assertTrue(upgraded.autoExtractContext)
+        assertTrue(upgraded.includeBookMemo)
+        assertEquals(2, upgraded.previousChapterCount)
+
+        val current = AiProofreadConfig.migrateLegacySettings(
+            v2Settings,
+            savedConsentVersion = AiProofreadConfig.CURRENT_CONSENT_VERSION,
+        )
+        assertTrue(current.autoBackground)
+        assertTrue(current.includeContext)
+    }
+
+    @Test
+    fun scopeBannerRendersWhenSettingsChangeEvenWithExistingOutcome() {
+        val settingsA = AiProofreadSettings(
+            apiUrl = "https://a.example.com/v1/chat/completions",
+            apiKey = "sk-a",
+            model = "model-a",
+            previousChapterCount = 0,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = false,
+            customPrompt = "",
+        )
+        val settingsB = settingsA.copy(model = "model-b")
+        assertTrue(
+            AiProofreadDialog.shouldRenderScopeBanner(
+                hasOutcome = true,
+                forceShowScope = false,
+                displayedSettings = settingsA,
+                latestSettings = settingsB,
+            )
+        )
+        assertFalse(
+            AiProofreadDialog.shouldRenderScopeBanner(
+                hasOutcome = true,
+                forceShowScope = false,
+                displayedSettings = settingsA,
+                latestSettings = settingsA,
+            )
+        )
+        assertTrue(
+            AiProofreadDialog.shouldRenderScopeBanner(
+                hasOutcome = true,
+                forceShowScope = true,
+                displayedSettings = settingsA,
+                latestSettings = settingsA,
+            )
+        )
+    }
+
+    @Test
+    fun checkpointRequestSignatureTracksKeyNormalizedUrlAndContextInputs() {
+        val base = AiProofreadSettings(
+            apiUrl = "https://api.example.com/v1",
+            apiKey = "sk-one",
+            model = "demo-model",
+            previousChapterCount = 1,
+            maxContextChars = 4000,
+            timeoutSeconds = 90,
+            temperature = 0.2f,
+            includeContext = true,
+            autoExtractContext = true,
+            includeBookMemo = true,
+            customPrompt = "",
+        )
+        val ctxA = BookProofreadContext(bookUrl = "b://1", characters = listOf("林青风：主角"))
+        val ctxB = BookProofreadContext(bookUrl = "b://1", characters = listOf("苏晚晴：师姐"))
+        val sigBase = AiProofreadEngine.buildCheckpointRequestSignature(base, "备忘录A", ctxA)
+        val sigSameNormalizedUrl = AiProofreadEngine.buildCheckpointRequestSignature(
+            base.copy(apiUrl = "https://api.example.com/v1/chat/completions"),
+            "备忘录A",
+            ctxA,
+        )
+        assertEquals(sigBase, sigSameNormalizedUrl)
+        assertTrue(sigBase != AiProofreadEngine.buildCheckpointRequestSignature(base.copy(apiKey = "sk-two"), "备忘录A", ctxA))
+        assertTrue(sigBase != AiProofreadEngine.buildCheckpointRequestSignature(base, "备忘录B", ctxA))
+        assertTrue(sigBase != AiProofreadEngine.buildCheckpointRequestSignature(base, "备忘录A", ctxB))
+    }
+
+    @Test
+    fun continuationSplitAnchorTrapFlaggedAsAmbiguous() {
+        // 左锚点(16字)+双份叠词 出现在前段，双份叠词+右锚点(16字) 出现在中段，而真正断点处只有单份「快走快走」
+        val left = "甲".repeat(16)
+        val right = "乙".repeat(16)
+        val overlap = "快走快走"
+        val original = left + overlap + overlap + "丙".repeat(20) +
+            overlap + overlap + right + "丁".repeat(20) +
+            left + overlap + right
+        val part1 = "${AiProofreadProtocol.CONTENT_START}\n" +
+            left + overlap + overlap + "丙".repeat(20) +
+            overlap + overlap + right + "丁".repeat(20) +
+            left + overlap
+        val part2 = overlap + right + "\n${AiProofreadProtocol.CONTENT_END}"
+        val merged = AiProofreadProtocol.mergeStreamContinuationChecked(
+            existing = part1,
+            continuation = part2,
+            originalChunk = original,
+        )
+        assertTrue("Split-anchor doubled overlap must be flagged as ambiguous", merged.hasAmbiguousOverlap)
+    }
+
+    @Test
+    fun usesUrlIdentityPreventsFallbackToDriftedIndexAfterUrlsCleared() {
+        val afterProofreadA = BookProofreadContext(bookUrl = "book://url-id", bookName = "URL 身份测试")
+            .markChapterProofread(chapterIndex = 0, chapterUrl = "ch://A")
+        val afterRestoreA = afterProofreadA.markChapterRestored(chapterIndex = 1, chapterUrl = "ch://A")
+        val afterClearA = afterRestoreA.clearChapterRestored(chapterIndex = 1, chapterUrl = "ch://A")
+        val reloaded = BookProofreadContext.fromJsonString(afterClearA.toJsonString())
+        assertTrue(reloaded.usesUrlIdentity)
+        assertTrue(reloaded.proofreadChapterUrls.isEmpty())
+        assertTrue(reloaded.restoredChapterUrls.isEmpty())
+        // 即使 URL 列表均已清空且旧 proofreadChapterIndices 仍含 0，B 占了索引 0 也不得被误判为已校对
+        assertFalse(reloaded.isChapterProofread(chapterIndex = 0, chapterUrl = "ch://B"))
+    }
 }
