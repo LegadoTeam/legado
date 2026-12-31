@@ -54,7 +54,7 @@ class QualityTimerSheet(
     }
     private var minuteValue = initialMinute.coerceIn(0, MAX_MINUTES)
     private var chapterValue = initialChapter.coerceIn(0, maxChapters)
-    private var sliderExpanded = false
+    private var sliderExpanded = true
     private var presetPopup: PopupWindow? = null
 
     init {
@@ -191,7 +191,6 @@ class QualityTimerSheet(
     private fun selectMode(newMode: Mode) {
         if (mode == newMode) return
         mode = newMode
-        sliderExpanded = false
         refreshUi()
     }
 
