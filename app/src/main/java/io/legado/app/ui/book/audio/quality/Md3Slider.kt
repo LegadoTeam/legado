@@ -25,6 +25,10 @@ class Md3Slider @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    /** 拖动及松手后圆点保留的实际位置；数值仍按步进取最近档位，视觉上不再回弹。 */
+    private var draggingFraction: Float? = null
+
     var valueFrom: Float = 0f
         set(value) {
             field = value
@@ -47,7 +51,11 @@ class Md3Slider @JvmOverloads constructor(
     var value: Float = 0f
         set(newValue) {
             val snapped = snap(newValue)
-            if (field == snapped) return
+            if (activePointerId == MotionEvent.INVALID_POINTER_ID) draggingFraction = null
+            if (field == snapped) {
+                invalidate()
+                return
+            }
             field = snapped
             invalidate()
         }
@@ -101,9 +109,6 @@ class Md3Slider @JvmOverloads constructor(
     private val easing = PathInterpolator(0.2f, 0f, 0f, 1f)
     private var pressFraction = 0f
     private var pressAnimator: ValueAnimator? = null
-    private var activePointerId = MotionEvent.INVALID_POINTER_ID
-    /** 拖动期间圆点跟随手指连续移动，不随步进值跳动；松手后再落到吸附后的值。 */
-    private var draggingFraction: Float? = null
 
     init {
         isFocusable = true
@@ -165,7 +170,7 @@ class Md3Slider @JvmOverloads constructor(
             MotionEvent.ACTION_UP -> {
                 val index = event.findPointerIndex(activePointerId)
                 if (index >= 0) updateFromTouch(event.getX(index))
-                resetTouch()
+                resetTouch(keepFraction = true)
                 onValueChangeFinished?.invoke(value)
                 return true
             }
@@ -177,9 +182,9 @@ class Md3Slider @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
-    private fun resetTouch() {
+    private fun resetTouch(keepFraction: Boolean = false) {
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        draggingFraction = null
+        if (!keepFraction) draggingFraction = null
         parent?.requestDisallowInterceptTouchEvent(false)
         animatePress(false)
         invalidate()
