@@ -475,6 +475,11 @@ class ReadAloudControls(
         }
         val toWidth = barWidth
         val targetLeft = preferredBarLeft(toWidth, barHeight)
+        // 长条→胶囊时，暂停/X 从胶囊封面右缘随进度向右滑出到最终落点，找回旧版滑出观感；
+        // 只作用于按钮自身的渐显段，不恢复旧版多扣 capsuleRawLeft 造成的 28px 偏移。
+        val capsuleRevealShift = if (immersive && toWidth < fromWidth) {
+            capsuleButtonSize / 2f + capsuleGap
+        } else 0f
         if (exitingCapsule) {
             // 胶囊退出时保留它当前的展开程度；updateSize(false) 会重置这些属性，这里恢复。
             binding.ivCapsulePause.apply {
@@ -617,8 +622,12 @@ class ReadAloudControls(
                     // 按钮是 bar 的直接子 View、不随胶囊容器居中：共用最终屏幕落点换算，
                     // 不扣 capsuleRawLeft，消除长条→胶囊途中 28px 相对位移。
                     val buttonsTx = capsuleScreenLeft - currentLeft
-                    binding.ivCapsulePause.translationX = buttonsTx
-                    binding.ivCapsuleStop.translationX = buttonsTx
+                    // 渐显期间从胶囊封面右缘向右滑入最终落点，缓出落定；其余路径 shift 为 0，不改原定位。
+                    val revealT = ((progress - .15f) / .75f).coerceIn(0f, 1f)
+                    val revealEase = 1f - (1f - revealT) * (1f - revealT)
+                    val revealTx = -capsuleRevealShift * (1f - revealEase)
+                    binding.ivCapsulePause.translationX = buttonsTx + revealTx
+                    binding.ivCapsuleStop.translationX = buttonsTx + revealTx
                 } else {
                     binding.ivCapsulePause.translationX = exitPauseTx + startLeft - currentLeft
                     binding.ivCapsuleStop.translationX = exitStopTx + startLeft - currentLeft
