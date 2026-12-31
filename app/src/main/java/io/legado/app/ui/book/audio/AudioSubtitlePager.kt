@@ -71,21 +71,23 @@ class AudioSubtitlePager(
     }
 
     /**
-     * 实时提供字幕页 pager 比圆形页多占的高度（= 底部栏当前实测高度）。
-     * 圆形页高度 = pager.height - 该值，屏幕/横竖屏/底栏尺寸变化时随时可取最新值，
-     * 用它抵消两页高度差，使实时字幕在两种页面高度下的屏幕绝对位置完全一致，
-     * 不改变任何布局约束。
+     * 实时提供「圆形页约束下的真实高度」（= 底栏顶边 − pager 顶边）。
+     * 切到字幕页后 pager 本身被撑高，圆形页那份 View 的实测高度也跟着变，
+     * 但底栏顶边位置不变，所以这个差值随时能算出圆形页原本该有多高。
+     * 布局约束一律不动；两页高度一致时定位自然重合，万一不一致由动画平滑衔接。
      */
-    var bottomInsetProvider: (() -> Int)? = null
+    var circularPageHeightProvider: (() -> Int)? = null
     private var lastAnchorOffset = -1
 
     private fun anchorOffset(recyclerView: RecyclerView): Int {
-        val inset = if (qualityMode && isShowingSubtitleList) bottomInsetProvider?.invoke() ?: 0 else 0
-        val effectiveH = (recyclerView.height - inset).coerceAtLeast(1)
+        val circularH = if (qualityMode && isShowingSubtitleList) {
+            circularPageHeightProvider?.invoke() ?: 0
+        } else 0
+        val effectiveH = if (circularH > 0) circularH else recyclerView.height
         return (effectiveH * .32f).roundToInt()
     }
 
-    /** 外部几何（底栏高度等）变化后调用：锚点变了就用 MD3 动画平滑衔接，不生硬跳。 */
+    /** 外部几何（底栏位置等）变化后调用：锚点变了就用 MD3 动画平滑衔接，不生硬跳。 */
     fun onAnchorGeometryChanged() {
         if (!qualityMode || !isShowingSubtitleList) return
         syncAnchorOffset(subtitleBinding.rvSubtitleList)

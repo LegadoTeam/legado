@@ -367,12 +367,10 @@ class QualityUi(
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         binding.qualityBottom.doOnLayout { applySubtitleBottomScrim() }
-        // 圆形页 pager 底边挂 quality_bottom 顶边，字幕页挂 PARENT_ID，两者高度差即底栏高度；
-        // 以当前底边挂法 + 底栏实时高度计算，屏幕/横竖屏/底栏尺寸变化时随时拿到最新圆形页高度
-        pager.bottomInsetProvider = {
-            if (quality && pagerBottomTarget == ConstraintSet.PARENT_ID) {
-                binding.qualityBottom.height
-            } else 0
+        // 圆形页 pager 底边挂 quality_bottom 顶边；底栏隐藏用 INVISIBLE 仍占位、top 不变，
+        // 故即便已切到字幕页并隐藏底栏，top − pager.top 仍是圆形页此刻的真实高度
+        pager.circularPageHeightProvider = {
+            if (quality) (binding.qualityBottom.top - binding.playerPager.top).coerceAtLeast(0) else 0
         }
         binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             pager.onAnchorGeometryChanged()
