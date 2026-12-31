@@ -1,7 +1,9 @@
 package io.legado.app.ui.book.audio
 
+import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -336,8 +338,8 @@ class AudioSubtitlePager(
         }
     }
 
-    private fun scrollToActive(smooth: Boolean) {
-        val index = scrollAnchorIndex
+    private fun scrollToActive(smooth: Boolean, targetIndex: Int = scrollAnchorIndex) {
+        val index = targetIndex
         if (index !in lines.indices) return
         subtitleBinding.rvSubtitleList.removeCallbacks(autoReturnToActive)
         val recyclerView = subtitleBinding.rvSubtitleList
@@ -359,12 +361,35 @@ class AudioSubtitlePager(
             recyclerView.stopScroll()
             scrollingTo = -1
             autoScrolling = true
-            layoutManager.scrollToPositionWithOffset(index, offset)
+            if (qualityMode) {
+                // MD3 ReadAloudPlayerScreen / AudioPlayScreen：目标行不在视口内时不跨整章滚过去，
+                // 先瞬时落到目标行下方约 8% 视口高度处，再用 520ms FastOutSlowIn 短距离滚入 32% 位置。
+                // 点击与空闲自动回归共用此路径；全程标记 autoScrolling，不影响底部栏隐藏/恢复逻辑。
+                val approach = (recyclerView.height * .08f).roundToInt().coerceAtLeast(1)
+                layoutManager.scrollToPositionWithOffset(index, offset + approach)
+                recyclerView.doOnNextLayout {
+                    if (!isShowingSubtitleList || scrollAnchorIndex != index) return@doOnNextLayout
+                    val target = layoutManager.findViewByPosition(index) ?: return@doOnNextLayout
+                    val dy = target.top - offset
+                    if (kotlin.math.abs(dy) <= 1) return@doOnNextLayout
+                    recyclerView.stopScroll()
+                    scrollingTo = index
+                    autoScrolling = true
+                    recyclerView.smoothScrollBy(
+                        0,
+                        dy,
+                        PathInterpolator(0.4f, 0f, 0.2f, 1f),
+                        SCROLL_DURATION_MS,
+                    )
+                }
+            } else {
+                layoutManager.scrollToPositionWithOffset(index, offset)
+            }
             return
         }
         val dy = view.top - offset
-        // 偏差不到半行就不动，避免几像素的来回微调
-        val minDelta = (view.height * .5f).roundToInt().coerceAtLeast(1)
+        // 新 UI 对齐 MD3 abs(scrollDistance) > 1f；老 UI 维持半行阈值不变
+        val minDelta = if (qualityMode) 1 else (view.height * .5f).roundToInt().coerceAtLeast(1)
         if (kotlin.math.abs(dy) < minDelta) return
         recyclerView.stopScroll()
         scrollingTo = index
@@ -421,7 +446,27 @@ class AudioSubtitlePager(
         private val rippleForeground = binding.root.context.obtainStyledAttributes(
             intArrayOf(android.R.attr.selectableItemBackground)
         ).let { ta -> ta.getDrawable(0).also { ta.recycle() } }
+        private var roundedRipple: RippleDrawable? = null
+        private var roundedRippleColor = 0
         private var entry = false
+
+        /** MD3 字幕行圆角矩形波纹：RoundedCornerShape(16.dp) 裁剪 + onSurface 12% state layer。 */
+        private fun qualityRipple(): RippleDrawable {
+            val color = qualityColors?.onSurface?.let { ColorUtils.withAlpha(it, .12f) }
+                ?: ContextCompat.getColor(binding.root.context, R.color.md_white_1000)
+                    .let { ColorUtils.withAlpha(it, .12f) }
+            val cached = roundedRipple
+            if (cached != null && roundedRippleColor == color) return cached
+            val mask = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 16.dpToPx().toFloat()
+                setColor(0xFFFFFFFF.toInt())
+            }
+            return RippleDrawable(ColorStateList.valueOf(color), null, mask).also {
+                roundedRipple = it
+                roundedRippleColor = color
+            }
+        }
 
         fun bind(text: String, active: Boolean, entry: Boolean) {
             this.entry = entry
@@ -433,6 +478,8 @@ class AudioSubtitlePager(
                 }
                 // 按压波纹与当前朗读位置分开处理：入口行无波纹
                 foreground = if (entry) null else rippleForeground
+                // 新 UI 改走圆角矩形背景波纹（绘制在文字之下），老 UI 保留默认长条前景波纹
+                if (qualityMode) foreground = null
                 this.text = text.ifEmpty { " " }
                 setOnClickListener {
                     // 换章期间旧行仍可见但时间轴已失效，点击不能再用旧时间跳转
@@ -443,6 +490,11 @@ class AudioSubtitlePager(
                     lastUserTouchAt = SystemClock.uptimeMillis()
                     userInteracting = false
                     setActiveIndex(position)
+                    if (qualityMode) {
+                        // MD3 点击字幕：所点行立即以 FastOutSlowIn 520ms 滚到视口 32% 位置
+                        scrollToActive(smooth = true, targetIndex = position)
+                        scheduleAutoReturn()
+                    }
                     onSelectSubtitle(position)
                 }
             }
@@ -455,8 +507,9 @@ class AudioSubtitlePager(
             val qc = qualityColors
             binding.tvSubtitleItem.apply {
                 if (q) {
-                    // MD3 字幕页样式：无高亮背景，当前项 onSurface，其它 onSurfaceVariant α0.5
-                    background = null
+                    // MD3 字幕页样式：无高亮背景，当前项 onSurface，其它 onSurfaceVariant α0.5；
+                    // 圆角矩形波纹作为 background，保证绘制在文字之下、入口行不响应
+                    background = if (entry) null else qualityRipple()
                     val base = if (active) (qc?.onSurface ?: 0xFF000000.toInt())
                     else (qc?.onSurfaceVariant ?: 0xFF444444.toInt())
                     setTextColor(if (active) base else ((base and 0x00FFFFFF) or (0x80 shl 24)))

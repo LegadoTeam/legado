@@ -2026,7 +2026,7 @@ class QualityUi(
         return am?.isEnabled == true && am.isTouchExplorationEnabled
     }
 
-    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
+    /** MD3 ReadAloudPlayerScreen：用户停止滑动 650ms 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
         bottomHidden = false
@@ -2050,7 +2050,7 @@ class QualityUi(
             bottomHidden = true
             animateBottomBar(visible = false)
         }
-        bottomHandler.postDelayed(restoreBottom, 1200L)
+        bottomHandler.postDelayed(restoreBottom, BOTTOM_BAR_RESTORE_DELAY_MS)
     }
 
     private fun animateBottomBar(visible: Boolean) {
@@ -2112,5 +2112,10 @@ class QualityUi(
         animating = false
         geometryBusy = false
         backdrop.clearEffect()
+    }
+
+    private companion object {
+        /** 对齐 MD3 ReadAloudPlayerScreen.BOTTOM_BAR_RESTORE_DELAY_MILLIS。 */
+        const val BOTTOM_BAR_RESTORE_DELAY_MS = 650L
     }
 }
