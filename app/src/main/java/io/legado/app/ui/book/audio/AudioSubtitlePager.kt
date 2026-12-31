@@ -79,11 +79,11 @@ class AudioSubtitlePager(
     var circularPageHeightProvider: (() -> Int)? = null
     private var lastAnchorOffset = -1
 
-    private fun anchorOffset(recyclerView: RecyclerView): Int {
+    private fun anchorOffset(view: View): Int {
         val circularH = if (qualityMode && isShowingSubtitleList) {
             circularPageHeightProvider?.invoke() ?: 0
         } else 0
-        val effectiveH = if (circularH > 0) circularH else recyclerView.height
+        val effectiveH = if (circularH > 0) circularH else view.height
         return (effectiveH * .32f).roundToInt()
     }
 
