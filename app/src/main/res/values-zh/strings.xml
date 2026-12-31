@@ -1906,4 +1906,9 @@
     <string name="similarity_filter_select_dup_sources">勾选同站重复源(每组保留最佳)</string>
     <string name="quality_visual">质感视效</string>
     <string name="quality_chapter_format">第 %1$d 章 %2$s</string>
+    <string name="timer_preset_duration">快捷预设</string>
+    <string name="read_aloud_timer_chapter_summary">读满所选章数后，在章节末尾停止</string>
+    <string name="read_aloud_adjust_speed">调整语速</string>
+    <string name="a11y_decrease">减小</string>
+    <string name="a11y_increase">增大</string>
 </resources>

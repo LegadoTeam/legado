@@ -529,6 +529,10 @@ class QualityUi(
 
     fun isQuality(): Boolean = quality
 
+    /** 当前封面取色色板；取色尚未完成时回退到与取色一致的默认色板，供新 UI 弹窗取色。 */
+    fun currentPalette(): QualityColors =
+        colors ?: QualityScheme.build(QualityScheme.FALLBACK_SEED, AppConfig.isNightTheme)
+
     /** 播放模式切换后，新 UI 下把新模式矢量重新归一化；老 UI 由 Activity 直接 setImageResource。 */
     fun refreshPlayModeIcon(resId: Int) {
         if (!quality) return
