@@ -479,7 +479,7 @@ class ReadAloudControls(
         // 只作用于按钮自身的渐显段，不恢复旧版多扣 capsuleRawLeft 造成的 28px 偏移。
         // 关闭时位移为 0，保持固定落点原地渐显。
         val capsuleRevealShift = if (immersive && toWidth < fromWidth &&
-            prefs.getBoolean(PreferKey.readAloudControlsButtonSlide, false)
+            prefs.getBoolean(PreferKey.readAloudControlsButtonSlide, true)
         ) {
             capsuleButtonSize / 2f + capsuleGap
         } else 0f

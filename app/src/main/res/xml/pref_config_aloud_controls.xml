@@ -41,7 +41,7 @@
         app:iconSpaceReserved="false" />
     <io.legado.app.lib.prefs.SwitchPreference
         android:key="readAloudControlsButtonSlide"
-        android:defaultValue="false"
+        android:defaultValue="true"
         android:title="@string/read_aloud_controls_button_slide"
         android:summary="@string/read_aloud_controls_button_slide_summary"
         app:iconSpaceReserved="false" />
