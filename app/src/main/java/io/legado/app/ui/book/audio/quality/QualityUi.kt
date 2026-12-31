@@ -449,12 +449,32 @@ class QualityUi(
             return
         }
         val s = colors?.surface ?: 0xFF191C20.toInt()
-        val scrim = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
+        binding.qualityBottom.background = ScrimDrawable(
             floatArrayOf(0f, 0.25f, 0.58f, 0.83f, 0.90f).map { withAlpha(s, it) }.toIntArray(),
         )
-        scrim.setPositions(floatArrayOf(0f, 0.08f, 0.33f, 0.67f, 1f))
-        binding.qualityBottom.background = scrim
+    }
+
+    /** 复用主背景三层的五段渐变 alpha 遮罩：上透明透字、下 0.90 渐隐挡字幕，无位图重绘。 */
+    private class ScrimDrawable(private val scrimColors: IntArray) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onBoundsChange(bounds: Rect) {
+            paint.shader = LinearGradient(
+                0f, 0f, 0f, bounds.height().toFloat(),
+                scrimColors,
+                floatArrayOf(0f, 0.08f, 0.33f, 0.67f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        override fun draw(canvas: Canvas) {
+            canvas.drawRect(bounds, paint)
+        }
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
     fun applyQualityMode(animate: Boolean) {
