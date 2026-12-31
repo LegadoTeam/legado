@@ -168,6 +168,23 @@ class AudioSubtitlePager(
                 }
             })
         }
+        pager.viewTreeObserver.addOnPreDrawListener {
+            applySubtitleRowFade()
+            true
+        }
+    }
+
+    /** 质感模式完整字幕页：由 QualityUi 设置的逐行淡出系数；null 时全部恢复不透明。 */
+    var subtitleRowFade: ((View) -> Float)? = null
+
+    private fun applySubtitleRowFade() {
+        val fade = subtitleRowFade
+        val rv = subtitleBinding.rvSubtitleList
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i) ?: continue
+            val a = fade?.invoke(child) ?: 1f
+            if (child.alpha != a) child.alpha = a
+        }
     }
 
     /**

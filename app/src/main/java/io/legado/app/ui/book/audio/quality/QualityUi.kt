@@ -334,6 +334,7 @@ class QualityUi(
         }
         initTypography()
         addHazeVeils()
+        pager.subtitleRowFade = subtitleRowFade
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
         pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
         // 章名已搬进封面页，随封面页整体滑动，无需手动做 translationX 跟随
@@ -454,27 +455,42 @@ class QualityUi(
         )
     }
 
-    /** 复用主背景三层的五段渐变 alpha 遮罩：上透明透字、下 0.90 渐隐挡字幕，无位图重绘。 */
-    private class ScrimDrawable(private val scrimColors: IntArray) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        override fun onBoundsChange(bounds: Rect) {
-            paint.shader = LinearGradient(
-                0f, 0f, 0f, bounds.height().toFloat(),
-                scrimColors,
-                floatArrayOf(0f, 0.08f, 0.33f, 0.67f, 1f),
-                Shader.TileMode.CLAMP,
-            )
+    /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager.subtitleRowFade 同步驱动。 */
+    private fun applySubtitleBottomScrim() {
+        binding.qualityBottom.background = null
+    }
+
+    /** 与 b180ff9 相同的五段 α 曲线（位置 0/8%/33%/67%/100%，α 0/0.25/0.58/0.83/0.90）。 */
+    private fun subtitleScrimAlpha(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return when {
+            x <= 0.08f -> 0.25f * (x / 0.08f)
+            x <= 0.33f -> 0.25f + 0.33f * ((x - 0.08f) / 0.25f)
+            x <= 0.67f -> 0.58f + 0.25f * ((x - 0.33f) / 0.34f)
+            else -> 0.83f + 0.07f * ((x - 0.67f) / 0.33f)
         }
-        override fun draw(canvas: Canvas) {
-            canvas.drawRect(bounds, paint)
+    }
+
+    private val tmpLocChild = IntArray(2)
+    private val tmpLocBottom = IntArray(2)
+
+    /**
+     * 逐帧读取底部面板实时 alpha 与屏幕位置：隐藏面板动画期间两者同步变化，
+     * 字幕淡出随面板一起减弱并完全复现，无需额外同步动画。
+     */
+    private val subtitleRowFade: (View) -> Float = { child ->
+        val bottom = binding.qualityBottom
+        val panelH = bottom.height
+        if (!quality || !showingSubtitleList || panelH <= 0 || bottom.alpha <= 0f ||
+            bottom.visibility != View.VISIBLE
+        ) {
+            1f
+        } else {
+            child.getLocationInWindow(tmpLocChild)
+            bottom.getLocationInWindow(tmpLocBottom)
+            val relY = (tmpLocChild[1] + child.height / 2f) - tmpLocBottom[1]
+            1f - bottom.alpha * subtitleScrimAlpha(relY / panelH)
         }
-        override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
-        }
-        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
-            paint.colorFilter = colorFilter
-        }
-        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
     fun applyQualityMode(animate: Boolean) {
