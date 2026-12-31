@@ -1416,6 +1416,8 @@ class QualityUi(
 
     companion object {
         private const val ENTRY_SUBTITLE_FREEZE_MS = 320L
+        /** 对齐 MD3 ReadAloudPlayerScreen.BOTTOM_BAR_RESTORE_DELAY_MILLIS。 */
+        private const val BOTTOM_BAR_RESTORE_DELAY_MS = 650L
         /** 横竖屏一致：逐行降到 1+0，再不行全藏、圆居中。 */
         private val SUBTITLE_PLANS = listOf(
             SubtitlePlan(3, 3), SubtitlePlan(3, 2), SubtitlePlan(3, 1),
@@ -2112,10 +2114,5 @@ class QualityUi(
         animating = false
         geometryBusy = false
         backdrop.clearEffect()
-    }
-
-    private companion object {
-        /** 对齐 MD3 ReadAloudPlayerScreen.BOTTOM_BAR_RESTORE_DELAY_MILLIS。 */
-        const val BOTTOM_BAR_RESTORE_DELAY_MS = 650L
     }
 }
