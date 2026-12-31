@@ -23,6 +23,7 @@ import io.legado.app.help.ai.AiProofreadTaskState
 import io.legado.app.help.ai.ApplyResultStatus
 import io.legado.app.help.ai.BookContextMemoryStore
 import io.legado.app.help.ai.BookOriginalBackupStore
+import io.legado.app.help.ai.RestoreResultStatus
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
@@ -120,6 +121,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     private var proofreadDraft: String = ""
     private var showingOriginal: Boolean = false
     private var displayedSendSettings: AiProofreadSettings? = null
+    private var configChangedDuringRun: Boolean = false
     private var chapterAlreadyProofread: Boolean = false
     private var initialEntityCount: Int = 0
     private var lastStreamContent: String = ""
@@ -212,7 +214,12 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     first = false
                     return@collectLatest
                 }
-                refreshSendScopeBannerIfIdle(forceShowScope = true)
+                val currentTask = AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)
+                if (currentTask?.status == AiProofreadTaskState.Status.RUNNING) {
+                    configChangedDuringRun = true
+                } else {
+                    refreshSendScopeBannerIfIdle(forceShowScope = true)
+                }
             }
         }
     }
@@ -344,6 +351,10 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         }
                         setLoadingState(false, statusMessage)
                         refreshRestoreButtonVisibility()
+                        if (configChangedDuringRun) {
+                            configChangedDuringRun = false
+                            refreshSendScopeBannerIfIdle(forceShowScope = true)
+                        }
                     }
 
                     AiProofreadTaskState.Status.FAILED -> {
@@ -356,6 +367,10 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                                 state.errorMessage.orEmpty()
                             )
                         )
+                        if (configChangedDuringRun) {
+                            configChangedDuringRun = false
+                            refreshSendScopeBannerIfIdle(forceShowScope = true)
+                        }
                     }
                 }
             }
@@ -389,7 +404,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     content = content,
                     entityCount = ctxMemory.totalEntityCount,
                     configured = AiProofreadConfig.isConfigured,
-                    alreadyProofread = ctxMemory.isChapterProofread(targetChapterIndex),
+                    alreadyProofread = ctxMemory.isChapterProofread(targetChapterIndex, chapter.url),
                 )
             }
             if (loaded == null) {
@@ -462,12 +477,19 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     }
 
     private fun startProofread() {
-        val settingsToSend = displayedSendSettings ?: AiProofreadConfig.snapshot()
-        if (!settingsToSend.isConfigured) {
+        val latestSettings = AiProofreadConfig.snapshot()
+        if (!latestSettings.isConfigured) {
             toastOnUi(R.string.ai_proofread_please_configure)
             showDialogFragment<AiProofreadConfigDialog>()
             return
         }
+        // 若运行期间修改过配置或尚未向读者展示当前目标服务与发送范围，先刷新横幅等待读者二次确认后再发起请求
+        if (displayedSendSettings == null || displayedSendSettings != latestSettings) {
+            configChangedDuringRun = false
+            refreshSendScopeBannerIfIdle(forceShowScope = true)
+            return
+        }
+        val settingsToSend = latestSettings
         val reset = resetOutcomeForRetry()
         lastOutcome = reset.lastOutcome
         appliedOutcomeRef = reset.appliedOutcomeRef
@@ -618,27 +640,41 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         }
     }
 
-    private fun restoreOriginalContent() {
+    private fun restoreOriginalContent(forceOverwrite: Boolean = false) {
         viewLifecycleOwner.lifecycleScope.launch {
-            val restored = withContext(IO) {
+            val status = withContext(IO) {
                 val book = ReadBook.book?.takeIf { it.bookUrl == targetBookUrl }
                     ?: appDb.bookDao.getBook(targetBookUrl)
-                    ?: return@withContext false
+                    ?: return@withContext RestoreResultStatus.NO_BACKUP
                 val chapter = appDb.bookChapterDao.getChapter(targetBookUrl, targetChapterIndex)
-                    ?: return@withContext false
-                AiProofreadEngine.restoreOriginal(book, chapter)
+                    ?: return@withContext RestoreResultStatus.NO_BACKUP
+                AiProofreadEngine.restoreOriginalChecked(book, chapter, forceOverwrite = forceOverwrite)
             }
-            if (restored) {
-                AiProofreadTaskManager.clearState(targetBookUrl, targetChapterIndex)
-                if (ReadBook.book?.bookUrl == targetBookUrl &&
-                    ReadBook.durChapterIndex == targetChapterIndex
-                ) {
-                    ReadBook.loadContent(targetChapterIndex, resetPageOffset = false)
+            when (status) {
+                RestoreResultStatus.RESTORED -> {
+                    AiProofreadTaskManager.clearState(targetBookUrl, targetChapterIndex)
+                    if (ReadBook.book?.bookUrl == targetBookUrl &&
+                        ReadBook.durChapterIndex == targetChapterIndex
+                    ) {
+                        ReadBook.loadContent(targetChapterIndex, resetPageOffset = false)
+                    }
+                    toastOnUi(R.string.ai_proofread_restored_original)
+                    dismiss()
                 }
-                toastOnUi(R.string.ai_proofread_restored_original)
-                dismiss()
-            } else {
-                toastOnUi(R.string.ai_proofread_no_original_backup)
+
+                RestoreResultStatus.CONFLICT_MODIFIED_AFTER_PROOFREAD -> {
+                    alert(titleResource = R.string.ai_proofread_restore_conflict_title) {
+                        setMessage(R.string.ai_proofread_restore_conflict_msg)
+                        positiveButton(R.string.ai_proofread_restore_conflict_overwrite) {
+                            restoreOriginalContent(forceOverwrite = true)
+                        }
+                        negativeButton(R.string.ai_proofread_conflict_keep)
+                    }
+                }
+
+                RestoreResultStatus.NO_BACKUP -> {
+                    toastOnUi(R.string.ai_proofread_no_original_backup)
+                }
             }
         }
     }

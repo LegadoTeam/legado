@@ -26,7 +26,7 @@
     <string name="ai_proofread_disable_thinking_title">Disable Thinking Mode</string>
     <string name="ai_proofread_disable_thinking_desc">Faster proofreading with fewer tokens</string>
     <string name="ai_proofread_auto_background_title">Background Auto-Proofread</string>
-    <string name="ai_proofread_auto_background_desc">Proofread current &amp; next chapter automatically while reading</string>
+    <string name="ai_proofread_auto_background_desc">Auto-proofread current &amp; all subsequent cached chapters (current + next for local books)</string>
     <string name="ai_proofread_auto_apply_title">Auto-Apply Results</string>
     <string name="ai_proofread_auto_apply_desc">Save and refresh reader automatically when finished</string>
     <string name="ai_proofread_auto_extract_title">Maintain Book Context</string>
@@ -102,11 +102,14 @@
     <string name="ai_proofread_restore_original">Restore Original</string>
     <string name="ai_proofread_restored_original">Restored pre-proofread original chapter text</string>
     <string name="ai_proofread_no_original_backup">No pre-proofread original backup found for this chapter</string>
+    <string name="ai_proofread_restore_conflict_title">Manual Edits Detected Before Restore</string>
+    <string name="ai_proofread_restore_conflict_msg">You manually edited this chapter after proofreading. Restoring will overwrite those edits. Restore the pre-proofread original anyway?</string>
+    <string name="ai_proofread_restore_conflict_overwrite">Overwrite &amp; Restore</string>
     <string name="ai_proofread_backup_failed">Failed to save local pre-proofread backup; original chapter text was kept</string>
     <string name="ai_proofread_chapter_changed_cannot_apply">The chapter at this position has changed or no longer exists; writeback was stopped</string>
     <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>
     <string name="ai_proofread_confirm_enable_ok">Enable</string>
-    <string name="ai_proofread_confirm_bg_msg">Automatically sends the current and next chapter to %1$s (%2$s) while reading (skipping already proofread chapters).\n\nCurrent scope: %3$s\nChunking: %4$s\n\nCost notice: Background requests consume API tokens. If output hits the length limit, it first attempts up to 2 continuations before falling back to up to 4 half-split retries (+2 calls per split); mid-stream disconnects retry up to 2 continuations.</string>
+    <string name="ai_proofread_confirm_bg_msg">For online books, automatically sends the current chapter and all subsequent cached chapters (including newly cached ones) to %1$s (%2$s) while reading; for local books, only the current and next chapter (skipping already proofread chapters).\n\nCurrent scope: %3$s\nChunking: %4$s\n\nCost notice: Background requests consume API tokens. If output hits the length limit or truncates early, it first attempts up to 2 continuations before falling back to up to 6 half-split retries (+2 calls per split); mid-stream disconnects retry up to 2 continuations.</string>
     <string name="ai_proofread_confirm_auto_apply_msg">Automatically writes completed proofread results to local chapter cache and refreshes the reader without manual confirmation.\n\nSafeguards:\n1. Before writeback, the current text (including manual edits) is backed up locally bound to the chapter URL for offline restore.\n2. If the chapter changes, is edited, or switches source during proofreading, auto-writeback is skipped.</string>
     <string name="ai_proofread_confirm_context_msg">Sends extra context alongside the current chapter to %1$s (%2$s) to improve character names, terminology, and continuity.\n\nCurrent scope: %3$s\n\nNote: This increases input token usage and shares the selected previous chapters, memory, or memo with the endpoint above.</string>
     <string name="ai_proofread_confirm_memo_msg">Includes your personal book memo for the current book in requests sent to %1$s (%2$s) as proofreading reference.\n\nNote: Make sure your book memo does not contain private notes you do not wish to send externally.</string>

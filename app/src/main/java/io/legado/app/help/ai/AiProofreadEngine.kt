@@ -21,6 +21,15 @@ enum class ApplyResultStatus {
 }
 
 /**
+ * 还原校对前原文时的校验状态。
+ */
+enum class RestoreResultStatus {
+    RESTORED,
+    NO_BACKUP,
+    CONFLICT_MODIFIED_AFTER_PROOFREAD,
+}
+
+/**
  * 单次 AI 校对的完整结果，供 UI 预览、思考过程查看、人工微调及最终应用。
  */
 data class AiProofreadOutcome(
@@ -51,14 +60,15 @@ object AiProofreadEngine {
     private const val MAX_CHUNK_CHECKPOINTS = 16
 
     /**
-     * 分段校对进程内断点缓存：绑定 bookUrl + chapterUrl + 原文哈希 + 分片上限，
-     * 息屏断网导致任务失败后重试时直接跳过已完成的前序分段，不重复发送消耗 Token。
+     * 分段校对进程内断点缓存：绑定 bookUrl + chapterUrl + 原文哈希 + 请求签名（服务/模型/提示词/有效授权范围/分片与生成参数），
+     * 仅在同目标、同授权范围内重试时复用；切换服务、模型、提示词或上下文授权后自动弃用。
      */
     private data class ChunkProgressCheckpoint(
         val bookUrl: String,
         val chapterUrl: String,
         val originalHash: String,
         val maxChunkChars: Int,
+        val requestSignature: String,
         val completedParts: List<ProofreadChunk>,
         val remainingPendingChunks: List<ProofreadChunk>,
         val totalChunksPlanned: Int,
@@ -80,19 +90,44 @@ object AiProofreadEngine {
 
     private fun checkpointKey(bookUrl: String, chapterUrl: String): String = "$bookUrl|$chapterUrl"
 
+    internal fun buildCheckpointRequestSignature(settings: AiProofreadSettings): String {
+        val raw = buildString {
+            append(settings.apiUrl.trim().trimEnd('/')).append('|')
+            append(settings.model.trim()).append('|')
+            append(settings.customPrompt).append('|')
+            append(settings.includeContext).append('|')
+            append(settings.effectiveAutoExtractContext).append('|')
+            append(settings.effectiveIncludeBookMemo).append('|')
+            append(settings.effectivePreviousChapterCount).append('|')
+            append(settings.maxContextChars).append('|')
+            append(settings.maxChunkChars).append('|')
+            append(settings.disableThinking).append('|')
+            append(settings.temperature).append('|')
+            append(settings.experimentalPatchMode)
+        }
+        return MD5Utils.md5Encode(raw)
+    }
+
     @Synchronized
     private fun loadChunkCheckpoint(
         bookUrl: String,
         chapterUrl: String,
         originalHash: String,
         maxChunkChars: Int,
+        requestSignature: String,
     ): ChunkProgressCheckpoint? {
-        val cp = chunkCheckpoints[checkpointKey(bookUrl, chapterUrl)] ?: return null
+        val key = checkpointKey(bookUrl, chapterUrl)
+        val cp = chunkCheckpoints[key] ?: return null
         val hasUsableProgress = cp.completedParts.isNotEmpty() ||
             cp.partialChunkRaw.length >= MIN_STREAM_CONTINUE_CHARS
-        if (cp.originalHash != originalHash || cp.maxChunkChars != maxChunkChars ||
-            !hasUsableProgress || cp.remainingPendingChunks.isEmpty()
+        if (cp.originalHash != originalHash ||
+            cp.maxChunkChars != maxChunkChars ||
+            cp.requestSignature != requestSignature ||
+            !hasUsableProgress ||
+            cp.remainingPendingChunks.isEmpty()
         ) {
+            // 目标服务、模型、提示词、授权范围或正文已变更，立即丢弃旧断点避免跨服务/越权泄漏历史片段
+            chunkCheckpoints.remove(key).let { }
             return null
         }
         return cp
@@ -101,21 +136,21 @@ object AiProofreadEngine {
     @Synchronized
     private fun saveChunkCheckpoint(cp: ChunkProgressCheckpoint) {
         val key = checkpointKey(cp.bookUrl, cp.chapterUrl)
-        chunkCheckpoints.remove(key)
+        chunkCheckpoints.remove(key).let { }
         chunkCheckpoints[key] = cp
         while (chunkCheckpoints.size > MAX_CHUNK_CHECKPOINTS) {
             val oldestKey = chunkCheckpoints.keys.firstOrNull() ?: break
-            chunkCheckpoints.remove(oldestKey)
+            chunkCheckpoints.remove(oldestKey).let { }
         }
     }
 
     @Synchronized
     internal fun clearChunkCheckpoint(bookUrl: String, chapterUrl: String? = null) {
         if (chapterUrl != null) {
-            chunkCheckpoints.remove(checkpointKey(bookUrl, chapterUrl))
+            chunkCheckpoints.remove(checkpointKey(bookUrl, chapterUrl)).let { }
         } else {
             val prefix = "$bookUrl|"
-            chunkCheckpoints.keys.removeAll { it.startsWith(prefix) }
+            chunkCheckpoints.keys.removeAll { it.startsWith(prefix) }.let { }
         }
     }
 
@@ -308,11 +343,13 @@ object AiProofreadEngine {
         }
 
         val originalHash = MD5Utils.md5Encode(original)
+        val requestSignature = buildCheckpointRequestSignature(settings)
         val restoredCheckpoint = loadChunkCheckpoint(
             bookUrl = book.bookUrl,
             chapterUrl = chapter.url,
             originalHash = originalHash,
             maxChunkChars = settings.maxChunkChars,
+            requestSignature = requestSignature,
         )
         val pendingChunks = if (restoredCheckpoint != null) {
             ArrayDeque(restoredCheckpoint.remainingPendingChunks)
@@ -573,6 +610,7 @@ object AiProofreadEngine {
                             chapterUrl = chapter.url,
                             originalHash = originalHash,
                             maxChunkChars = settings.maxChunkChars,
+                            requestSignature = requestSignature,
                             completedParts = proofreadParts.toList(),
                             remainingPendingChunks = listOf(chunk) + pendingChunks.toList(),
                             totalChunksPlanned = totalChunksPlanned,
@@ -594,14 +632,20 @@ object AiProofreadEngine {
 
             // 断流续写仍未完整、finish_reason=length、正文块不完整或字数异常骤降时拦截
             if (AiProofreadProtocol.isLikelyTruncated(chunkText, parsed)) {
-                // 若本段因断流或长度上限已收到有效半截内容，保存段内断点，下次亮屏/重试直接续写剩余部分
-                if (accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS && (!streamEndedCleanly || isLengthLimit)) {
+                // 仅当段内断点可被后续重试真正续写时才保留 partialChunkRaw：
+                // 短章/短段（<= 800 字）触发 finish_reason=length 时既不能续写也不能二分，必须丢弃不可恢复的段内断点
+                val canRecoverPartial = accumulatedRaw.length >= MIN_STREAM_CONTINUE_CHARS && (
+                    (!streamEndedCleanly && !isLengthLimit) ||
+                        (isLengthLimit && chunkText.length > 800)
+                    )
+                if (canRecoverPartial) {
                     saveChunkCheckpoint(
                         ChunkProgressCheckpoint(
                             bookUrl = book.bookUrl,
                             chapterUrl = chapter.url,
                             originalHash = originalHash,
                             maxChunkChars = settings.maxChunkChars,
+                            requestSignature = requestSignature,
                             completedParts = proofreadParts.toList(),
                             remainingPendingChunks = listOf(chunk) + pendingChunks.toList(),
                             totalChunksPlanned = totalChunksPlanned,
@@ -619,6 +663,30 @@ object AiProofreadEngine {
                             partialChunkFinishReason = lastFinishReason,
                         )
                     )
+                } else if (proofreadParts.isNotEmpty()) {
+                    saveChunkCheckpoint(
+                        ChunkProgressCheckpoint(
+                            bookUrl = book.bookUrl,
+                            chapterUrl = chapter.url,
+                            originalHash = originalHash,
+                            maxChunkChars = settings.maxChunkChars,
+                            requestSignature = requestSignature,
+                            completedParts = proofreadParts.toList(),
+                            remainingPendingChunks = listOf(chunk) + pendingChunks.toList(),
+                            totalChunksPlanned = totalChunksPlanned,
+                            lengthSplitRetries = lengthSplitRetries,
+                            summaries = summaries.toList(),
+                            thinkingParts = thinkingParts.toList(),
+                            runningContext = runningContext,
+                            allCharacters = allCharacters.toList(),
+                            allRelationships = allRelationships.toList(),
+                            allLocations = allLocations.toList(),
+                            allItems = allItems.toList(),
+                            plotParts = plotParts.toList(),
+                        )
+                    )
+                } else {
+                    clearChunkCheckpoint(book.bookUrl, chapter.url)
                 }
                 val segHint = if (totalChunksPlanned > 1) "第 ${index + 1}/$totalChunksPlanned 段" else "当前章节"
                 val reason = when {
@@ -657,6 +725,7 @@ object AiProofreadEngine {
                         chapterUrl = chapter.url,
                         originalHash = originalHash,
                         maxChunkChars = settings.maxChunkChars,
+                        requestSignature = requestSignature,
                         completedParts = proofreadParts.toList(),
                         remainingPendingChunks = pendingChunks.toList(),
                         totalChunksPlanned = totalChunksPlanned,
@@ -758,43 +827,67 @@ object AiProofreadEngine {
             }
         }
         val targetChapter = currentChapter
-        val backupSource = currentRaw ?: expectedSourceRaw
-        if (!backupSource.isNullOrEmpty() && backupSource != proofreadContent) {
-            // 写回前必须确认原文备份（绑定 chapterUrl）已可靠落盘且可读，失败则中止写回
-            val backedUp = BookOriginalBackupStore.saveBackup(
-                bookUrl = book.bookUrl,
-                chapterIndex = targetChapter.index,
-                chapterUrl = targetChapter.url,
-                rawContent = backupSource,
-            )
-            if (!backedUp) {
-                return ApplyResultStatus.BACKUP_FAILED
+        // 若校对结果与当前已落盘正文完全一致，跳过正文写盘以保留反转标记（.reversed）等缓存元数据
+        val contentChanged = currentRaw == null || currentRaw != proofreadContent
+        if (contentChanged) {
+            val backupSource = currentRaw ?: expectedSourceRaw
+            if (!backupSource.isNullOrEmpty() && backupSource != proofreadContent) {
+                // 写回前必须确认原文备份（绑定 chapterUrl 与本次写回哈希）已可靠落盘且可读，失败则中止写回
+                val backedUp = BookOriginalBackupStore.saveBackup(
+                    bookUrl = book.bookUrl,
+                    chapterIndex = targetChapter.index,
+                    chapterUrl = targetChapter.url,
+                    rawContent = backupSource,
+                    appliedContentHash = MD5Utils.md5Encode(proofreadContent),
+                )
+                if (!backedUp) {
+                    return ApplyResultStatus.BACKUP_FAILED
+                }
             }
+            BookHelp.saveText(book, targetChapter, proofreadContent)
         }
-        BookHelp.saveText(book, targetChapter, proofreadContent)
         BookContextMemoryStore.saveProofreadResult(
             bookUrl = book.bookUrl,
             bookName = book.name,
             delta = extractedDelta,
             chapterIndex = targetChapter.index,
             saveEntities = saveContext,
+            chapterUrl = targetChapter.url,
         ).let { }
         return ApplyResultStatus.APPLIED
+    }
+
+    /**
+     * 将指定章节还原为校对前备份的原始缓存正文，核对章节 URL 与校对后是否被手工修改：
+     * 若校对后章节被手工编辑过且 [forceOverwrite] 为 false，返回冲突状态并保留手改内容与备份。
+     */
+    fun restoreOriginalChecked(
+        book: Book,
+        chapter: BookChapter,
+        forceOverwrite: Boolean = false,
+    ): RestoreResultStatus {
+        val record = BookOriginalBackupStore.loadBackupRecord(book.bookUrl, chapter.index, chapter.url)
+            ?: return RestoreResultStatus.NO_BACKUP
+        if (!forceOverwrite && !record.appliedContentHash.isNullOrBlank()) {
+            val currentRaw = BookHelp.getContent(book, chapter)
+            if (currentRaw == null || MD5Utils.md5Encode(currentRaw) != record.appliedContentHash) {
+                return RestoreResultStatus.CONFLICT_MODIFIED_AFTER_PROOFREAD
+            }
+        }
+        BookHelp.saveText(book, chapter, record.originalContent)
+        BookContextMemoryStore.markChapterRestored(book.bookUrl, chapter.index, book.name, chapter.url)
+        BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index, chapter.url)
+        clearChunkCheckpoint(book.bookUrl, chapter.url)
+        AiProofreadTaskManager.cancel(book.bookUrl, chapter.index)
+        return RestoreResultStatus.RESTORED
     }
 
     /**
      * 将指定章节还原为校对前备份的原始缓存正文，核对章节 URL 后写入，
      * 并标记该章已还原（阻止后台再次自动校对改写，直到读者主动重新校对）。
      */
-    fun restoreOriginal(book: Book, chapter: BookChapter): Boolean {
-        val original = BookOriginalBackupStore.loadOriginal(book.bookUrl, chapter.index, chapter.url)
-            ?: return false
-        BookHelp.saveText(book, chapter, original)
-        BookContextMemoryStore.markChapterRestored(book.bookUrl, chapter.index, book.name)
-        BookOriginalBackupStore.deleteBackup(book.bookUrl, chapter.index)
-        clearChunkCheckpoint(book.bookUrl, chapter.url)
-        AiProofreadTaskManager.cancel(book.bookUrl, chapter.index)
-        return true
+    fun restoreOriginal(book: Book, chapter: BookChapter, forceOverwrite: Boolean = false): Boolean {
+        return restoreOriginalChecked(book, chapter, forceOverwrite) == RestoreResultStatus.RESTORED
     }
 
     /**

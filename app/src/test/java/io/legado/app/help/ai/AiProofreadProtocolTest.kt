@@ -1149,4 +1149,100 @@ class AiProofreadProtocolTest {
             ).success
         )
     }
+
+    @Test
+    fun resumeElsewhereBlockedAndTightOrUnmarkedOuterSpacePreserved() {
+        // resumeElsewhere：章首有「快走」×4，断点处只有「快走」×2，续写多吐 4 字必须判为歧义并拦截（不得 100 -> 104）
+        val elsewhereOriginal = "快走".repeat(4) + "甲".repeat(42) + "快走".repeat(2) + "乙".repeat(46)
+        assertEquals(100, elsewhereOriginal.length)
+        val elsewherePart1 = "${AiProofreadProtocol.CONTENT_START}\n" +
+            "快走".repeat(4) + "甲".repeat(42) + "快走".repeat(2)
+        val elsewherePart2 = "快走".repeat(2) + "乙".repeat(46) + "\n${AiProofreadProtocol.CONTENT_END}"
+        val elsewhereMerged = AiProofreadProtocol.mergeStreamContinuationChecked(
+            existing = elsewherePart1,
+            continuation = elsewherePart2,
+            originalChunk = elsewhereOriginal,
+        )
+        assertTrue("resumeElsewhere must be flagged as ambiguous overlap", elsewhereMerged.hasAmbiguousOverlap)
+
+        // outerSpace：两个全角空格 +「甲乙丙。」+ 末尾换行（7 字）
+        val outerSpace = "　　甲乙丙。\n"
+        assertEquals(7, outerSpace.length)
+
+        // 1) 标记紧贴正文（无包裹换行）时必须保留末尾换行，保持 7 字
+        val tightMarked = "${AiProofreadProtocol.CONTENT_START}$outerSpace${AiProofreadProtocol.CONTENT_END}"
+        val tightParsed = AiProofreadProtocol.parseResponse(
+            rawResponse = tightMarked,
+            fallbackOriginal = outerSpace,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertEquals(outerSpace, tightParsed.proofreadContent)
+        assertEquals(7, tightParsed.proofreadContent.length)
+
+        // 2) 无标记纯正文原样回显时必须保留段首全角空格与末尾换行，保持 7 字
+        val unmarkedParsed = AiProofreadProtocol.parseResponse(
+            rawResponse = outerSpace,
+            fallbackOriginal = outerSpace,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertEquals(outerSpace, unmarkedParsed.proofreadContent)
+        assertEquals(7, unmarkedParsed.proofreadContent.length)
+    }
+
+    @Test
+    fun chapterIdentityTracksStableUrlAcrossReorderAndStoresAppliedHash() {
+        // 目录前插 B 导致 A 从 0 移到 1：按稳定 chapterUrl 判定时 A 仍为已校对，新章 B 不会被误标为已校对
+        val ctx = BookProofreadContext(bookUrl = "book://reorder", bookName = "目录移动测试")
+            .markChapterProofread(chapterIndex = 0, chapterUrl = "ch://A")
+        val reloaded = BookProofreadContext.fromJsonString(ctx.toJsonString())
+        assertTrue(reloaded.isChapterProofread(chapterIndex = 1, chapterUrl = "ch://A"))
+        assertFalse(reloaded.isChapterProofread(chapterIndex = 0, chapterUrl = "ch://B"))
+
+        val tempDir = java.nio.file.Files.createTempDirectory("legado_ai_url_backup_test").toFile()
+        try {
+            val saved = BookOriginalBackupStore.saveBackupToDir(
+                baseDir = tempDir,
+                bookUrl = "book://reorder",
+                chapterIndex = 0,
+                chapterUrl = "ch://A",
+                rawContent = "A原文",
+                appliedContentHash = "hash-proofread-A",
+            )
+            assertTrue(saved)
+
+            // A 移动到索引 1 后仍能按原 URL 找回备份与 appliedContentHash
+            val movedRecord = BookOriginalBackupStore.loadBackupRecordFromDir(
+                baseDir = tempDir,
+                bookUrl = "book://reorder",
+                chapterIndex = 1,
+                expectedChapterUrl = "ch://A",
+            )
+            assertEquals("A原文", movedRecord?.originalContent)
+            assertEquals("hash-proofread-A", movedRecord?.appliedContentHash)
+
+            // B 占据索引 0 时找不到 A 的备份
+            assertNull(
+                BookOriginalBackupStore.loadBackupRecordFromDir(
+                    baseDir = tempDir,
+                    bookUrl = "book://reorder",
+                    chapterIndex = 0,
+                    expectedChapterUrl = "ch://B",
+                )
+            )
+
+            BookOriginalBackupStore.deleteBackupFromDir(tempDir, "book://reorder", 1, "ch://A")
+            assertNull(
+                BookOriginalBackupStore.loadBackupRecordFromDir(
+                    baseDir = tempDir,
+                    bookUrl = "book://reorder",
+                    chapterIndex = 1,
+                    expectedChapterUrl = "ch://A",
+                )
+            )
+        } finally {
+            tempDir.deleteRecursively().let { }
+        }
+    }
 }

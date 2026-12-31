@@ -28,6 +28,8 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -533,6 +535,205 @@ class AiProofreadLoopbackTest {
         assertEquals(fullText, resumed.proofreadContent)
     }
 
+    @Test
+    fun providerOrContextSwitchDiscardsCheckpointAndPreventsLeakage() = runBlocking {
+        val original = "　　" + "甲".repeat(120) + "\n"
+        val (book, ch) = createBookAndChapter(original)
+        val memoMarker = "MEMO_SECRET_MARKER_A"
+
+        // 服务 A 开启上下文与备忘录，返回含虚构备忘录标记的半截回复后断流
+        val serverA = startServer { _ ->
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$memoMarker" + "甲".repeat(40)),
+                finishReason = null,
+                dropConnectionMidStream = true,
+            )
+        }
+        val settingsA = localSettings(serverA.baseUrl, maxChunkChars = 0).copy(
+            includeContext = true,
+            autoExtractContext = true,
+            includeBookMemo = true,
+        )
+        try {
+            AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settingsA)
+            fail("Expected server A disconnect to fail")
+        } catch (_: NoStackTraceException) {
+        }
+
+        // 切到服务 B 并关闭上下文：必须丢弃 A 的断点，B 仅收到 2 条消息（system + user）且不含 A 的半截标记
+        val capturedMessages = CopyOnWriteArrayList<CapturedRequest>()
+        val serverB = startServer { req ->
+            capturedMessages.add(req)
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$original\n${AiProofreadProtocol.CONTENT_END}"),
+                finishReason = "stop",
+            )
+        }
+        val settingsB = localSettings(serverB.baseUrl, maxChunkChars = 0).copy(
+            includeContext = false,
+            autoExtractContext = false,
+            includeBookMemo = false,
+        )
+        val outB = AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settingsB)
+        assertEquals(1, serverB.requestCount)
+        assertEquals(2, capturedMessages.single().messageCount)
+        assertFalse(capturedMessages.single().fullBody.contains(memoMarker))
+        assertEquals(original, outB.proofreadContent)
+    }
+
+    @Test
+    fun shortChapterLengthLimitDiscardsCheckpointSoRetrySendsFreshRequest() = runBlocking {
+        val shortChapter = "　　" + "林清风推开石门，看见案上青玉令牌。".repeat(8) // 约 138 字（<= 800）
+        val (book, ch) = createBookAndChapter(shortChapter)
+        val server = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n" + shortChapter.take(60)),
+                    finishReason = "length",
+                )
+            } else {
+                SseReply(
+                    chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$shortChapter\n${AiProofreadProtocol.CONTENT_END}"),
+                    finishReason = "stop",
+                )
+            }
+        }
+        val settings = localSettings(server.baseUrl, maxChunkChars = 0)
+
+        try {
+            AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+            fail("Expected first short-chapter length truncation to fail")
+        } catch (_: NoStackTraceException) {
+        }
+        assertEquals(1, server.requestCount)
+
+        // 第二次重试不得卡在不可恢复的段内断点上，必须真实发出第 2 次请求并成功
+        val retried = AiProofreadEngine.proofreadChapter(book = book, chapter = ch, settings = settings)
+        assertEquals(2, server.requestCount)
+        assertEquals(shortChapter, retried.proofreadContent)
+    }
+
+    @Test
+    fun movedChapterKeepsIdentityManualEditBlocksRestoreAndUnchangedKeepsReverseMarker() = runBlocking {
+        // 1) moved：校对 A 后在目录前插 B，A 从 0 移到 1，A 仍保有备份与已校对状态，B 不会被标成已校对
+        val origA = "　　第一章A原文。\n"
+        val fixedA = "　　第一章A校对后。\n"
+        val (book, chA) = createBookAndChapter(origA, chapterUrlSuffix = "movedA")
+        val applyA = AiProofreadEngine.applyResult(
+            book = book,
+            chapter = chA,
+            proofreadContent = fixedA,
+            extractedDelta = null,
+            saveContext = false,
+            expectedChapterUrl = chA.url,
+            expectedSourceRaw = origA,
+        )
+        assertEquals(ApplyResultStatus.APPLIED, applyA)
+
+        val chB = chA.copy(url = "${book.bookUrl}-insertedB", title = "新序章 B", index = 0)
+        val movedA = chA.copy(index = 1)
+        appDb.bookChapterDao.delByBook(book.bookUrl)
+        appDb.bookChapterDao.insert(chB, movedA)
+        BookHelp.saveText(book, chB, "　　新序章B正文。\n")
+        BookHelp.saveText(book, movedA, fixedA)
+
+        assertTrue(BookOriginalBackupStore.hasBackup(book.bookUrl, movedA.index, movedA.url))
+        assertFalse(BookOriginalBackupStore.hasBackup(book.bookUrl, chB.index, chB.url))
+        assertTrue(BookContextMemoryStore.isChapterProofread(book.bookUrl, movedA.index, movedA.url))
+        assertFalse(BookContextMemoryStore.isChapterProofread(book.bookUrl, chB.index, chB.url))
+
+        // 2) edit：校对后再手工编辑 A，直接还原必须识别冲突并保留手改内容与备份，显式强制覆盖才还原
+        val manualEditedA = "　　第一章A校对后又被用户手工润色。\n"
+        BookHelp.saveText(book, movedA, manualEditedA)
+        assertEquals(
+            RestoreResultStatus.CONFLICT_MODIFIED_AFTER_PROOFREAD,
+            AiProofreadEngine.restoreOriginalChecked(book, movedA, forceOverwrite = false),
+        )
+        assertFalse(AiProofreadEngine.restoreOriginal(book, movedA))
+        assertEquals(manualEditedA, BookHelp.getContent(book, movedA))
+        assertTrue(BookOriginalBackupStore.hasBackup(book.bookUrl, movedA.index, movedA.url))
+
+        assertTrue(AiProofreadEngine.restoreOriginal(book, movedA, forceOverwrite = true))
+        assertEquals(origA, BookHelp.getContent(book, movedA))
+        assertFalse(BookOriginalBackupStore.hasBackup(book.bookUrl, movedA.index, movedA.url))
+
+        // 3) reverse：已反转章节原样回写时必须跳过正文落盘，保留反转标记且可精确再反转回原正文
+        val origRev = "　　第一段反转测试。\n　　第二段反转测试。\n"
+        val (revBook, revCh) = createBookAndChapter(origRev, chapterUrlSuffix = "rev0")
+        assertTrue(BookHelp.reverseContent(revBook, revCh))
+        assertTrue(BookHelp.isContentReversed(revBook, revCh))
+        val reversedText = BookHelp.getContent(revBook, revCh)!!
+        val revApply = AiProofreadEngine.applyResult(
+            book = revBook,
+            chapter = revCh,
+            proofreadContent = reversedText,
+            extractedDelta = null,
+            saveContext = false,
+            expectedChapterUrl = revCh.url,
+            expectedSourceRaw = reversedText,
+        )
+        assertEquals(ApplyResultStatus.APPLIED, revApply)
+        assertTrue("Reversed marker must remain intact on unchanged writeback", BookHelp.isContentReversed(revBook, revCh))
+        assertTrue(BookHelp.reverseContent(revBook, revCh))
+        assertFalse(BookHelp.isContentReversed(revBook, revCh))
+        assertEquals(origRev, BookHelp.getContent(revBook, revCh))
+    }
+
+    @Test
+    fun explicitCancelPreventsOnReaderResumedFromRevivingTask() = runBlocking {
+        val original = "　　" + "取消恢复对照测试正文。".repeat(12) + "\n"
+        val (book, ch) = createBookAndChapter(original, chapterUrlSuffix = "cancelResume")
+        val firstRequestStarted = CountDownLatch(1)
+        val releaseFirstRequest = CountDownLatch(1)
+        val server = startServer { req ->
+            if (req.requestIndex == 0) {
+                firstRequestStarted.countDown()
+                releaseFirstRequest.await(5, TimeUnit.SECONDS).let { }
+            }
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$original\n${AiProofreadProtocol.CONTENT_END}"),
+                finishReason = "stop",
+            )
+        }
+
+        val prevProviders = AiProofreadConfig.getProviders()
+        val prevActiveId = AiProofreadConfig.activeProviderId
+        val prevAutoBg = AiProofreadConfig.autoBackground
+        val prevAutoApply = AiProofreadConfig.autoApply
+        try {
+            val testProvider = AiProofreadProvider(
+                id = "cancel-resume-test",
+                name = "CancelResumeMock",
+                apiUrl = "${server.baseUrl}/v1/chat/completions",
+                apiKey = "",
+                model = "loopback-mock-model",
+                timeoutSeconds = 30,
+                disableThinking = true,
+            )
+            AiProofreadConfig.saveProviders(listOf(testProvider), testProvider.id)
+            AiProofreadConfig.autoBackground = true
+            AiProofreadConfig.autoApply = false
+
+            AiProofreadTaskManager.scheduleBackgroundProofread(book.bookUrl, ch.index)
+            assertTrue("Expected initial background request to start", firstRequestStarted.await(5, TimeUnit.SECONDS))
+
+            // 首次请求进行中显式取消，随后释放首请求并调用 onReaderResumed
+            AiProofreadTaskManager.cancel(book.bookUrl, ch.index)
+            releaseFirstRequest.countDown()
+            AiProofreadTaskManager.onReaderResumed(book.bookUrl, ch.index)
+            Thread.sleep(600)
+
+            // 明确取消的任务绝不能被 onReaderResumed 自动复活
+            assertEquals(1, server.requestCount)
+            assertEquals(null, AiProofreadTaskManager.currentFor(book.bookUrl, ch.index))
+        } finally {
+            releaseFirstRequest.countDown()
+            AiProofreadConfig.saveProviders(prevProviders, prevActiveId)
+            AiProofreadConfig.autoBackground = prevAutoBg
+            AiProofreadConfig.autoApply = prevAutoApply
+        }
+    }
+
     private fun extractChunkFromPrompt(userMessage: String): String {
         val marker = "=== 待校对的当前章节正文 ===\n"
         val raw = if (userMessage.contains(marker)) {
@@ -555,6 +756,7 @@ class AiProofreadLoopbackTest {
         val firstUserMessage: String,
         val lastUserMessage: String,
         val messageCount: Int,
+        val fullBody: String = "",
     )
 
     private data class SseReply(
@@ -653,6 +855,7 @@ class AiProofreadLoopbackTest {
                 firstUserMessage = userMessages.firstOrNull().orEmpty(),
                 lastUserMessage = userMessages.lastOrNull().orEmpty(),
                 messageCount = messages.size(),
+                fullBody = bodyText,
             )
             val reply = handler(captured)
             writeSseResponse(socket.getOutputStream(), reply, socket)

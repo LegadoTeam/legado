@@ -25,7 +25,7 @@
     <string name="ai_proofread_disable_thinking_title">关闭思考模式</string>
     <string name="ai_proofread_disable_thinking_desc">校对响应更快且更省 token</string>
     <string name="ai_proofread_auto_background_title">后台自动校对</string>
-    <string name="ai_proofread_auto_background_desc">阅读时自动校对当前章与预校对下一章</string>
+    <string name="ai_proofread_auto_background_desc">网络书自动校对当前章及后续所有已缓存章节（本地书为当前章与下一章）</string>
     <string name="ai_proofread_auto_apply_title">自动应用结果</string>
     <string name="ai_proofread_auto_apply_desc">校对完成后自动保存并刷新阅读页</string>
     <string name="ai_proofread_auto_extract_title">累计前文档案</string>
@@ -45,7 +45,7 @@
     <string name="ai_proofread_timeout">请求超时（秒）</string>
     <string name="ai_proofread_auto_extract_context">自动提取并累计本书前文档案（人物、关系、地址、物品）</string>
     <string name="ai_proofread_disable_thinking">关闭思考模式（thinking，校对更快且更省 token）</string>
-    <string name="ai_proofread_auto_background">阅读时后台自动校对当前章与下一章</string>
+    <string name="ai_proofread_auto_background">阅读时后台自动校对当前章及后续已缓存章节</string>
     <string name="ai_proofread_auto_apply">校对完成后自动应用并保存</string>
     <string name="ai_proofread_custom_prompt">附加校对提示词（可选）</string>
     <string name="ai_proofread_test_connection">测试连接</string>
@@ -101,11 +101,14 @@
     <string name="ai_proofread_restore_original">还原原文</string>
     <string name="ai_proofread_restored_original">已还原校对前的章节原文并刷新阅读页</string>
     <string name="ai_proofread_no_original_backup">本章暂无可还原的校对前原文备份</string>
+    <string name="ai_proofread_restore_conflict_title">还原前检测到手工修改</string>
+    <string name="ai_proofread_restore_conflict_msg">校对后您曾手工修改过本章正文。直接还原将覆盖这些修改，是否仍要还原为校对前的原文？</string>
+    <string name="ai_proofread_restore_conflict_overwrite">覆盖并还原</string>
     <string name="ai_proofread_backup_failed">原文备份保存失败，已中止写回并保留原正文</string>
     <string name="ai_proofread_chapter_changed_cannot_apply">当前位置的章节已更换或不存在，已停止写回以防覆盖其他章节</string>
     <string name="ai_proofread_confirm_enable_title">开启前确认：%1$s</string>
     <string name="ai_proofread_confirm_enable_ok">确认开启</string>
-    <string name="ai_proofread_confirm_bg_msg">开启后，阅读切章时会自动将当前章与下一章发往 %1$s（%2$s）进行校对（已校对章节自动跳过）。\n\n当前发送范围：%3$s\n分片策略：%4$s\n\n费用提示：后台请求会按 Token 消耗 API 额度；若触发输出长度上限，每章会优先尝试最多 2 次续写，仍不足时最多二分拆小重试 4 次（每次拆分增加 2 次调用），断流最多续写 2 次。</string>
+    <string name="ai_proofread_confirm_bg_msg">开启后，阅读网络书时会自动将当前章及后续所有已缓存章节（含后续新缓存落盘的章节）依次发往 %1$s（%2$s）进行校对；本地书仅校对当前章与下一章（已校对章节自动跳过）。\n\n当前发送范围：%3$s\n分片策略：%4$s\n\n费用提示：后台请求会按 Token 消耗 API 额度；若触发输出长度上限或早停漏段，每章会优先尝试最多 2 次续写，仍不足时最多二分拆小重试 6 次（每次拆分增加 2 次调用），断流最多续写 2 次。</string>
     <string name="ai_proofread_confirm_auto_apply_msg">开启后，校对完成会自动将结果写回本机章节缓存并刷新阅读页，无需手动点击应用。\n\n安全保护：\n1. 写回前会先在本机可靠备份当前原文（含您的手工修改，并与章节链接绑定），支持断网一键还原；\n2. 若校对期间章节正文已变化、被手工编辑或已换源，会自动跳过写回并保留现状。</string>
     <string name="ai_proofread_confirm_context_msg">开启后，每次校对除当前章正文外，还会向 %1$s（%2$s）附带额外的上下文信息，以提升人名、专有名词与情节连贯性。\n\n当前附带范围：%3$s\n\n注意：附带上下文会增加输入 Token 消耗，并将所选前文/档案/备忘录一并发送至上述接口。</string>
     <string name="ai_proofread_confirm_memo_msg">开启后，您为当前书籍编写的个人备忘录内容将随校对请求一并发往 %1$s（%2$s），供 AI 参考。\n\n注意：请确认书籍备忘录中不包含不愿发往外部接口的个人隐私信息。</string>

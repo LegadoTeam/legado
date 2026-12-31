@@ -75,6 +75,7 @@ object AiProofreadTaskManager {
     private val backgroundChannel = Channel<Pair<String, Int>>(Channel.UNLIMITED)
     private val activeBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
     private val cancelledBackgroundKeys = Collections.synchronizedSet(HashSet<String>())
+    private val explicitlyCancelledKeys = Collections.synchronizedSet(HashSet<String>())
     private val visibleDialogKeys = Collections.synchronizedSet(HashSet<String>())
     private val failedBackgroundAt = ConcurrentHashMap<String, Long>()
     private val resumeRetryCounts = ConcurrentHashMap<String, Int>()
@@ -164,8 +165,9 @@ object AiProofreadTaskManager {
         for (ch in chapters) {
             if (ch.isVolume) continue
             if (!cachedFiles.contains(ch.getFileName())) continue
-            if (BookContextMemoryStore.isChapterProofread(bookUrl, ch.index)) continue
-            if (BookContextMemoryStore.isChapterRestored(bookUrl, ch.index)) continue
+            if (explicitlyCancelledKeys.contains(keyOf(bookUrl, ch.index))) continue
+            if (BookContextMemoryStore.isChapterProofread(bookUrl, ch.index, ch.url)) continue
+            if (BookContextMemoryStore.isChapterRestored(bookUrl, ch.index, ch.url)) continue
             result.add(ch.index)
         }
         return result
@@ -181,32 +183,33 @@ object AiProofreadTaskManager {
         val currentBook = ReadBook.book ?: return
         if (currentBook.bookUrl != book.bookUrl) return
         if (chapter.index < ReadBook.durChapterIndex) return
-        if (BookContextMemoryStore.isChapterProofread(book.bookUrl, chapter.index)) return
-        if (BookContextMemoryStore.isChapterRestored(book.bookUrl, chapter.index)) return
+        if (explicitlyCancelledKeys.contains(keyOf(book.bookUrl, chapter.index))) return
+        if (BookContextMemoryStore.isChapterProofread(book.bookUrl, chapter.index, chapter.url)) return
+        if (BookContextMemoryStore.isChapterRestored(book.bookUrl, chapter.index, chapter.url)) return
         ensureConsumerStarted()
-        enqueueBackground(book.bookUrl, chapter.index)
+        enqueueBackground(book.bookUrl, chapter.index, chapter.url)
     }
 
     /**
      * 在阅读器加载章节完成后触发后台自动校对（当前章 + 后续所有已缓存章节）。
-     * 仅在已配置且读者显式开启「后台自动校对」时生效，已校对过的章节会自动跳过。
+     * 仅在已配置且读者显式开启「后台自动校对」时生效，已校对过或已显式取消的章节会自动跳过。
      */
     fun scheduleBackgroundProofread(bookUrl: String, chapterIndex: Int) {
         if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
         if (bookUrl.isBlank() || chapterIndex < 0) return
         ensureConsumerStarted()
-        enqueueBackground(bookUrl, chapterIndex)
         scope.launch {
             val targets = collectCachedFollowUpChapterIndexes(bookUrl, chapterIndex)
             for (idx in targets) {
-                enqueueBackground(bookUrl, idx)
+                val chUrl = appDb.bookChapterDao.getChapter(bookUrl, idx)?.url
+                enqueueBackground(bookUrl, idx, chUrl)
             }
         }
     }
 
     /**
      * 亮屏或切回阅读页时自动触发：若开启了后台自动校对，对当前章及后续已缓存章节中因息屏断网失败的任务立即解除冷却并重试
-     * （单章最多自动恢复重试 3 次，避免配置错误时无限循环；已完成分段/段内半截内容由 AiProofreadEngine 断点自动复用）。
+     * （单章最多自动恢复重试 3 次，避免配置错误时无限循环；显式取消过的章节不会被自动复活）。
      */
     fun onReaderResumed(bookUrl: String, chapterIndex: Int) {
         if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
@@ -215,9 +218,11 @@ object AiProofreadTaskManager {
         scope.launch {
             val targets = collectCachedFollowUpChapterIndexes(bookUrl, chapterIndex)
             for (idx in targets) {
-                if (BookContextMemoryStore.isChapterProofread(bookUrl, idx)) continue
-                if (BookContextMemoryStore.isChapterRestored(bookUrl, idx)) continue
                 val key = keyOf(bookUrl, idx)
+                if (explicitlyCancelledKeys.contains(key)) continue
+                val chUrl = appDb.bookChapterDao.getChapter(bookUrl, idx)?.url
+                if (BookContextMemoryStore.isChapterProofread(bookUrl, idx, chUrl)) continue
+                if (BookContextMemoryStore.isChapterRestored(bookUrl, idx, chUrl)) continue
                 val existing = _states.value[key]
                 if (existing != null &&
                     (existing.status == AiProofreadTaskState.Status.RUNNING ||
@@ -233,14 +238,16 @@ object AiProofreadTaskManager {
                     resumeRetryCounts[key] = count + 1
                     failedBackgroundAt.remove(key)
                 }
-                enqueueBackground(bookUrl, idx)
+                enqueueBackground(bookUrl, idx, chUrl)
             }
         }
     }
 
-    private fun enqueueBackground(bookUrl: String, chapterIndex: Int) {
-        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex)) return
+    private fun enqueueBackground(bookUrl: String, chapterIndex: Int, chapterUrl: String? = null) {
         val key = keyOf(bookUrl, chapterIndex)
+        // 明确取消的任务不可被自动入队（切回阅读页/缓存完成/翻页）静默复活，必须由用户主动重新发起
+        if (explicitlyCancelledKeys.contains(key)) return
+        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex, chapterUrl)) return
         val lastFailed = failedBackgroundAt[key]
         if (lastFailed != null && System.currentTimeMillis() - lastFailed < FAILED_RETRY_COOLDOWN_MS) {
             return
@@ -252,7 +259,6 @@ object AiProofreadTaskManager {
         ) {
             return
         }
-        cancelledBackgroundKeys.remove(key).let { }
         if (activeBackgroundKeys.add(key)) {
             backgroundChannel.trySend(bookUrl to chapterIndex).let { }
         }
@@ -264,7 +270,7 @@ object AiProofreadTaskManager {
         consumerJob = scope.launch {
             for ((bookUrl, chapterIndex) in backgroundChannel) {
                 val key = keyOf(bookUrl, chapterIndex)
-                if (cancelledBackgroundKeys.remove(key)) {
+                if (explicitlyCancelledKeys.contains(key) || cancelledBackgroundKeys.remove(key)) {
                     activeBackgroundKeys.remove(key).let { }
                     continue
                 }
@@ -284,9 +290,7 @@ object AiProofreadTaskManager {
 
     private suspend fun runBackgroundOne(bookUrl: String, chapterIndex: Int, key: String) {
         if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
-        if (cancelledBackgroundKeys.contains(key)) return
-        if (BookContextMemoryStore.isChapterProofread(bookUrl, chapterIndex)) return
-        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex)) return
+        if (explicitlyCancelledKeys.contains(key) || cancelledBackgroundKeys.contains(key)) return
 
         val currentState = _states.value[key]
         if (currentState != null &&
@@ -300,6 +304,8 @@ object AiProofreadTaskManager {
             ?: appDb.bookDao.getBook(bookUrl)
             ?: return
         val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex) ?: return
+        if (BookContextMemoryStore.isChapterProofread(bookUrl, chapterIndex, chapter.url)) return
+        if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex, chapter.url)) return
         val sourceContent = AiProofreadEngine.loadChapterText(book, chapter)
         if (sourceContent.isNullOrBlank()) return
 
@@ -432,6 +438,7 @@ object AiProofreadTaskManager {
     ) {
         val key = keyOf(bookUrl, chapterIndex)
         failedBackgroundAt.remove(key)
+        explicitlyCancelledKeys.remove(key).let { }
         cancelledBackgroundKeys.add(key).let { }
         backgroundJobs.remove(key)?.cancel()
         manualJobs.remove(key)?.cancel()
@@ -452,14 +459,14 @@ object AiProofreadTaskManager {
         val job = scope.launch {
             var chapterTitle = ""
             try {
-                // 读者主动发起手动校对时，解除该章的“已还原防后台重排”标记
-                BookContextMemoryStore.clearChapterRestored(bookUrl, chapterIndex)
                 resumeRetryCounts.remove(key)
                 val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
                     ?: appDb.bookDao.getBook(bookUrl)
                     ?: error(missingChapterError)
                 val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex)
                     ?: error(missingChapterError)
+                // 读者主动发起手动校对时，解除该章的“已还原防后台重排”标记
+                BookContextMemoryStore.clearChapterRestored(bookUrl, chapterIndex, chapter.url)
                 chapterTitle = chapter.title
 
                 val outcome = AiProofreadEngine.proofreadChapter(
@@ -632,6 +639,7 @@ object AiProofreadTaskManager {
     fun cancel(bookUrl: String, chapterIndex: Int) {
         val key = keyOf(bookUrl, chapterIndex)
         invalidateToken(key)
+        explicitlyCancelledKeys.add(key).let { }
         cancelledBackgroundKeys.add(key).let { }
         activeBackgroundKeys.remove(key).let { }
         manualJobs.remove(key)?.cancel()
@@ -644,13 +652,14 @@ object AiProofreadTaskManager {
      */
     internal fun registerTestToken(bookUrl: String, chapterIndex: Int): Long {
         val key = keyOf(bookUrl, chapterIndex)
+        explicitlyCancelledKeys.remove(key).let { }
         cancelledBackgroundKeys.remove(key).let { }
         return issueToken(key)
     }
 
     internal fun isTestTokenActive(bookUrl: String, chapterIndex: Int, token: Long): Boolean {
         val key = keyOf(bookUrl, chapterIndex)
-        return isTokenActive(key, token) && !cancelledBackgroundKeys.contains(key)
+        return isTokenActive(key, token) && !cancelledBackgroundKeys.contains(key) && !explicitlyCancelledKeys.contains(key)
     }
 
     /**

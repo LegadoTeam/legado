@@ -291,9 +291,9 @@ object AiProofreadProtocol {
             hasContentStart -> if (emptyMarkedContent) {
                 ""
             } else {
-                stripFramingNewlines(extractedContent.orEmpty(), hasContentEnd)
+                stripFramingNewlines(extractedContent.orEmpty(), hasContentEnd, fallbackOriginal)
             }
-            else -> stripCodeFence(cleanedTrimmed).ifBlank { fallbackOriginal }
+            else -> extractUnmarkedContent(cleanedRaw, rawResponse, fallbackOriginal)
         }
 
         val incompleteMarkers = (hasContentStart && !hasContentEnd) || (!hasContentStart && hasContentEnd)
@@ -330,22 +330,61 @@ object AiProofreadProtocol {
     }
 
     /**
-     * 仅剥离协议标记紧邻的至多一层外框换行，完整保留正文段首全角空格、缩进及末尾原有换行。
+     * 仅剥离协议标记紧邻的至多一层外框换行，完整保留正文段首全角空格、缩进及末尾原有换行；
+     * 当起止标记紧贴正文（无起始外框换行）且原文以换行结尾时，不得误删正文自带的末尾换行。
      */
-    private fun stripFramingNewlines(raw: String, hasEndMarker: Boolean): String {
+    private fun stripFramingNewlines(
+        raw: String,
+        hasEndMarker: Boolean,
+        fallbackOriginal: String,
+    ): String {
+        val hadLeadingFramingNewline = raw.startsWith("\r\n") || raw.startsWith("\n")
         var result = when {
             raw.startsWith("\r\n") -> raw.substring(2)
             raw.startsWith("\n") -> raw.substring(1)
             else -> raw
         }
         if (hasEndMarker) {
-            result = when {
-                result.endsWith("\r\n") -> result.substring(0, result.length - 2)
-                result.endsWith("\n") -> result.substring(0, result.length - 1)
-                else -> result
+            val shouldStripTrailing = hadLeadingFramingNewline ||
+                !fallbackOriginal.endsWith("\n") ||
+                result.endsWith("\r\n\r\n") ||
+                result.endsWith("\n\n")
+            if (shouldStripTrailing) {
+                result = when {
+                    result.endsWith("\r\n") -> result.substring(0, result.length - 2)
+                    result.endsWith("\n") -> result.substring(0, result.length - 1)
+                    else -> result
+                }
             }
         }
         return result
+    }
+
+    /**
+     * 无区块标记回退时保留正文首尾全角缩进与末尾换行，仅在被 Markdown 代码块包裹时剥离外围围栏。
+     */
+    private fun extractUnmarkedContent(
+        cleanedRaw: String,
+        rawResponse: String,
+        fallbackOriginal: String,
+    ): String {
+        if (cleanedRaw.isBlank()) return fallbackOriginal
+        val stripped = if (cleanedRaw.trimStart().startsWith("```")) {
+            stripCodeFence(cleanedRaw)
+        } else if (
+            rawResponse.contains("<think>", ignoreCase = true) &&
+            !fallbackOriginal.startsWith("\n") &&
+            !fallbackOriginal.startsWith("\r\n")
+        ) {
+            when {
+                cleanedRaw.startsWith("\r\n") -> cleanedRaw.substring(2)
+                cleanedRaw.startsWith("\n") -> cleanedRaw.substring(1)
+                else -> cleanedRaw
+            }
+        } else {
+            cleanedRaw
+        }
+        return stripped.ifBlank { fallbackOriginal }
     }
 
     internal fun parseContextDelta(rawJson: String): BookContextDelta {
@@ -761,14 +800,57 @@ object AiProofreadProtocol {
 
         val overlap = findBoundaryOverlap(existing, next)
         if (overlap != null) {
-            val isLegitimateDoubledInOriginal = originalChunk != null &&
-                originalChunk.contains(overlap + overlap)
+            val isLegitimateDoubledAtBreak = originalChunk != null &&
+                isLegitimateDoubledAtBreakPoint(existing, next, overlap, originalChunk)
             return ContinuationMergeResult(
                 merged = existing + next,
-                hasAmbiguousOverlap = !isLegitimateDoubledInOriginal,
+                hasAmbiguousOverlap = !isLegitimateDoubledAtBreak,
             )
         }
         return ContinuationMergeResult(merged = existing + next, hasAmbiguousOverlap = false)
+    }
+
+    /**
+     * 仅在当前断点紧邻上下文（左右锚点）核验原文是否真实存在 `overlap + overlap` 成对叠词，
+     * 避免章节其他位置恰好出现相同叠词时误放行续写重复片段。
+     */
+    private fun isLegitimateDoubledAtBreakPoint(
+        existing: String,
+        next: String,
+        overlap: String,
+        originalChunk: String,
+    ): Boolean {
+        val existingBody = if (existing.contains(CONTENT_START)) {
+            val afterStart = existing.substringAfter(CONTENT_START)
+            when {
+                afterStart.startsWith("\r\n") -> afterStart.substring(2)
+                afterStart.startsWith("\n") -> afterStart.substring(1)
+                else -> afterStart
+            }
+        } else {
+            existing
+        }
+        val nextBody = next.substringBefore(CONTENT_END)
+        val exactMatch = existingBody.endsWith(overlap) && nextBody.startsWith(overlap)
+        val leftBase = if (exactMatch) {
+            existingBody.dropLast(overlap.length)
+        } else {
+            existingBody.trimEnd().dropLast(overlap.length)
+        }
+        val rightBase = if (exactMatch) {
+            nextBody.drop(overlap.length)
+        } else {
+            nextBody.trimStart('\r', '\n', ' ', '\t').drop(overlap.length)
+        }
+        val leftAnchor = leftBase.takeLast(minOf(16, leftBase.length))
+        val rightAnchor = rightBase.take(minOf(16, rightBase.length))
+        val doubled = overlap + overlap
+        if (leftAnchor.isEmpty() && rightAnchor.isEmpty()) {
+            return originalChunk == doubled
+        }
+        val leftOk = leftAnchor.isEmpty() || originalChunk.contains(leftAnchor + doubled)
+        val rightOk = rightAnchor.isEmpty() || originalChunk.contains(doubled + rightAnchor)
+        return leftOk && rightOk
     }
 
     fun mergeStreamContinuation(
