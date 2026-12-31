@@ -106,6 +106,8 @@
     <string name="ai_proofread_restore_conflict_msg">You manually edited this chapter after proofreading. Restoring will overwrite those edits. Restore the pre-proofread original anyway?</string>
     <string name="ai_proofread_restore_conflict_overwrite">Overwrite &amp; Restore</string>
     <string name="ai_proofread_scope_updated_confirm">Settings updated. Please review the target service and sending scope above, then tap again to start.</string>
+    <string name="ai_proofread_confirm_host_change_title">Target Service Changed</string>
+    <string name="ai_proofread_confirm_host_change_msg">The target endpoint changed from %1$s to %2$s (%3$s) while automatic or context sending is enabled (%4$s).\n\nSave and allow sending to the new endpoint?</string>
     <string name="ai_proofread_backup_failed">Failed to save local pre-proofread backup; original chapter text was kept</string>
     <string name="ai_proofread_chapter_changed_cannot_apply">The chapter at this position has changed or no longer exists; writeback was stopped</string>
     <string name="ai_proofread_confirm_enable_title">Confirm Before Enabling: %1$s</string>

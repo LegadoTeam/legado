@@ -105,6 +105,8 @@
     <string name="ai_proofread_restore_conflict_msg">校对后您曾手工修改过本章正文。直接还原将覆盖这些修改，是否仍要还原为校对前的原文？</string>
     <string name="ai_proofread_restore_conflict_overwrite">覆盖并还原</string>
     <string name="ai_proofread_scope_updated_confirm">配置已更新，请核对上方目标服务与发送范围后再次点击开始</string>
+    <string name="ai_proofread_confirm_host_change_title">目标服务已变更</string>
+    <string name="ai_proofread_confirm_host_change_msg">目标接口已从 %1$s 变更为 %2$s（%3$s），且当前已开启自动或上下文发送（%4$s）。\n\n确认保存并允许向新服务发送吗？</string>
     <string name="ai_proofread_backup_failed">原文备份保存失败，已中止写回并保留原正文</string>
     <string name="ai_proofread_chapter_changed_cannot_apply">当前位置的章节已更换或不存在，已停止写回以防覆盖其他章节</string>
     <string name="ai_proofread_confirm_enable_title">开启前确认：%1$s</string>

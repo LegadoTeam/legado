@@ -736,6 +736,84 @@ class AiProofreadLoopbackTest {
         }
     }
 
+    @Test
+    fun backgroundTaskManagerEvictsStaleIndexStateAfterTocPrependSoInsertedChapterRuns() = runBlocking {
+        val origA = "　　第一章A后台校对前原文。".repeat(6) + "\n"
+        val fixedA = "　　第一章A后台校对后正文。".repeat(6) + "\n"
+        val origB = "　　前插新序章B未校对原文。".repeat(6) + "\n"
+        val fixedB = "　　前插新序章B后台校对后。".repeat(6) + "\n"
+        val (book, chA) = createBookAndChapter(origA, chapterUrlSuffix = "bgMovedA")
+
+        val requestedPrompts = CopyOnWriteArrayList<String>()
+        val doneLatchA = CountDownLatch(1)
+        val doneLatchB = CountDownLatch(1)
+        val server = startServer { req ->
+            val chunk = extractChunkFromPrompt(req.lastUserMessage)
+            requestedPrompts.add(chunk)
+            val replyBody = if (chunk.contains("新序章B")) fixedB else fixedA
+            if (chunk.contains("新序章B")) doneLatchB.countDown() else doneLatchA.countDown()
+            SseReply(
+                chunks = listOf("${AiProofreadProtocol.CONTENT_START}\n$replyBody\n${AiProofreadProtocol.CONTENT_END}"),
+                finishReason = "stop",
+            )
+        }
+
+        val prevProviders = AiProofreadConfig.getProviders()
+        val prevActiveId = AiProofreadConfig.activeProviderId
+        val prevAutoBg = AiProofreadConfig.autoBackground
+        val prevAutoApply = AiProofreadConfig.autoApply
+        try {
+            val testProvider = AiProofreadProvider(
+                id = "bg-moved-test",
+                name = "BgMovedMock",
+                apiUrl = "${server.baseUrl}/v1/chat/completions",
+                apiKey = "",
+                model = "loopback-mock-model",
+                timeoutSeconds = 30,
+                disableThinking = true,
+            )
+            AiProofreadConfig.saveProviders(listOf(testProvider), testProvider.id)
+            AiProofreadConfig.autoBackground = true
+            AiProofreadConfig.autoApply = true
+
+            // 1) A 在索引 0 完成后台校对并缓存 SUCCEEDED 状态
+            AiProofreadTaskManager.scheduleBackgroundProofread(book.bookUrl, 0)
+            assertTrue("Expected A background request", doneLatchA.await(5, TimeUnit.SECONDS))
+            val deadlineA = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadlineA &&
+                AiProofreadTaskManager.currentFor(book.bookUrl, 0, chA.url)?.status != AiProofreadTaskState.Status.SUCCEEDED
+            ) {
+                Thread.sleep(50)
+            }
+            assertEquals(fixedA, BookHelp.getContent(book, chA))
+
+            // 2) 目录前插新章 B（索引 0），原章 A 移至索引 1
+            val chB = chA.copy(url = "${book.bookUrl}-bgInsertedB", title = "新序章 B", index = 0)
+            val movedA = chA.copy(index = 1)
+            appDb.bookChapterDao.delByBook(book.bookUrl)
+            appDb.bookChapterDao.insert(chB, movedA)
+            BookHelp.saveText(book, chB, origB)
+            BookHelp.saveText(book, movedA, fixedA)
+
+            // currentFor 带新章节 URL 时绝不返回旧章 A 的内存态快照
+            assertEquals(null, AiProofreadTaskManager.currentFor(book.bookUrl, 0, chB.url))
+
+            // 3) 再次从索引 0 触发后台校对：必须自动淘汰索引 0 上属于 A 的旧 SUCCEEDED 状态，校对 B 且跳过索引 1 的 A
+            AiProofreadTaskManager.scheduleBackgroundProofread(book.bookUrl, 0)
+            assertTrue("Expected inserted B at index 0 to be proofread", doneLatchB.await(5, TimeUnit.SECONDS))
+            val deadlineB = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadlineB && BookHelp.getContent(book, chB) != fixedB) {
+                Thread.sleep(50)
+            }
+            assertEquals(fixedB, BookHelp.getContent(book, chB))
+            assertEquals(2, server.requestCount)
+        } finally {
+            AiProofreadConfig.saveProviders(prevProviders, prevActiveId)
+            AiProofreadConfig.autoBackground = prevAutoBg
+            AiProofreadConfig.autoApply = prevAutoApply
+        }
+    }
+
     private fun extractChunkFromPrompt(userMessage: String): String {
         val marker = "=== 待校对的当前章节正文 ===\n"
         val raw = if (userMessage.contains(marker)) {

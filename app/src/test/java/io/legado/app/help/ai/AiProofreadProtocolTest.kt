@@ -1383,4 +1383,38 @@ class AiProofreadProtocolTest {
         // 即使 URL 列表均已清空且旧 proofreadChapterIndices 仍含 0，B 占了索引 0 也不得被误判为已校对
         assertFalse(reloaded.isChapterProofread(chapterIndex = 0, chapterUrl = "ch://B"))
     }
+
+    @Test
+    fun isLocalEndpointMatchesExactHostAndRfc1918AndRejectsSpoofedSubdomains() {
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://localhost:11434"))
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://127.0.0.1:8080/v1/chat/completions"))
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://[::1]:11434/v1"))
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://10.0.2.2:8080"))
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://172.20.10.2:11434"))
+        assertTrue(AiProofreadConfig.isLocalEndpoint("http://192.168.1.5:11434"))
+
+        assertFalse(AiProofreadConfig.isLocalEndpoint(""))
+        assertFalse(AiProofreadConfig.isLocalEndpoint("https://localhost.evil.com/v1"))
+        assertFalse(AiProofreadConfig.isLocalEndpoint("https://127.0.0.1.nip.io/v1"))
+        assertFalse(AiProofreadConfig.isLocalEndpoint("https://10.evil.com/v1"))
+        assertFalse(AiProofreadConfig.isLocalEndpoint("http://172.32.0.1:11434"))
+        assertFalse(AiProofreadConfig.isLocalEndpoint("https://api.openai.com/v1/chat/completions"))
+    }
+
+    @Test
+    fun patchModeRejectsDestructiveTruncationEvenOnShortChapterUnder200Chars() {
+        val shortOriginal = "　　" + "青石阶上落满秋叶。".repeat(10) + "\n" // 约 93 字（< 200）
+        val destructivePatch = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":null,"edits":[{"p":0,"find":"${"青石阶上落满秋叶。".repeat(10)}","replace":"甲"}]}
+            ${AiProofreadProtocol.PATCH_END}
+        """.trimIndent()
+        val res = AiProofreadProtocol.parseAndApplyPatchResponse(
+            rawResponse = destructivePatch,
+            originalContent = shortOriginal,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertFalse("Short-chapter destructive patch must fail so engine falls back to full-text mode", res.success)
+    }
 }

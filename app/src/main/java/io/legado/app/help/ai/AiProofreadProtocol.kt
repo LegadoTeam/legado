@@ -1190,7 +1190,9 @@ object AiProofreadProtocol {
             }
             append(doc.trailingSeparator)
         }
-        if (rebuilt.isBlank() || (originalContent.length >= 200 && rebuilt.length < (originalContent.length * 0.5).toInt())) {
+        val origTrimLen = originalContent.trim().length
+        val rebuiltTrimLen = rebuilt.trim().length
+        if (rebuiltTrimLen == 0 || (origTrimLen >= 10 && rebuiltTrimLen < (origTrimLen * 0.72).toInt())) {
             return PatchApplyResult(
                 success = false,
                 thinkingContent = combinedThinking,

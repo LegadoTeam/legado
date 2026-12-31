@@ -54,6 +54,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         private const val ARG_BOOK_URL = "bookUrl"
         private const val ARG_CHAPTER_INDEX = "chapterIndex"
         private const val ARG_CHAPTER_TITLE = "chapterTitle"
+        private const val ARG_CHAPTER_URL = "chapterUrl"
         private const val TAB_RESULT = 0
         private const val TAB_SUMMARY = 1
         private const val TAB_THINKING = 2
@@ -109,16 +110,18 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         fun newInstance(): AiProofreadDialog? {
             val book = ReadBook.book ?: return null
             val chapterIndex = ReadBook.durChapterIndex
-            val title = ReadBook.curTextChapter
+            val matchedChapter = ReadBook.curTextChapter
                 ?.takeIf { it.chapter.bookUrl == book.bookUrl && it.chapter.index == chapterIndex }
-                ?.title
+            val title = matchedChapter?.title
                 ?: book.durChapterTitle
                 ?: ""
+            val chapterUrl = matchedChapter?.chapter?.url.orEmpty()
             return AiProofreadDialog().apply {
                 arguments = Bundle().apply {
                     putString(ARG_BOOK_URL, book.bookUrl)
                     putInt(ARG_CHAPTER_INDEX, chapterIndex)
                     putString(ARG_CHAPTER_TITLE, title)
+                    putString(ARG_CHAPTER_URL, chapterUrl)
                 }
             }
         }
@@ -128,6 +131,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     private var lastOutcome: AiProofreadOutcome? = null
     private var appliedOutcomeRef: AiProofreadOutcome? = null
     private var originalContent: String = ""
+    private var chapterContentLoaded: Boolean = false
+    private var targetChapterUrl: String = ""
+    private var taskHeadlineStatus: String? = null
     private var proofreadDraft: String = ""
     private var showingOriginal: Boolean = false
     private var displayedSendSettings: AiProofreadSettings? = null
@@ -166,6 +172,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        targetChapterUrl = arguments?.getString(ARG_CHAPTER_URL).orEmpty()
         binding.toolBar.setBackgroundColor(primaryColor)
         binding.toolBar.title = getString(R.string.ai_proofread)
         if (targetChapterTitle.isNotBlank()) {
@@ -179,7 +186,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         setupStreamingScrollListeners()
 
         binding.tvCancel.onClick {
-            AiProofreadTaskManager.cancel(targetBookUrl, targetChapterIndex)
+            AiProofreadTaskManager.cancel(
+                targetBookUrl,
+                targetChapterIndex,
+                targetChapterUrl.takeIf { it.isNotBlank() },
+            )
             dismiss()
         }
         binding.tvRestore.onClick {
@@ -224,7 +235,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     first = false
                     return@collectLatest
                 }
-                val currentTask = AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)
+                val currentTask = AiProofreadTaskManager.currentFor(
+                    targetBookUrl,
+                    targetChapterIndex,
+                    targetChapterUrl.takeIf { it.isNotBlank() },
+                )
                 if (currentTask?.status == AiProofreadTaskState.Status.RUNNING) {
                     configChangedDuringRun = true
                 } else {
@@ -271,8 +286,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             R.id.menu_ai_restore_original -> restoreOriginalContent()
             R.id.menu_ai_context_memory -> showContextMemoryDialog()
             R.id.menu_ai_retry -> {
-                if (AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)?.status !=
-                    AiProofreadTaskState.Status.RUNNING
+                if (AiProofreadTaskManager.currentFor(
+                        targetBookUrl,
+                        targetChapterIndex,
+                        targetChapterUrl.takeIf { it.isNotBlank() },
+                    )?.status != AiProofreadTaskState.Status.RUNNING
                 ) {
                     startProofread()
                 }
@@ -287,6 +305,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         viewLifecycleOwner.lifecycleScope.launch {
             AiProofreadTaskManager.states.collectLatest { map ->
                 val state = map[targetKey] ?: return@collectLatest
+                if (!state.matchesChapter(targetBookUrl, targetChapterIndex, targetChapterUrl)) {
+                    return@collectLatest
+                }
                 val prevAppliedRef = appliedOutcomeRef
                 val nextUiState = reduceOutcomeOnTaskState(
                     OutcomeUiState(
@@ -304,6 +325,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
 
                 when (state.status) {
                     AiProofreadTaskState.Status.RUNNING -> {
+                        taskHeadlineStatus = null
                         setLoadingState(
                             true,
                             state.statusText.ifBlank { getString(R.string.ai_proofread_connecting) }
@@ -333,6 +355,10 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     AiProofreadTaskState.Status.SUCCEEDED -> {
                         val outcome = state.outcome ?: return@collectLatest
                         originalContent = outcome.originalContent
+                        chapterContentLoaded = true
+                        if (outcome.chapterUrl.isNotBlank()) {
+                            targetChapterUrl = outcome.chapterUrl
+                        }
                         lastStreamContent = ""
                         lastStreamThinking = ""
                         if (prevAppliedRef !== outcome) {
@@ -365,7 +391,8 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                                 outcome.mergedContext.totalEntityCount,
                             )
                         }
-                        setLoadingState(false, statusMessage)
+                        taskHeadlineStatus = statusMessage
+                        setLoadingState(false, composeStatusWithOptionalScope(statusMessage))
                         refreshRestoreButtonVisibility()
                         if (configChangedDuringRun) {
                             configChangedDuringRun = false
@@ -376,13 +403,12 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     AiProofreadTaskState.Status.FAILED -> {
                         binding.tvStart.text = getString(R.string.ai_proofread_retry)
                         binding.tvStart.onClick { startProofread() }
-                        setLoadingState(
-                            false,
-                            getString(
-                                R.string.ai_proofread_failed,
-                                state.errorMessage.orEmpty()
-                            )
+                        val failMessage = getString(
+                            R.string.ai_proofread_failed,
+                            state.errorMessage.orEmpty()
                         )
+                        taskHeadlineStatus = failMessage
+                        setLoadingState(false, composeStatusWithOptionalScope(failMessage))
                         if (configChangedDuringRun) {
                             configChangedDuringRun = false
                             refreshSendScopeBannerIfIdle(forceShowScope = true)
@@ -394,6 +420,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     }
 
     private data class InitialPreview(
+        val chapterUrl: String,
         val content: String,
         val entityCount: Int,
         val configured: Boolean,
@@ -401,10 +428,14 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     )
 
     private fun loadInitialPreviewAndMaybeStart() {
-        val existingTask = AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)
+        val existingTask = AiProofreadTaskManager.currentFor(
+            targetBookUrl,
+            targetChapterIndex,
+            targetChapterUrl.takeIf { it.isNotBlank() },
+        )
         if (existingTask != null) {
             // 已有后台自动校对结果或正在运行的校对任务，不重复发起请求；
-            // 仍异步加载原文长度与状态元数据，避免后续变更配置或重试时范围横幅显示 0 字。
+            // 仍异步加载原文长度与章节身份元数据，避免后续变更配置或重试时范围横幅显示 0 字或串章。
             viewLifecycleOwner.lifecycleScope.launch {
                 val loaded = withContext(IO) {
                     val book = ReadBook.book?.takeIf { it.bookUrl == targetBookUrl }
@@ -415,17 +446,37 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     val content = AiProofreadEngine.loadChapterText(book, chapter).orEmpty()
                     val ctxMemory = BookContextMemoryStore.load(book.bookUrl, book.name)
                     InitialPreview(
+                        chapterUrl = chapter.url,
                         content = content,
                         entityCount = ctxMemory.totalEntityCount,
                         configured = AiProofreadConfig.isConfigured,
                         alreadyProofread = ctxMemory.isChapterProofread(targetChapterIndex, chapter.url),
                     )
                 } ?: return@launch
+                if (loaded.chapterUrl.isNotBlank()) {
+                    targetChapterUrl = loaded.chapterUrl
+                }
                 if (originalContent.isEmpty()) {
                     originalContent = loaded.content
                 }
+                chapterContentLoaded = true
                 chapterAlreadyProofread = loaded.alreadyProofread
                 initialEntityCount = loaded.entityCount
+                // 若当前位置章节已与旧任务快照不同（目录前插等），回退展示新章节自身正文与发送范围
+                val matchedTask = AiProofreadTaskManager.currentFor(
+                    targetBookUrl,
+                    targetChapterIndex,
+                    targetChapterUrl.takeIf { it.isNotBlank() },
+                )
+                if (matchedTask == null) {
+                    lastOutcome = null
+                    appliedOutcomeRef = null
+                    taskHeadlineStatus = null
+                    binding.tvContent.text = loaded.content
+                    setLoadingState(false, "")
+                }
+                refreshSendScopeBannerIfIdle(forceShowScope = false)
+                refreshRestoreButtonVisibility()
             }
             return
         }
@@ -440,6 +491,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 val content = AiProofreadEngine.loadChapterText(book, chapter).orEmpty()
                 val ctxMemory = BookContextMemoryStore.load(book.bookUrl, book.name)
                 InitialPreview(
+                    chapterUrl = chapter.url,
                     content = content,
                     entityCount = ctxMemory.totalEntityCount,
                     configured = AiProofreadConfig.isConfigured,
@@ -450,7 +502,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 binding.tvStatus.text = getString(R.string.ai_proofread_load_chapter_failed)
                 return@launch
             }
+            if (loaded.chapterUrl.isNotBlank()) {
+                targetChapterUrl = loaded.chapterUrl
+            }
             originalContent = loaded.content
+            chapterContentLoaded = true
             chapterAlreadyProofread = loaded.alreadyProofread
             initialEntityCount = loaded.entityCount
             binding.tvContent.text = loaded.content
@@ -459,12 +515,38 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         }
     }
 
+    private fun buildScopeStatusText(settings: AiProofreadSettings): String {
+        val onLabel = getString(R.string.ai_proofread_scope_on)
+        val offLabel = getString(R.string.ai_proofread_scope_off)
+        return getString(
+            R.string.ai_proofread_send_scope_status,
+            settings.model,
+            AiProofreadProtocol.formatTargetHost(settings.apiUrl),
+            originalContent.length,
+            settings.effectivePreviousChapterCount,
+            if (settings.effectiveAutoExtractContext) onLabel else offLabel,
+            if (settings.effectiveIncludeBookMemo) onLabel else offLabel,
+        )
+    }
+
+    private fun composeStatusWithOptionalScope(headline: String): String {
+        if (!chapterContentLoaded) return headline
+        val settings = AiProofreadConfig.snapshot()
+        if (!settings.isConfigured) return headline
+        displayedSendSettings = settings
+        return "$headline\n${buildScopeStatusText(settings)}"
+    }
+
     /**
      * 刷新弹窗顶部的目标服务与发送范围提示，并将本次展示的配置快照保存在 [displayedSendSettings]，
      * 确保读者点击发送时看到的目标、模型和上下文范围与实际发出的请求完全一致。
      */
     private fun refreshSendScopeBannerIfIdle(forceShowScope: Boolean = false) {
-        val currentTask = AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)
+        val currentTask = AiProofreadTaskManager.currentFor(
+            targetBookUrl,
+            targetChapterIndex,
+            targetChapterUrl.takeIf { it.isNotBlank() },
+        )
         if (currentTask?.status == AiProofreadTaskState.Status.RUNNING) return
         val settings = AiProofreadConfig.snapshot()
         if (!settings.isConfigured) {
@@ -476,8 +558,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             }
             return
         }
+        if (!chapterContentLoaded && currentTask != null && !forceShowScope) {
+            return
+        }
         if (!shouldRenderScopeBanner(
-                hasOutcome = lastOutcome != null,
+                hasOutcome = lastOutcome != null || taskHeadlineStatus != null,
                 forceShowScope = forceShowScope,
                 displayedSettings = displayedSendSettings,
                 latestSettings = settings,
@@ -486,30 +571,29 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             return
         }
         displayedSendSettings = settings
-        val onLabel = getString(R.string.ai_proofread_scope_on)
-        val offLabel = getString(R.string.ai_proofread_scope_off)
-        val scopeText = getString(
-            R.string.ai_proofread_send_scope_status,
-            settings.model,
-            AiProofreadProtocol.formatTargetHost(settings.apiUrl),
-            originalContent.length,
-            settings.effectivePreviousChapterCount,
-            if (settings.effectiveAutoExtractContext) onLabel else offLabel,
-            if (settings.effectiveIncludeBookMemo) onLabel else offLabel,
-        )
-        if (chapterAlreadyProofread && !forceShowScope) {
-            binding.tvStatus.text = getString(
-                R.string.ai_proofread_already_done_status,
-                initialEntityCount,
-            ) + "\n" + scopeText
-            binding.tvStart.text = getString(R.string.ai_proofread_retry)
-            binding.tvStart.onClick { startProofread() }
-        } else {
-            binding.tvStatus.text = scopeText
-            binding.tvStart.text = getString(
-                if (chapterAlreadyProofread || lastOutcome != null) R.string.ai_proofread_retry else R.string.ai_proofread_start
-            )
-            binding.tvStart.onClick { startProofread() }
+        val scopeText = buildScopeStatusText(settings)
+        val headline = taskHeadlineStatus
+        when {
+            headline != null -> {
+                binding.tvStatus.text = "$headline\n$scopeText"
+                binding.tvStart.text = getString(R.string.ai_proofread_retry)
+                binding.tvStart.onClick { startProofread() }
+            }
+            chapterAlreadyProofread && !forceShowScope -> {
+                binding.tvStatus.text = getString(
+                    R.string.ai_proofread_already_done_status,
+                    initialEntityCount,
+                ) + "\n" + scopeText
+                binding.tvStart.text = getString(R.string.ai_proofread_retry)
+                binding.tvStart.onClick { startProofread() }
+            }
+            else -> {
+                binding.tvStatus.text = scopeText
+                binding.tvStart.text = getString(
+                    if (chapterAlreadyProofread || lastOutcome != null) R.string.ai_proofread_retry else R.string.ai_proofread_start
+                )
+                binding.tvStart.onClick { startProofread() }
+            }
         }
     }
 
@@ -525,8 +609,11 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     }
 
     private fun startProofread() {
-        if (AiProofreadTaskManager.currentFor(targetBookUrl, targetChapterIndex)?.status ==
-            AiProofreadTaskState.Status.RUNNING
+        if (AiProofreadTaskManager.currentFor(
+                targetBookUrl,
+                targetChapterIndex,
+                targetChapterUrl.takeIf { it.isNotBlank() },
+            )?.status == AiProofreadTaskState.Status.RUNNING
         ) {
             return
         }
@@ -547,6 +634,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         val reset = resetOutcomeForRetry()
         lastOutcome = reset.lastOutcome
         appliedOutcomeRef = reset.appliedOutcomeRef
+        taskHeadlineStatus = null
         proofreadDraft = reset.proofreadDraft
         showingOriginal = reset.showingOriginal
         lastStreamContent = ""

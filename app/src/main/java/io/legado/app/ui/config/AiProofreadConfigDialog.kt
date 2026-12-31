@@ -61,6 +61,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
     private var selectedIndex = 0
     private var fetchModelsJob: Job? = null
     private var suppressSwitchConfirm = false
+    private var initialTargetHost: String = ""
 
     override fun onStart() {
         super.onStart()
@@ -71,6 +72,11 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         binding.toolBar.setBackgroundColor(primaryColor)
         setupTabs()
 
+        initialTargetHost = if (AiProofreadConfig.isConfigured) {
+            AiProofreadProtocol.formatTargetHost(AiProofreadConfig.apiUrl)
+        } else {
+            ""
+        }
         providers.clear()
         providers.addAll(AiProofreadConfig.getProviders())
         val activeId = AiProofreadConfig.activeProvider.id
@@ -182,24 +188,55 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
 
             tvOk.onClick {
                 val settings = collectCurrentSettings(validate = true) ?: return@onClick
-                saveCurrentFormToProvider()
-                val activeProvider = providers[selectedIndex]
-                AiProofreadConfig.saveProviders(providers, activeProvider.id)
-                AiProofreadConfig.previousChapterCount = settings.previousChapterCount
-                AiProofreadConfig.maxContextChars = settings.maxContextChars
-                AiProofreadConfig.maxChunkChars = settings.maxChunkChars
-                AiProofreadConfig.autoBackground = settings.autoBackground
-                AiProofreadConfig.autoApply = settings.autoApply
-                AiProofreadConfig.includeContext = settings.includeContext
-                AiProofreadConfig.autoExtractContext = settings.autoExtractContext
-                AiProofreadConfig.includeBookMemo = settings.includeBookMemo
-                AiProofreadConfig.experimentalPatchMode = settings.experimentalPatchMode
-                AiProofreadConfig.customPrompt = settings.customPrompt
-                AiProofreadConfig.notifyChanged()
-                toastOnUi(R.string.ai_proofread_config_saved)
-                dismiss()
+                val newHost = AiProofreadProtocol.formatTargetHost(settings.apiUrl)
+                if (initialTargetHost.isNotBlank() &&
+                    initialTargetHost != newHost &&
+                    (settings.autoBackground || settings.includeContext)
+                ) {
+                    val activeFlags = buildList {
+                        if (settings.autoBackground) add(getString(R.string.ai_proofread_auto_background_title))
+                        if (settings.includeContext) add(getString(R.string.ai_proofread_include_context_title))
+                    }.joinToString(" / ")
+                    AlertDialog.Builder(requireContext())
+                        .setTitle(R.string.ai_proofread_confirm_host_change_title)
+                        .setMessage(
+                            getString(
+                                R.string.ai_proofread_confirm_host_change_msg,
+                                initialTargetHost,
+                                settings.model,
+                                newHost,
+                                activeFlags,
+                            )
+                        )
+                        .setPositiveButton(R.string.ok) { _, _ ->
+                            persistSettingsAndDismiss(settings)
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                    return@onClick
+                }
+                persistSettingsAndDismiss(settings)
             }
         }
+    }
+
+    private fun persistSettingsAndDismiss(settings: AiProofreadSettings) {
+        saveCurrentFormToProvider()
+        val activeProvider = providers[selectedIndex]
+        AiProofreadConfig.saveProviders(providers, activeProvider.id)
+        AiProofreadConfig.previousChapterCount = settings.previousChapterCount
+        AiProofreadConfig.maxContextChars = settings.maxContextChars
+        AiProofreadConfig.maxChunkChars = settings.maxChunkChars
+        AiProofreadConfig.autoBackground = settings.autoBackground
+        AiProofreadConfig.autoApply = settings.autoApply
+        AiProofreadConfig.includeContext = settings.includeContext
+        AiProofreadConfig.autoExtractContext = settings.autoExtractContext
+        AiProofreadConfig.includeBookMemo = settings.includeBookMemo
+        AiProofreadConfig.experimentalPatchMode = settings.experimentalPatchMode
+        AiProofreadConfig.customPrompt = settings.customPrompt
+        AiProofreadConfig.notifyChanged()
+        toastOnUi(R.string.ai_proofread_config_saved)
+        dismiss()
     }
 
     private fun updateContextOptionsState() = binding.run {

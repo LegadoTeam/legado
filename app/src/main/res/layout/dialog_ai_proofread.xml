@@ -40,7 +40,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
-            android:maxLines="2"
+            android:maxLines="4"
             android:textColor="@color/secondaryText"
             android:textSize="12sp"
             tools:text="校对完成并已自动应用 · 已参考前 1 章，累计设定 14 条" />

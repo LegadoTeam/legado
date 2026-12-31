@@ -431,11 +431,30 @@ object AiProofreadConfig {
     }
 
     internal fun isLocalEndpoint(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("://localhost") ||
-            lower.contains("://127.0.0.1") ||
-            lower.contains("://[::1]") ||
-            lower.contains("://10.") ||
-            lower.contains("://192.168.")
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return false
+        val normalized = AiProofreadProtocol.normalizeChatCompletionsUrl(trimmed)
+        val rawHost = runCatching { java.net.URI(normalized).host }.getOrNull()
+            ?.trim()
+            ?.removePrefix("[")
+            ?.removeSuffix("]")
+            ?.lowercase()
+            .orEmpty()
+        if (rawHost.isEmpty()) return false
+        if (rawHost == "localhost" || rawHost == "::1" || rawHost == "0:0:0:0:0:0:0:1") {
+            return true
+        }
+        val parts = rawHost.split('.')
+        if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val a = octets[0]
+            val b = octets[1]
+            return a == 127 ||
+                a == 10 ||
+                (a == 192 && b == 168) ||
+                (a == 172 && b in 16..31)
+        }
+        return false
     }
 }

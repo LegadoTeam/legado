@@ -52,6 +52,21 @@ data class AiProofreadTaskState(
     fun matches(bookUrl: String, chapterIndex: Int): Boolean {
         return this.bookUrl == bookUrl && this.chapterIndex == chapterIndex
     }
+
+    fun matchesChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+        expectedChapterUrl: String? = null,
+    ): Boolean {
+        if (this.bookUrl != bookUrl || this.chapterIndex != chapterIndex) return false
+        if (!expectedChapterUrl.isNullOrBlank() &&
+            this.chapterUrl.isNotBlank() &&
+            this.chapterUrl != expectedChapterUrl
+        ) {
+            return false
+        }
+        return true
+    }
 }
 
 /**
@@ -108,8 +123,29 @@ object AiProofreadTaskManager {
 
     private fun isDialogVisible(key: String): Boolean = visibleDialogKeys.contains(key)
 
-    fun currentFor(bookUrl: String, chapterIndex: Int): AiProofreadTaskState? {
-        return _states.value[keyOf(bookUrl, chapterIndex)]
+    fun currentFor(
+        bookUrl: String,
+        chapterIndex: Int,
+        expectedChapterUrl: String? = null,
+    ): AiProofreadTaskState? {
+        val state = _states.value[keyOf(bookUrl, chapterIndex)] ?: return null
+        return if (state.matchesChapter(bookUrl, chapterIndex, expectedChapterUrl)) state else null
+    }
+
+    private fun getOrEvictMatchingState(
+        key: String,
+        bookUrl: String,
+        chapterIndex: Int,
+        chapterUrl: String?,
+    ): AiProofreadTaskState? {
+        val existing = _states.value[key] ?: return null
+        if (!existing.matchesChapter(bookUrl, chapterIndex, chapterUrl)) {
+            if (existing.status != AiProofreadTaskState.Status.RUNNING) {
+                removeState(key)
+            }
+            return null
+        }
+        return existing
     }
 
     @Synchronized
@@ -238,7 +274,7 @@ object AiProofreadTaskManager {
                 if (isExplicitlyCancelled(bookUrl, idx, chUrl)) continue
                 if (BookContextMemoryStore.isChapterProofread(bookUrl, idx, chUrl)) continue
                 if (BookContextMemoryStore.isChapterRestored(bookUrl, idx, chUrl)) continue
-                val existing = _states.value[key]
+                val existing = getOrEvictMatchingState(key, bookUrl, idx, chUrl)
                 if (existing != null &&
                     (existing.status == AiProofreadTaskState.Status.RUNNING ||
                         existing.status == AiProofreadTaskState.Status.SUCCEEDED)
@@ -267,7 +303,7 @@ object AiProofreadTaskManager {
         if (lastFailed != null && System.currentTimeMillis() - lastFailed < FAILED_RETRY_COOLDOWN_MS) {
             return
         }
-        val existing = _states.value[key]
+        val existing = getOrEvictMatchingState(key, bookUrl, chapterIndex, chapterUrl)
         if (existing != null &&
             (existing.status == AiProofreadTaskState.Status.RUNNING ||
                 existing.status == AiProofreadTaskState.Status.SUCCEEDED)
@@ -306,28 +342,29 @@ object AiProofreadTaskManager {
     }
 
     private suspend fun runBackgroundOne(bookUrl: String, chapterIndex: Int, key: String) {
-        if (!AiProofreadConfig.autoBackground || !AiProofreadConfig.isConfigured) return
+        val settings = AiProofreadConfig.snapshot()
+        if (!settings.autoBackground || !settings.isConfigured) return
         if (explicitlyCancelledKeys.contains(key) || cancelledBackgroundKeys.contains(key)) return
 
-        val currentState = _states.value[key]
+        val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
+            ?: appDb.bookDao.getBook(bookUrl)
+            ?: return
+        val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex) ?: return
+        val currentState = getOrEvictMatchingState(key, bookUrl, chapterIndex, chapter.url)
         if (currentState != null &&
             (currentState.status == AiProofreadTaskState.Status.RUNNING ||
                 currentState.status == AiProofreadTaskState.Status.SUCCEEDED)
         ) {
             return
         }
-
-        val book = ReadBook.book?.takeIf { it.bookUrl == bookUrl }
-            ?: appDb.bookDao.getBook(bookUrl)
-            ?: return
-        val chapter = appDb.bookChapterDao.getChapter(bookUrl, chapterIndex) ?: return
         if (isExplicitlyCancelled(bookUrl, chapterIndex, chapter.url)) return
         if (BookContextMemoryStore.isChapterProofread(bookUrl, chapterIndex, chapter.url)) return
         if (BookContextMemoryStore.isChapterRestored(bookUrl, chapterIndex, chapter.url)) return
         val sourceContent = AiProofreadEngine.loadChapterText(book, chapter)
         if (sourceContent.isNullOrBlank()) return
 
-        val autoApplyAuthorizedAtStart = AiProofreadConfig.autoApply
+        val autoApplyAuthorizedAtStart = settings.autoApply
+        val saveContextAuthorizedAtStart = settings.effectiveAutoExtractContext
         val token = issueToken(key)
         val started = putStateIfTokenActive(
             key = key,
@@ -347,6 +384,7 @@ object AiProofreadTaskManager {
                 book = book,
                 chapter = chapter,
                 sourceContent = sourceContent,
+                settings = settings,
                 onProgress = { msg ->
                     val cur = _states.value[key]
                     if (cur != null && cur.status == AiProofreadTaskState.Status.RUNNING) {
@@ -382,11 +420,15 @@ object AiProofreadTaskManager {
                     chapter = chapter,
                     outcome = outcome,
                     showToast = isCurrentChapter && !isDialogVisible(key),
+                    saveContextAuthorizedAtStart = saveContextAuthorizedAtStart,
                 )
                 if (applyStatus == null) return // 任务在提交前已被取消
+                if (applyStatus == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED) {
+                    removeState(key)
+                    return
+                }
                 applied = applyStatus == ApplyResultStatus.APPLIED
-                conflict = applyStatus == ApplyResultStatus.CONFLICT_CHAPTER_CHANGED ||
-                    applyStatus == ApplyResultStatus.CONFLICT_CONTENT_CHANGED
+                conflict = applyStatus == ApplyResultStatus.CONFLICT_CONTENT_CHANGED
             } else {
                 withContext(Dispatchers.Main) {
                     if (isTokenActive(key, token) &&
@@ -544,6 +586,7 @@ object AiProofreadTaskManager {
                         chapter = chapter,
                         outcome = outcome,
                         showToast = dialogHidden,
+                        saveContextAuthorizedAtStart = settings.effectiveAutoExtractContext,
                     )
                     if (applyStatus == null) return@launch
                     applied = applyStatus == ApplyResultStatus.APPLIED
@@ -613,6 +656,7 @@ object AiProofreadTaskManager {
         chapter: BookChapter,
         outcome: AiProofreadOutcome,
         showToast: Boolean,
+        saveContextAuthorizedAtStart: Boolean = true,
     ): ApplyResultStatus? {
         val status = synchronized(this) {
             if (!isTokenActive(key, token)) return@synchronized null
@@ -621,7 +665,9 @@ object AiProofreadTaskManager {
                 chapter = chapter,
                 proofreadContent = outcome.proofreadContent,
                 extractedDelta = outcome.extractedDelta,
-                saveContext = AiProofreadConfig.includeContext && AiProofreadConfig.autoExtractContext,
+                saveContext = saveContextAuthorizedAtStart &&
+                    AiProofreadConfig.includeContext &&
+                    AiProofreadConfig.autoExtractContext,
                 expectedChapterUrl = outcome.chapterUrl,
                 expectedSourceRaw = outcome.sourceRawSnapshot,
                 forceOverwrite = false,
