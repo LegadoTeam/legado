@@ -628,11 +628,14 @@ source.putLoginInfo()
 ```
 * 书源缓存刷新
 ```js
-刷新发现
+// 刷新发现
 source.refreshExplore()
-刷新jslib
+// 刷新 JS 库
 source.refreshJSLib()
 ```
+
+当前规则继续使用已载入的库，下次执行规则时重新加载。普通来源刷新远程库时，使用同一链接的其他普通来源也会重新加载，即使配置的库名称不同。已开启独立 Cookie 的自动任务保留各自的库状态，任务内刷新只重置本任务的状态。
+
 ## cookie对象的部分可用函数
 ```js
 获取全部cookie
