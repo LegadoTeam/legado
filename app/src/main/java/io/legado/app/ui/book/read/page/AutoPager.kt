@@ -11,6 +11,7 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.page.entities.PageDirection
+import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeeded
 
@@ -23,9 +24,19 @@ class AutoPager(private val readView: ReadView) : Runnable {
         private set
     private var isPausing = false
     private var instantPageTurns = false
+    private var isEInkMode = false
     private var scrollOffsetRemain = 0.0
     private var scrollOffset = 0
     private var lastTimeMillis = 0L
+    private var isAdaptivePaging = false
+    private var sessionBaseSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+    private var syncedAutoReadSpeed = sessionBaseSeconds
+    private var pendingPageDirection: PageDirection? = null
+    private var pendingMoveWasAutomatic = false
+    private var isFillingAutomaticPage = false
+    private var currentPageIdentity: AutoPageIdentity? = null
+    private var currentPageMetrics: AutoPageContentMetrics? = null
+    private val pageTiming = AutoPageTiming()
     private var canvasRecorder = CanvasRecorderFactory.create()
     private val paint by lazy { Paint() }
 
@@ -33,19 +44,31 @@ class AutoPager(private val readView: ReadView) : Runnable {
      * 倒计时回调(elapsed: 已流逝秒数, total: 总间隔秒数),仅瞬翻模式触发;null 表示停止
      */
     var countdownListener: ((elapsed: Int?, total: Int) -> Unit)? = null
-    private var flipStartElapsed = 0
 
     fun start() {
+        if (isRunning) return
         isRunning = true
         instantPageTurns = useInstantPageTurns()
+        isEInkMode = AppConfig.isEInkMode
+        // E-ink advances by timed page turns even when the selected page animation is scroll.
+        isAdaptivePaging = isEInkMode || !readView.isScroll
+        sessionBaseSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        syncedAutoReadSpeed = sessionBaseSeconds
+        pendingPageDirection = null
+        pendingMoveWasAutomatic = false
+        isFillingAutomaticPage = false
+        currentPageIdentity = null
+        currentPageMetrics = null
+        pageTiming.clear()
         readView.curPage.upSelectAble(false)
+        val now = SystemClock.uptimeMillis()
+        beginCurrentPage(now)
         if (instantPageTurns) {
-            flipStartElapsed = 0
-            countdownListener?.invoke(0, ReadBookConfig.autoReadSpeed.coerceAtLeast(1))
+            syncCountdown()
             startCountdownTick()
         } else {
             paint.color = ThemeStore.accentColor
-            lastTimeMillis = SystemClock.uptimeMillis()
+            lastTimeMillis = now
             readView.invalidate()
         }
     }
@@ -57,13 +80,22 @@ class AutoPager(private val readView: ReadView) : Runnable {
         isRunning = false
         isPausing = false
         instantPageTurns = false
-        flipStartElapsed = 0
+        isEInkMode = false
+        isAdaptivePaging = false
+        pendingPageDirection = null
+        pendingMoveWasAutomatic = false
+        isFillingAutomaticPage = false
+        currentPageIdentity = null
+        currentPageMetrics = null
         readView.removeCallbacks(this)
         readView.curPage.upSelectAble(AppConfig.textSelectAble)
         countdownListener?.invoke(null, 0)
         readView.invalidate()
-        // 清零滚动进度,避免重开沿用上次进度(内部进度在上方已通过 null 通知隐藏)
-        reset()
+        progress = 0
+        scrollOffsetRemain = 0.0
+        scrollOffset = 0
+        pageTiming.clear()
+        canvasRecorder.invalidate()
         canvasRecorder.recycle()
     }
 
@@ -71,46 +103,242 @@ class AutoPager(private val readView: ReadView) : Runnable {
         if (!isRunning) {
             return
         }
+        if (isPausing) return
         isPausing = true
+        pageTiming.pause(SystemClock.uptimeMillis())
         readView.removeCallbacks(this)
+    }
+
+    /** Opening a reading menu during active auto-paging signals the user had not finished reading. */
+    fun onMenuShow() {
+        if (!isRunning || isPausing) {
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        isPausing = true
+        pageTiming.pause(now)
+        readView.removeCallbacks(this)
+        applyExternalSpeedOverrideIfNeeded()
+        if (isAdaptivePaging) {
+            if (pageTiming.slowDownForMenu(sessionBaseSeconds)) {
+                syncLearnedSpeedToConfig()
+            }
+        } else {
+            slowDownScrollSpeed()
+        }
+    }
+
+    /** Manual previous-page scroll tap/key in scroll mode slows down auto-page speed as well. */
+    fun onManualScrollPrev() {
+        if (!isRunning || !readView.isScroll) return
+        applyExternalSpeedOverrideIfNeeded()
+        if (isAdaptivePaging) {
+            if (pageTiming.slowDown(sessionBaseSeconds)) {
+                syncLearnedSpeedToConfig()
+            }
+            if (!isPausing && instantPageTurns) {
+                syncCountdown()
+                startCountdownTick()
+            }
+        } else {
+            slowDownScrollSpeed()
+        }
+    }
+
+    /** Explicit user slider change in AutoReadDialog overrides learned pace immediately. */
+    fun onConfiguredSpeedChanged(speedSeconds: Int) {
+        val configuredSeconds = speedSeconds.coerceIn(1, 120)
+        sessionBaseSeconds = configuredSeconds
+        syncedAutoReadSpeed = configuredSeconds
+        if (!isRunning || !isAdaptivePaging) return
+        pageTiming.resetLearning()
+        reestimateCurrentPageDuration()
+        if (!isPausing) {
+            if (instantPageTurns) {
+                syncCountdown()
+                startCountdownTick()
+            } else {
+                lastTimeMillis = SystemClock.uptimeMillis()
+                readView.invalidate()
+            }
+        }
     }
 
     fun resume() {
         if (!isRunning) {
             return
         }
+        if (!isPausing) return
         isPausing = false
+        val now = SystemClock.uptimeMillis()
+        pageTiming.resume(now)
+        if (syncPagingMode(now)) return
+        applyExternalSpeedOverrideIfNeeded()
         instantPageTurns = useInstantPageTurns()
         if (instantPageTurns) {
-            // 暂停恢复时立即同步一次当前进度,不等下一次 tick
             syncCountdown()
             startCountdownTick()
         } else {
-            lastTimeMillis = SystemClock.uptimeMillis()
+            lastTimeMillis = now
             readView.invalidate()
         }
     }
 
     fun reset() {
+        val now = SystemClock.uptimeMillis()
         readView.removeCallbacks(this)
-        instantPageTurns = useInstantPageTurns()
-        lastTimeMillis = SystemClock.uptimeMillis()
+        val currentEInkMode = AppConfig.isEInkMode
+        val currentAdaptivePaging = currentEInkMode || !readView.isScroll
+        val currentInstantPageTurns = useInstantPageTurns()
+        val modeChanged = currentEInkMode != isEInkMode ||
+                currentAdaptivePaging != isAdaptivePaging ||
+                currentInstantPageTurns != instantPageTurns
+        isEInkMode = currentEInkMode
+        isAdaptivePaging = currentAdaptivePaging
+        instantPageTurns = currentInstantPageTurns
         progress = 0
         scrollOffsetRemain = 0.0
         scrollOffset = 0
         canvasRecorder.invalidate()
-        // 仅运行中重置倒计时;stop() 后 reset 只做内部清理,不再发进度(否则进度条复现)
+        if (modeChanged) {
+            sessionBaseSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+            syncedAutoReadSpeed = sessionBaseSeconds
+            pageTiming.resetLearning()
+        }
         if (!isRunning) {
             return
         }
+        beginCurrentPage(now)
         if (instantPageTurns) {
-            // 手动翻页后倒计时重新计时,tick 循环继续
-            flipStartElapsed = 0
-            countdownListener?.invoke(0, ReadBookConfig.autoReadSpeed.coerceAtLeast(1))
+            syncCountdown()
             startCountdownTick()
         } else {
             paint.color = ThemeStore.accentColor
+            lastTimeMillis = now
+            readView.invalidate()
         }
+    }
+
+    fun onPageMoveStarted(direction: PageDirection) {
+        if (isRunning) {
+            pendingPageDirection = direction
+            pendingMoveWasAutomatic = isFillingAutomaticPage
+        }
+    }
+
+    fun onPageMoveFailed() {
+        pendingPageDirection = null
+        pendingMoveWasAutomatic = false
+    }
+
+    /** Handles both successful turns and page-change callbacks emitted after layout refreshes. */
+    fun onPageChanged() {
+        if (!isRunning) {
+            pendingPageDirection = null
+            pendingMoveWasAutomatic = false
+            progress = 0
+            scrollOffsetRemain = 0.0
+            scrollOffset = 0
+            canvasRecorder.invalidate()
+            return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        val direction = pendingPageDirection
+        val moveWasAutomatic = pendingMoveWasAutomatic
+        pendingPageDirection = null
+        pendingMoveWasAutomatic = false
+        if (direction == null) {
+            onCurrentPageContentChanged()
+            return
+        }
+        readView.removeCallbacks(this)
+
+        val configuredSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        val currentEInkMode = AppConfig.isEInkMode
+        val currentAdaptivePaging = currentEInkMode || !readView.isScroll
+        val currentInstantPageTurns = useInstantPageTurns()
+        val modeChanged = currentEInkMode != isEInkMode || currentAdaptivePaging != isAdaptivePaging ||
+                currentInstantPageTurns != instantPageTurns
+        val baseChanged = configuredSeconds != syncedAutoReadSpeed
+        if (isAdaptivePaging && !modeChanged && !baseChanged) {
+            if (pageTiming.learnFromPageLeave(direction, moveWasAutomatic, now, sessionBaseSeconds)) {
+                syncLearnedSpeedToConfig()
+            }
+        }
+        if (modeChanged || baseChanged) {
+            sessionBaseSeconds = configuredSeconds
+            syncedAutoReadSpeed = configuredSeconds
+            pageTiming.resetLearning()
+        }
+        isEInkMode = currentEInkMode
+        isAdaptivePaging = currentAdaptivePaging
+        instantPageTurns = currentInstantPageTurns
+
+        progress = 0
+        scrollOffsetRemain = 0.0
+        scrollOffset = 0
+        canvasRecorder.invalidate()
+        beginCurrentPage(now)
+
+        if (instantPageTurns) {
+            syncCountdown()
+            startCountdownTick()
+        } else {
+            lastTimeMillis = now
+            readView.invalidate()
+        }
+    }
+
+    /** Restart the page estimate after content is replaced without a directional turn. */
+    fun onCurrentPageContentChanged() {
+        if (!isRunning) return
+        val now = SystemClock.uptimeMillis()
+        if (syncPagingMode(now)) return
+        if (!isAdaptivePaging) return
+
+        val configuredSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        val baseChanged = configuredSeconds != syncedAutoReadSpeed
+        val currentPage = readView.pageFactory.curPage
+        val metrics = currentPage.toAutoPageContentMetrics()
+        val identity = pageIdentity(currentPage)
+        if (!baseChanged && !hasAutoPageChanged(
+                currentPageIdentity,
+                identity,
+                currentPageMetrics,
+                metrics,
+            )
+        ) {
+            return
+        }
+        if (currentPageIdentity != null && currentPageIdentity?.chapterIndex != identity.chapterIndex) {
+            pageTiming.resetRevisitHistory()
+        }
+        if (baseChanged) {
+            sessionBaseSeconds = configuredSeconds
+            syncedAutoReadSpeed = configuredSeconds
+            pageTiming.resetLearning()
+        }
+        readView.removeCallbacks(this)
+        progress = 0
+        scrollOffsetRemain = 0.0
+        scrollOffset = 0
+        canvasRecorder.invalidate()
+        beginCurrentPage(now)
+        if (instantPageTurns) {
+            syncCountdown()
+            startCountdownTick()
+        } else {
+            lastTimeMillis = now
+            readView.invalidate()
+        }
+    }
+
+    /** A late page-layout completion replaces the temporary fallback estimate. */
+    fun onCurrentPageLayoutCompleted(page: TextPage) {
+        if (!isRunning || !isAdaptivePaging) return
+        if (page !== readView.pageFactory.curPage) return
+        onCurrentPageContentChanged()
     }
 
     fun upRecorder() {
@@ -150,15 +378,20 @@ class AutoPager(private val readView: ReadView) : Runnable {
     }
 
     fun computeOffset() {
-        if (!isRunning || isPausing || instantPageTurns) {
+        if (!isRunning || isPausing) {
             return
         }
 
         val currentTime = SystemClock.uptimeMillis()
+        if (syncPagingMode(currentTime) || instantPageTurns) return
         val elapsedTime = currentTime - lastTimeMillis
         lastTimeMillis = currentTime
 
-        val readTime = ReadBookConfig.autoReadSpeed * 1000.0
+        val readTime = if (isAdaptivePaging && !readView.isScroll) {
+            pageTiming.pageDurationMillis.toDouble()
+        } else {
+            ReadBookConfig.autoReadSpeed.coerceAtLeast(1) * 1000.0
+        }
         val height = readView.height
         scrollOffsetRemain += height / readTime * elapsedTime
         if (scrollOffsetRemain < 1) {
@@ -169,7 +402,7 @@ class AutoPager(private val readView: ReadView) : Runnable {
         if (!readView.isScroll) {
             progress += scrollOffset
             if (progress >= height) {
-                if (!readView.fillPage(PageDirection.NEXT)) {
+                if (!fillNextAutomatically()) {
                     if (isBookEnd()) {
                         // 统一走阅读页停止流程:清理菜单/倒计时监听/屏幕超时
                         readView.callBack.autoPageStop()
@@ -178,22 +411,16 @@ class AutoPager(private val readView: ReadView) : Runnable {
                         AppLog.putDebug("自动翻页等待章节加载")
                         progress = height
                     }
-                } else {
-                    reset()
                 }
             }
         }
     }
 
-    private fun currentElapsed(): Int {
-        val total = ReadBookConfig.autoReadSpeed.coerceAtLeast(1)
-        return (flipStartElapsed + 1).coerceAtMost(total)
-    }
-
     private fun startCountdownTick() {
         readView.removeCallbacks(this)
         if (isRunning && !isPausing && instantPageTurns) {
-            readView.postDelayed(this, 1000L)
+            val remaining = pageTiming.remainingMillis(SystemClock.uptimeMillis())
+            readView.postDelayed(this, remaining.coerceAtMost(1000L).coerceAtLeast(1L))
         }
     }
 
@@ -202,9 +429,14 @@ class AutoPager(private val readView: ReadView) : Runnable {
      */
     fun syncCountdown() {
         if (isRunning && !isPausing && instantPageTurns) {
+            val now = SystemClock.uptimeMillis()
+            val total = ((pageTiming.pageDurationMillis + 999L) / 1000L)
+                .toInt().coerceIn(1, 120)
+            val elapsed = (pageTiming.elapsedMillis(now) / 1000L)
+                .toInt().coerceIn(0, total)
             countdownListener?.invoke(
-                flipStartElapsed.coerceIn(0, ReadBookConfig.autoReadSpeed.coerceAtLeast(1)),
-                ReadBookConfig.autoReadSpeed.coerceAtLeast(1)
+                elapsed,
+                total,
             )
         }
     }
@@ -213,13 +445,13 @@ class AutoPager(private val readView: ReadView) : Runnable {
         if (!isRunning || isPausing) {
             return
         }
-
-        val total = ReadBookConfig.autoReadSpeed.coerceAtLeast(1)
-        if (currentElapsed() >= total) {
-            countdownListener?.invoke(total, total)
-            // 先归零,防止 fillPage 异步触发 reset 期间重复翻页
-            flipStartElapsed = 0
-            if (!readView.fillPage(PageDirection.NEXT)) {
+        val now = SystemClock.uptimeMillis()
+        if (syncPagingMode(now) || !instantPageTurns) return
+        applyExternalSpeedOverrideIfNeeded()
+        val remaining = pageTiming.remainingMillis(now)
+        syncCountdown()
+        if (remaining <= 0L) {
+            if (!fillNextAutomatically()) {
                 if (isBookEnd()) {
                     // 统一走阅读页停止流程:清理菜单/倒计时监听/屏幕超时
                     readView.callBack.autoPageStop()
@@ -227,12 +459,9 @@ class AutoPager(private val readView: ReadView) : Runnable {
                 }
                 // 章节未加载:不停止,重置倒计时等下个 tick 重试(快速连按跨章时会撞上)
                 AppLog.putDebug("自动翻页等待章节加载,重置倒计时")
-                countdownListener?.invoke(0, total)
+                beginCurrentPage(now)
+                syncCountdown()
             }
-            // fillPage -> onPageChange -> reset():tick 循环已由 reset 续上
-        } else {
-            flipStartElapsed = currentElapsed()
-            countdownListener?.invoke(flipStartElapsed, total)
         }
         startCountdownTick()
     }
@@ -248,5 +477,132 @@ class AutoPager(private val readView: ReadView) : Runnable {
      * hasNextChapter() 在替换预览模式下也返回 false,保持原有停止行为。
      */
     private fun isBookEnd(): Boolean = !readView.hasNextChapter()
+
+    private fun beginCurrentPage(nowMillis: Long) {
+        if (!isAdaptivePaging) {
+            currentPageIdentity = null
+            currentPageMetrics = null
+            return
+        }
+        val currentPage = readView.pageFactory.curPage
+        currentPageIdentity = pageIdentity(currentPage)
+        val metrics = currentPage.toAutoPageContentMetrics()
+        currentPageMetrics = metrics
+        val referenceCharacters = medianReferenceCharacters(
+            listOf(
+                readView.pageFactory.prevPage.toAutoPageContentMetrics(),
+                metrics,
+                readView.pageFactory.nextPage.toAutoPageContentMetrics(),
+            )
+        )
+        val rawDurationSeconds = estimateAutoPageBaseSeconds(
+            configuredSeconds = sessionBaseSeconds,
+            metrics = metrics,
+            referenceCharacters = referenceCharacters,
+        )
+        pageTiming.beginPage(rawDurationSeconds, metrics, nowMillis)
+        if (isPausing) pageTiming.pause(nowMillis)
+    }
+
+    private fun pageIdentity(page: TextPage): AutoPageIdentity = AutoPageIdentity(
+        chapterIndex = readView.currentChapter?.chapter?.index ?: page.textChapter.chapter.index,
+        pageIndex = readView.pageIndex,
+        pageStartPosition = if (page.isCompleted && page.lineSize > 0) {
+            page.chapterPosition
+        } else {
+            null
+        },
+    )
+
+    private fun syncPagingMode(nowMillis: Long): Boolean {
+        val currentEInkMode = AppConfig.isEInkMode
+        val currentAdaptivePaging = currentEInkMode || !readView.isScroll
+        val currentInstantPageTurns = useInstantPageTurns()
+        if (currentEInkMode == isEInkMode && currentAdaptivePaging == isAdaptivePaging &&
+                currentInstantPageTurns == instantPageTurns
+        ) {
+            return false
+        }
+
+        isEInkMode = currentEInkMode
+        isAdaptivePaging = currentAdaptivePaging
+        instantPageTurns = currentInstantPageTurns
+        sessionBaseSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        syncedAutoReadSpeed = sessionBaseSeconds
+        pageTiming.resetLearning()
+        readView.removeCallbacks(this)
+        progress = 0
+        scrollOffsetRemain = 0.0
+        scrollOffset = 0
+        canvasRecorder.invalidate()
+        beginCurrentPage(nowMillis)
+        if (instantPageTurns) {
+            syncCountdown()
+            startCountdownTick()
+        } else {
+            lastTimeMillis = nowMillis
+            readView.invalidate()
+        }
+        return true
+    }
+
+    private fun fillNextAutomatically(): Boolean {
+        isFillingAutomaticPage = true
+        return try {
+            readView.fillPage(PageDirection.NEXT)
+        } finally {
+            isFillingAutomaticPage = false
+        }
+    }
+
+    private fun applyExternalSpeedOverrideIfNeeded() {
+        val configuredSeconds = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        if (configuredSeconds == syncedAutoReadSpeed) return
+        sessionBaseSeconds = configuredSeconds
+        syncedAutoReadSpeed = configuredSeconds
+        if (isAdaptivePaging) {
+            pageTiming.resetLearning()
+            reestimateCurrentPageDuration()
+        }
+    }
+
+    private fun reestimateCurrentPageDuration() {
+        val currentPage = readView.pageFactory.curPage
+        val metrics = currentPage.toAutoPageContentMetrics()
+        currentPageMetrics = metrics
+        val referenceCharacters = medianReferenceCharacters(
+            listOf(
+                readView.pageFactory.prevPage.toAutoPageContentMetrics(),
+                metrics,
+                readView.pageFactory.nextPage.toAutoPageContentMetrics(),
+            )
+        )
+        val rawDurationSeconds = estimateAutoPageBaseSeconds(
+            configuredSeconds = sessionBaseSeconds,
+            metrics = metrics,
+            referenceCharacters = referenceCharacters,
+        )
+        pageTiming.updateRawDuration(rawDurationSeconds)
+    }
+
+    private fun syncLearnedSpeedToConfig() {
+        val newSpeed = toConfiguredAutoReadSpeed(pageTiming.effectiveBaseSeconds(sessionBaseSeconds))
+        syncedAutoReadSpeed = newSpeed
+        if (ReadBookConfig.autoReadSpeed != newSpeed) {
+            ReadBookConfig.autoReadSpeed = newSpeed
+        }
+        readView.callBack.onAutoPageSpeedChanged(newSpeed)
+    }
+
+    private fun slowDownScrollSpeed() {
+        val current = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
+        val slowed = toConfiguredAutoReadSpeed(computeSlowedAutoPageSeconds(current.toDouble()))
+        sessionBaseSeconds = slowed
+        syncedAutoReadSpeed = slowed
+        if (ReadBookConfig.autoReadSpeed != slowed) {
+            ReadBookConfig.autoReadSpeed = slowed
+        }
+        readView.callBack.onAutoPageSpeedChanged(slowed)
+    }
 
 }

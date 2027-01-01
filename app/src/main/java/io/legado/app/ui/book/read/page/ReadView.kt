@@ -1296,7 +1296,11 @@ class ReadView(context: Context, attrs: AttributeSet) :
      * @param direction 翻页方向
      */
     fun fillPage(direction: PageDirection): Boolean {
-        if (replacePreview != null) return false
+        if (replacePreview != null) {
+            autoPager.onPageMoveFailed()
+            return false
+        }
+        autoPager.onPageMoveStarted(direction)
         val nativeRotation = if (isNativePageTurnConfigured()) nativePageTurn.beforeTurn() else null
         val pageChanged = when (direction) {
             PageDirection.PREV -> {
@@ -1309,6 +1313,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
             else -> false
         }
+        if (!pageChanged) autoPager.onPageMoveFailed()
         if (pageChanged) {
             if (nativeRotation != null) {
                 nativePageTurn.request(direction == PageDirection.NEXT, nativeRotation)
@@ -1414,6 +1419,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
      */
     override fun upContent(relativePosition: Int, resetPageOffset: Boolean) {
         if (resetPageOffset && relativePosition == 0) scrolledChapter = null
+        if (relativePosition == 0) autoPager.onCurrentPageContentChanged()
         if (BuildConfig.DEBUG && relativePosition == 0) Log.d("ReadPosition",
             "bind scroll=$isScroll reset=$resetPageOffset position=${ReadBook.durChapterPos} " +
                 "chapter=${System.identityHashCode(ReadBook.curTextChapter)}")
@@ -1624,7 +1630,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
     }
 
     fun onPageChange() {
-        autoPager.reset()
+        autoPager.onPageChanged()
         submitRenderTask()
     }
 
@@ -1641,6 +1647,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
 
     override fun onLayoutPageCompleted(index: Int, page: TextPage) {
         upProgressThrottle.invoke()
+        post { autoPager.onCurrentPageLayoutCompleted(page) }
     }
 
     override val pageIndex: Int
@@ -1688,6 +1695,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
         fun screenOffTimerStart()
         fun showTextActionMenu()
         fun autoPageStop()
+        fun onAutoPageSpeedChanged(speed: Int) {}
         fun openChapterList()
         fun addBookmark()
         fun toggleBookmark()

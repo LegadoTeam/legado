@@ -2533,6 +2533,15 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
     }
 
+    override fun upAutoPageSpeed(speed: Int) {
+        binding.readView.autoPager.onConfiguredSpeedChanged(speed)
+    }
+
+    override fun onAutoPageSpeedChanged(speed: Int) {
+        (supportFragmentManager.findFragmentByTag(AutoReadDialog::class.simpleName) as? AutoReadDialog)
+            ?.upAutoReadSpeed()
+    }
+
     override fun openSourceEditActivity() {
         ReadBook.bookSource?.let {
             sourceEditActivity.launch {
@@ -3397,7 +3406,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onMenuShow() {
-        binding.readView.autoPager.pause()
+        binding.readView.autoPager.onMenuShow()
         updateReadAloudFloatBar(menuShowing = true)
     }
 

@@ -160,6 +160,7 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
             readView.isAbortAnim = false
             return
         }
+        readView.autoPager.onManualScrollPrev()
         if (noAnim) {
             curPage.scroll(calcPrevPageOffset())
             return

@@ -74,22 +74,35 @@ class AutoReadDialog : BaseDialogFragment(R.layout.dialog_auto_read) {
         initEvent()
     }
 
-    private fun initData() {
-        val speed = if (ReadBookConfig.autoReadSpeed < 1) 1 else ReadBookConfig.autoReadSpeed
+    override fun onResume() {
+        super.onResume()
+        upAutoReadSpeed()
+    }
+
+    fun upAutoReadSpeed() {
+        if (!isAdded || view == null) return
+        val speed = ReadBookConfig.autoReadSpeed.coerceIn(1, 120)
         binding.tvReadSpeed.text = String.format(Locale.ROOT, "%ds", speed)
-        binding.seekAutoRead.progress = speed
+        if (binding.seekAutoRead.progress != speed) {
+            binding.seekAutoRead.progress = speed
+        }
+    }
+
+    private fun initData() {
+        upAutoReadSpeed()
     }
 
     private fun initOnChange() {
         binding.seekAutoRead.setOnSeekBarChangeListener(object : SeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                val speed = if (progress < 1) 1 else progress
+                val speed = progress.coerceIn(1, 120)
                 binding.tvReadSpeed.text = String.format(Locale.ROOT, "%ds", speed)
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
-                ReadBookConfig.autoReadSpeed =
-                    if (binding.seekAutoRead.progress < 1) 1 else binding.seekAutoRead.progress
+                val speed = binding.seekAutoRead.progress.coerceIn(1, 120)
+                ReadBookConfig.autoReadSpeed = speed
+                callBack?.upAutoPageSpeed(speed)
                 upTtsSpeechRate()
             }
         })
@@ -127,5 +140,6 @@ class AutoReadDialog : BaseDialogFragment(R.layout.dialog_auto_read) {
         fun showMenuBar()
         fun openChapterList()
         fun autoPageStop()
+        fun upAutoPageSpeed(speed: Int)
     }
 }
