@@ -334,6 +334,7 @@ class QualityUi(
         }
         initTypography()
         addHazeVeils()
+        pager.subtitleFadeMaskProvider = subtitleFadeMask
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
         pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
         // 章名已搬进封面页，随封面页整体滑动，无需手动做 translationX 跟随
@@ -341,6 +342,7 @@ class QualityUi(
         pager.onPageChanged = { showingList ->
             val anchorChanged = showingSubtitleList != showingList
             showingSubtitleList = showingList
+            pager.invalidateSubtitleFade()
             applyChapterVisibility()
             // 气泡随封面页一起左右滑出，不必手动 GONE：GONE 会让圆顶锚点退化到页顶，
             // 翻页时圆与字幕上下弹一次；只压制文本刷新，切回封面页再刷新文字
@@ -353,6 +355,7 @@ class QualityUi(
                 }
                 if (anchorChanged) {
                     applyPagerBottom(true)
+                    applyCoverPageBottomCompensation(showingList)
                     applySubtitleBottomScrim()
                     cachedGeomSignature = null
                     forceLayoutRoot()
@@ -367,6 +370,18 @@ class QualityUi(
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         binding.qualityBottom.doOnLayout { applySubtitleBottomScrim() }
+        // 圆形页 pager 底边挂 quality_bottom 顶边；底栏隐藏用 INVISIBLE 仍占位、top 不变，
+        // 故即便已切到字幕页并隐藏底栏，top − pager.top 仍是圆形页此刻的真实高度
+        pager.circularPageHeightProvider = {
+            if (quality) (binding.qualityBottom.top - binding.playerPager.top).coerceAtLeast(0) else 0
+        }
+        binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            pager.onAnchorGeometryChanged()
+            pager.invalidateSubtitleFade()
+            if (quality && showingSubtitleList && binding.qualityBottom.height > 0) {
+                applyCoverPageBottomCompensation(true)
+            }
+        }
         applyQualityMode(false)
     }
 
@@ -438,67 +453,34 @@ class QualityUi(
         applySubtitleBottomScrim()
     }
 
-    /**
-     * 仅完整字幕页：底栏自身带遮挡背景，内容是「后方实时背景」的采样合成
-     * （模糊封面 centerCrop → tint α0.38 → surface α0.52，与 QualityBackdrop 同口径），
-     * 再自上而下渐变 alpha：上边缘透明隐约透字，下边缘实色挡住字幕。
-     * 作为 qualityBottom 自身背景，天然随 translationY / alpha 一起下移淡出；
-     * 面板消失一半时，留下的下半部分仍是真背景色而不是固定 surface 色，露出部分就是真背景与字幕。
-     * 圆形页不设背景。
-     */
+    /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager 的整列表渐变遮罩同步驱动。 */
     private fun applySubtitleBottomScrim() {
-        if (!quality || !showingSubtitleList) {
-            binding.qualityBottom.background = null
-            return
-        }
-        val c = colors
-        val src = (binding.qualityBgBlur.drawable as? BitmapDrawable)?.bitmap
-        val panelW = binding.qualityBottom.width.takeIf { it > 0 } ?: rootWidth()
-        val panelH = binding.qualityBottom.height.takeIf { it > 0 } ?: dp(180f)
-        val rootW = (binding.root as? View)?.width?.takeIf { it > 0 } ?: panelW
-        val rootH = (binding.root as? View)?.height?.takeIf { it > 0 } ?: panelH
-        if (src == null || src.isRecycled || c == null || panelW <= 0 || panelH <= 0) {
-            // 封面未就绪时退回 surface 渐变，加载完 setCover 会重建
-            val s = c?.surface ?: 0xFF191C20.toInt()
-            binding.qualityBottom.background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                listOf(0f, 0.10f, 0.45f, 0.92f).map { withAlpha(s, it) }.toIntArray(),
-            )
-            return
-        }
-        // 与 quality_bg_blur 的 centerCrop 对齐，取底栏所在屏幕区域对应的源矩形
-        val scale = max(rootW.toFloat() / src.width, rootH.toFloat() / src.height)
-        val dx = (rootW - src.width * scale) / 2f
-        val dy = (rootH - src.height * scale) / 2f
-        val panelTop = binding.qualityBottom.top.toFloat() + binding.qualityBottom.translationY
-        val sx = ((0f - dx) / scale).coerceIn(0f, src.width - 1f)
-        val sy = ((panelTop - dy) / scale).coerceIn(0f, src.height - 1f)
-        val sw = (panelW / scale).coerceIn(1f, src.width - sx)
-        val sh = (panelH / scale).coerceIn(1f, src.height - sy)
-        val srcRect = Rect(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
-        // 先降采样到极小的位图再放大，模拟 48dp 强模糊，得到连续的真背景色
-        val tiny = Bitmap.createBitmap(16, 8, Bitmap.Config.ARGB_8888)
-        val tinyCanvas = Canvas(tiny)
-        tinyCanvas.drawBitmap(src, srcRect, Rect(0, 0, tiny.width, tiny.height), null)
-        val out = Bitmap.createBitmap(panelW, panelH, Bitmap.Config.ARGB_8888)
-        val outCanvas = Canvas(out)
-        val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
-        outCanvas.drawBitmap(tiny, null, Rect(0, 0, panelW, panelH), blurPaint)
-        // 与 QualityBackdrop.setTransitionProgress(1f) 一致的 tint / surface 叠加
-        outCanvas.drawColor(withAlpha(c.tint, 0.38f))
-        outCanvas.drawColor(withAlpha(c.surface, 0.52f))
-        // 自上而下渐变 alpha：上透明、下不透明，DST_IN 保留底色
-        val maskPaint = Paint().apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            shader = LinearGradient(
-                0f, 0f, 0f, panelH.toFloat(),
-                intArrayOf(0x00000000.toInt(), 0xFFFFFFFF.toInt()),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
+        binding.qualityBottom.background = null
+    }
+
+    private val tmpLocList = IntArray(2)
+    private val tmpLocBottom = IntArray(2)
+
+    /**
+     * 逐帧读取底部面板实时 alpha 与屏幕位置：隐藏面板动画期间两者同步变化，
+     * 字幕遮罩随面板一起移动并减弱，无需额外同步动画。
+     */
+    private val subtitleFadeMask: (View) -> SubtitleFadeMask? = { list ->
+        val bottom = binding.qualityBottom
+        val panelH = bottom.height
+        if (!quality || !showingSubtitleList || panelH <= 0 || bottom.alpha <= 0f ||
+            bottom.visibility != View.VISIBLE
+        ) {
+            null
+        } else {
+            list.getLocationInWindow(tmpLocList)
+            bottom.getLocationInWindow(tmpLocBottom)
+            SubtitleFadeMask(
+                top = (tmpLocBottom[1] - tmpLocList[1]).toFloat(),
+                height = panelH.toFloat(),
+                alpha = bottom.alpha,
             )
         }
-        outCanvas.drawRect(0f, 0f, panelW.toFloat(), panelH.toFloat(), maskPaint)
-        binding.qualityBottom.background = BitmapDrawable(activity.resources, out)
     }
 
     fun applyQualityMode(animate: Boolean) {
@@ -529,6 +511,10 @@ class QualityUi(
 
     fun isQuality(): Boolean = quality
 
+    /** 当前封面取色色板；取色尚未完成时回退到与取色一致的默认色板，供新 UI 弹窗取色。 */
+    fun currentPalette(): QualityColors =
+        colors ?: QualityScheme.build(QualityScheme.FALLBACK_SEED, AppConfig.isNightTheme)
+
     /** 播放模式切换后，新 UI 下把新模式矢量重新归一化；老 UI 由 Activity 直接 setImageResource。 */
     fun refreshPlayModeIcon(resId: Int) {
         if (!quality) return
@@ -544,9 +530,6 @@ class QualityUi(
         coverOrigin = sourceOrigin
         backdrop.setCover(path, sourceOrigin)
         reloadColors()
-        // Glide 异步加载模糊封面，加载完成后按真背景重建字幕页底栏遮罩
-        binding.qualityBgBlur.post { applySubtitleBottomScrim() }
-        binding.qualityBgBlur.postDelayed({ applySubtitleBottomScrim() }, 300L)
     }
 
     fun onNightChanged() {
@@ -1229,6 +1212,7 @@ class QualityUi(
         binding.qualityBottom.translationY = 0f
         binding.qualityBottom.visibility = View.VISIBLE
         applySubtitleBottomScrim()
+        pager.invalidateSubtitleFade()
         binding.tvSubTitle.translationX = 0f
         (binding.playerPager.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
             if (lp.bottomMargin != 0) {
@@ -1416,11 +1400,26 @@ class QualityUi(
 
     companion object {
         private const val ENTRY_SUBTITLE_FREEZE_MS = 320L
+        /** 对齐 MD3 ReadAloudPlayerScreen.BOTTOM_BAR_RESTORE_DELAY_MILLIS。 */
+        private const val BOTTOM_BAR_RESTORE_DELAY_MS = 650L
         /** 横竖屏一致：逐行降到 1+0，再不行全藏、圆居中。 */
         private val SUBTITLE_PLANS = listOf(
             SubtitlePlan(3, 3), SubtitlePlan(3, 2), SubtitlePlan(3, 1),
             SubtitlePlan(3, 0), SubtitlePlan(2, 0), SubtitlePlan(1, 0),
         )
+    }
+
+    /**
+     * 完整字幕页把共享 pager 撑到底部时，用圆形页根布局的底部 margin 抵消多出的面板高度，
+     * 让圆形页在滑出/滑回过程中保持原有效高度，避免章节名与字幕块重排。
+     */
+    private fun applyCoverPageBottomCompensation(showingList: Boolean) {
+        val root = pager.coverBinding.root
+        val lp = root.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val target = if (showingList) binding.qualityBottom.height.coerceAtLeast(0) else 0
+        if (lp.bottomMargin == target) return
+        lp.bottomMargin = target
+        root.layoutParams = lp
     }
 
     private fun applyPagerBottom(qualityMode: Boolean) {
@@ -1584,6 +1583,12 @@ class QualityUi(
         showSubtitleApplied = null
         appliedSubtitlePlan = null
         cachedGeomSignature = null
+        val root = pager.coverBinding.root
+        val lp = root.layoutParams as? ViewGroup.MarginLayoutParams
+        if (lp != null && lp.bottomMargin != 0) {
+            lp.bottomMargin = 0
+            root.layoutParams = lp
+        }
     }
 
     private fun computeGeom(): Pair<CoverGeom, SubtitlePlan>? {
@@ -2026,7 +2031,7 @@ class QualityUi(
         return am?.isEnabled == true && am.isTouchExplorationEnabled
     }
 
-    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
+    /** MD3 ReadAloudPlayerScreen：用户停止滑动 650ms 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
         bottomHidden = false
@@ -2050,7 +2055,7 @@ class QualityUi(
             bottomHidden = true
             animateBottomBar(visible = false)
         }
-        bottomHandler.postDelayed(restoreBottom, 1200L)
+        bottomHandler.postDelayed(restoreBottom, BOTTOM_BAR_RESTORE_DELAY_MS)
     }
 
     private fun animateBottomBar(visible: Boolean) {
@@ -2072,6 +2077,7 @@ class QualityUi(
                 v.alpha = fromA + (toA - fromA) * t
                 v.translationY = fromY + (toY - fromY) * t
                 bottomVeil?.alpha = v.alpha
+                pager.invalidateSubtitleFade()
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {

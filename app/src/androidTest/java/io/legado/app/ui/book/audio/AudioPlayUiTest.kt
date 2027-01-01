@@ -17,7 +17,7 @@ import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
-import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -105,10 +105,11 @@ class AudioPlayUiTest {
                 onView(withId(R.id.tv_timer)).check(matches(isCompletelyDisplayed()))
                 scenario.screenshot("audio-speed-normal")
                 onView(withId(R.id.tv_speed)).perform(click())
-                onView(withId(R.id.tv_seek_value)).inRoot(isPlatformPopup())
+                // 质感视效下倍速弹窗已改为底部 BottomSheetDialog，不再是旧的 PopupWindow。
+                onView(withId(R.id.speed_value)).inRoot(isDialog())
                     .check(matches(withText("%.1fX".format(1f))))
                 scenario.screenshot("audio-speed-popup")
-                onView(withId(R.id.seek_bar)).inRoot(isPlatformPopup()).perform(click())
+                onView(withId(R.id.speed_slider)).inRoot(isDialog()).perform(click())
                 pressBack()
                 val selected = AudioPlayService.playSpeed
                 assertTrue("The slider must change the speed", selected > 1f)
