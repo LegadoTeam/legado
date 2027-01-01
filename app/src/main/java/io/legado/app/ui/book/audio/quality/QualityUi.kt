@@ -334,7 +334,7 @@ class QualityUi(
         }
         initTypography()
         addHazeVeils()
-        pager.subtitleRowFade = subtitleRowFade
+        pager.subtitleFadeMaskProvider = subtitleFadeMask
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
         pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
         // 章名已搬进封面页，随封面页整体滑动，无需手动做 translationX 跟随
@@ -342,6 +342,7 @@ class QualityUi(
         pager.onPageChanged = { showingList ->
             val anchorChanged = showingSubtitleList != showingList
             showingSubtitleList = showingList
+            pager.invalidateSubtitleFade()
             applyChapterVisibility()
             // 气泡随封面页一起左右滑出，不必手动 GONE：GONE 会让圆顶锚点退化到页顶，
             // 翻页时圆与字幕上下弹一次；只压制文本刷新，切回封面页再刷新文字
@@ -375,6 +376,7 @@ class QualityUi(
         }
         binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             pager.onAnchorGeometryChanged()
+            pager.invalidateSubtitleFade()
         }
         applyQualityMode(false)
     }
@@ -447,41 +449,33 @@ class QualityUi(
         applySubtitleBottomScrim()
     }
 
-    /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager.subtitleRowFade 同步驱动。 */
+    /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager 的整列表渐变遮罩同步驱动。 */
     private fun applySubtitleBottomScrim() {
         binding.qualityBottom.background = null
     }
 
-    /** 与 b180ff9 相同的五段 α 曲线（位置 0/8%/33%/67%/100%，α 0/0.25/0.58/0.83/0.90）。 */
-    private fun subtitleScrimAlpha(t: Float): Float {
-        val x = t.coerceIn(0f, 1f)
-        return when {
-            x <= 0.08f -> 0.25f * (x / 0.08f)
-            x <= 0.33f -> 0.25f + 0.33f * ((x - 0.08f) / 0.25f)
-            x <= 0.67f -> 0.58f + 0.25f * ((x - 0.33f) / 0.34f)
-            else -> 0.83f + 0.07f * ((x - 0.67f) / 0.33f)
-        }
-    }
-
-    private val tmpLocChild = IntArray(2)
+    private val tmpLocList = IntArray(2)
     private val tmpLocBottom = IntArray(2)
 
     /**
      * 逐帧读取底部面板实时 alpha 与屏幕位置：隐藏面板动画期间两者同步变化，
-     * 字幕淡出随面板一起减弱并完全复现，无需额外同步动画。
+     * 字幕遮罩随面板一起移动并减弱，无需额外同步动画。
      */
-    private val subtitleRowFade: (View) -> Float = { child ->
+    private val subtitleFadeMask: (View) -> SubtitleFadeMask? = { list ->
         val bottom = binding.qualityBottom
         val panelH = bottom.height
         if (!quality || !showingSubtitleList || panelH <= 0 || bottom.alpha <= 0f ||
             bottom.visibility != View.VISIBLE
         ) {
-            1f
+            null
         } else {
-            child.getLocationInWindow(tmpLocChild)
+            list.getLocationInWindow(tmpLocList)
             bottom.getLocationInWindow(tmpLocBottom)
-            val relY = (tmpLocChild[1] + child.height / 2f) - tmpLocBottom[1]
-            1f - bottom.alpha * subtitleScrimAlpha(relY / panelH)
+            SubtitleFadeMask(
+                top = (tmpLocBottom[1] - tmpLocList[1]).toFloat(),
+                height = panelH.toFloat(),
+                alpha = bottom.alpha,
+            )
         }
     }
 
@@ -1214,6 +1208,7 @@ class QualityUi(
         binding.qualityBottom.translationY = 0f
         binding.qualityBottom.visibility = View.VISIBLE
         applySubtitleBottomScrim()
+        pager.invalidateSubtitleFade()
         binding.tvSubTitle.translationX = 0f
         (binding.playerPager.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
             if (lp.bottomMargin != 0) {
@@ -2059,6 +2054,7 @@ class QualityUi(
                 v.alpha = fromA + (toA - fromA) * t
                 v.translationY = fromY + (toY - fromY) * t
                 bottomVeil?.alpha = v.alpha
+                pager.invalidateSubtitleFade()
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {

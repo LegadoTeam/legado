@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
 import io.legado.app.ui.book.audio.quality.QualityColors
+import io.legado.app.ui.book.audio.quality.SubtitleFadeMask
 import io.legado.app.databinding.ItemAudioSubtitleBinding
 import io.legado.app.databinding.ViewAudioCoverPageBinding
 import io.legado.app.databinding.ViewAudioSubtitlePageBinding
@@ -211,23 +212,18 @@ class AudioSubtitlePager(
                 }
             })
         }
-        pager.viewTreeObserver.addOnPreDrawListener {
-            applySubtitleRowFade()
-            true
-        }
+        subtitleBinding.rvSubtitleList.fadeMaskProvider = { rv -> subtitleFadeMaskProvider?.invoke(rv) }
     }
 
-    /** 质感模式完整字幕页：由 QualityUi 设置的逐行淡出系数；null 时全部恢复不透明。 */
-    var subtitleRowFade: ((View) -> Float)? = null
-
-    private fun applySubtitleRowFade() {
-        val fade = subtitleRowFade
-        val rv = subtitleBinding.rvSubtitleList
-        for (i in 0 until rv.childCount) {
-            val child = rv.getChildAt(i) ?: continue
-            val a = fade?.invoke(child) ?: 1f
-            if (child.alpha != a) child.alpha = a
+    /** 质感模式完整字幕页的底部连续渐变遮罩；由 QualityUi 提供面板位置、高度与 alpha。 */
+    var subtitleFadeMaskProvider: ((View) -> SubtitleFadeMask?)? = null
+        set(value) {
+            field = value
+            subtitleBinding.rvSubtitleList.invalidate()
         }
+
+    fun invalidateSubtitleFade() {
+        subtitleBinding.rvSubtitleList.invalidate()
     }
 
     /**
