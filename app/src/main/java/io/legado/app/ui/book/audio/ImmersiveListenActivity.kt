@@ -1042,6 +1042,7 @@ class ImmersiveListenActivity :
                 anchorDisplay,
                 scrollToActive = lyricSnapPending,
                 showHighlight = running,
+                smoothOnAutoChange = running && !lyricSnapPending,
             )
         }
         val percent = paragraphPercent(barAnchor)

@@ -294,7 +294,12 @@ class AudioSubtitlePager(
      * @param index 当前应当停留/定位的字幕行（显示下标）；
      * @param showHighlight 是否点亮高亮。停止态仍锚定到目标行，但不点亮任何一行。
      */
-    fun setActiveIndex(index: Int, scrollToActive: Boolean = false, showHighlight: Boolean = true) {
+    fun setActiveIndex(
+        index: Int,
+        scrollToActive: Boolean = false,
+        showHighlight: Boolean = true,
+        smoothOnAutoChange: Boolean = false,
+    ) {
         // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
         if (chapterSwitching) return
         if (index in lines.indices) scrollAnchorIndex = index
@@ -310,7 +315,7 @@ class AudioSubtitlePager(
         val blankRow = lines[index].isBlank()
         val targetHighlight = if (showHighlight && !entryRow && !blankRow) index else -1
         if (targetHighlight == activeIndex && targetHighlight != -1 && !scrollToActive) {
-            scrollIfRequested(scrollToActive)
+            scrollIfRequested(scrollToActive, smoothOnAutoChange)
             return
         }
         if (targetHighlight !in lines.indices) {
@@ -332,15 +337,15 @@ class AudioSubtitlePager(
             // 布局还没跑完时上面这次对齐拿不到可靠位置，等这一轮布局结束后再精确对齐一次
             subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
         }
-        scrollIfRequested(scrollToActive)
+        scrollIfRequested(scrollToActive, smoothOnAutoChange)
         notifyQualitySubtitle()
     }
 
-    private fun scrollIfRequested(scrollToActive: Boolean) {
+    private fun scrollIfRequested(scrollToActive: Boolean, smoothOnAutoChange: Boolean) {
         val idle = !userInteracting &&
             SystemClock.uptimeMillis() - lastUserTouchAt >= IDLE_RETURN_MS
         if (scrollToActive || (isShowingSubtitleList && idle)) {
-            scrollToActive(smooth = scrollToActive)
+            scrollToActive(smooth = scrollToActive || smoothOnAutoChange)
         }
     }
 

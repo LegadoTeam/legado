@@ -685,7 +685,10 @@ class AudioPlayActivity :
 
     override fun upLyricP(position: Int) {
         lyricViewX.updateTime(position.toLong(), false)
-        subtitlePager.setActiveIndex(activeLyricIndex(position.toLong()))
+        subtitlePager.setActiveIndex(
+            activeLyricIndex(position.toLong()),
+            smoothOnAutoChange = AudioPlay.status == Status.PLAY && !adjustProgress,
+        )
     }
 
     /** 先错位再归位，绕过 LyricViewX「行号未变则跳过」的刷新判断。 */
