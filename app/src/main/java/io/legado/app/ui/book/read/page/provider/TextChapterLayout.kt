@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.page.provider
 
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.text.Layout
 import android.text.SpannableString
@@ -63,8 +64,6 @@ import io.legado.app.ui.book.read.page.provider.ChapterProvider.srcReplaceChar
 import io.legado.app.ui.book.read.page.provider.ChapterProvider.srcReplacementChar
 import io.legado.app.utils.StringUtils
 import androidx.core.text.parseAsHtml
-import androidx.core.util.component1
-import androidx.core.util.component2
 import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_CHAR
 import io.legado.app.help.TextViewTagHandler.Companion.HR_PLACE_STR
@@ -72,6 +71,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.paramPattern
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.paragraph.ParagraphItems
+import io.legado.app.ui.book.read.page.entities.column.parseImageReviewOption
 import io.legado.app.ui.book.read.page.provider.ChapterProvider.reviewChar
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -356,19 +356,17 @@ class TextChapterLayout(
                         if (widthValue.endsWith("%")) {
                             widthValue.dropLast(1).toIntOrNull()?.let { percentage ->
                                 val imgWidth = visibleWidth * percentage / 100
-                                val (sizeHeight, sizeWidth) = imgSize
-                                imgSize = Size(imgWidth, sizeHeight * imgWidth / sizeWidth)
+                                imgSize = scaleImageToWidth(imgSize, imgWidth)
                             }
                         } else {
                             widthValue.toIntOrNull()?.let { width ->
-                                val (sizeHeight, sizeWidth) = imgSize
-                                imgSize = Size(width, sizeHeight * width / sizeWidth)
+                                imgSize = scaleImageToWidth(imgSize, width)
                             }
                         }
                     }
                 }
                 if (style == null) {
-                    style = if (imgSize.width < 80 && imgSize.height < 80) {
+                    style = if (shouldAutoInlineImage(imgSize.width, imgSize.height, titlePaintTextHeight)) {
                         "text"
                     } else {
                         imageStyle
@@ -546,19 +544,17 @@ class TextChapterLayout(
                                 if (width.endsWith("%")) {
                                     width.dropLast(1).toIntOrNull()?.let { percentage ->
                                         val imgWidth = visibleWidth * percentage / 100
-                                        val (sizeHeight, sizeWidth) = imgSize
-                                        imgSize = Size(imgWidth, sizeHeight * imgWidth / sizeWidth)
+                                        imgSize = scaleImageToWidth(imgSize, imgWidth)
                                     }
                                 } else {
                                     width.toIntOrNull()?.let { width ->
-                                        val (sizeHeight, sizeWidth) = imgSize
-                                        imgSize = Size(width, sizeHeight * width / sizeWidth)
+                                        imgSize = scaleImageToWidth(imgSize, width)
                                     }
                                 }
                             }
                         }
                         if (style == null) {
-                            style = if (imgSize.width < 80 && imgSize.height < 80) {
+                            style = if (shouldAutoInlineImage(imgSize.width, imgSize.height, contentPaintTextHeight)) {
                                 "text"
                             } else {
                                 imageStyle
@@ -902,18 +898,16 @@ class TextChapterLayout(
                             if (width.endsWith("%")) {
                                 width.dropLast(1).toIntOrNull()?.let { percentage ->
                                     val imgWidth = visibleWidth * percentage / 100
-                                    val (sizeHeight, sizeWidth) = imgSize
-                                    imgSize = Size(imgWidth, sizeHeight * imgWidth / sizeWidth)
+                                    imgSize = scaleImageToWidth(imgSize, imgWidth)
                                 }
                             } else {
                                 width.toIntOrNull()?.let { width ->
-                                    val (sizeHeight, sizeWidth) = imgSize
-                                    imgSize = Size(width, sizeHeight * width / sizeWidth)
+                                    imgSize = scaleImageToWidth(imgSize, width)
                                 }
                             }
                         }
                         if (iStyle == null) {
-                            iStyle = if (imgSize.width < 80 && imgSize.height < 80) {
+                            iStyle = if (shouldAutoInlineImage(imgSize.width, imgSize.height, contentPaintTextHeight)) {
                                 "text"
                             } else {
                                 imageStyle
@@ -1195,6 +1189,17 @@ class TextChapterLayout(
         compressor?.beginParagraph(text, widthsArray, punctuationCompressMode, metricOverrides)
         val (leftInset, rightInset) = highlightLineInsets(chapterStart, chapterStart + text.length)
         val availableLineWidth = (visibleWidth - leftInset - rightInset).coerceAtLeast(1)
+        val inlineImageWidths = resolveInlineImageSlotWidths(
+            book = book,
+            text = text,
+            widthsArray = widthsArray,
+            textHeight = textHeight,
+            availableLineWidth = availableLineWidth,
+            isTitle = isTitle,
+            isFirstLine = isFirstLine,
+            srcList = srcList,
+            clickList = clickList,
+        )
         for (index in text.indices) {
             highlightSpacing[chapterStart + index]?.let { inset ->
                 widthsArray[index] = inset.contentWidth ?: widthsArray[index]
@@ -1206,6 +1211,7 @@ class TextChapterLayout(
             highlightSpacing[chapterStart + index]?.let { widthsArray[index] += it.before + it.after }
         }
         val measuredText = highlightSpacing.withSpans(text, chapterStart)
+            .let { if (useZhLayout) it else applyInlineImageWidthSpans(it, inlineImageWidths, widthsArray) }
         val usesRightTitleReviewInset =
             isTitle && rightTitleMayHaveReview && !emptyContent && !isVolumeTitle &&
             imageStyle?.uppercase() != Book.imgStyleSingle &&
@@ -1897,6 +1903,187 @@ class TextChapterLayout(
         return code == 8203 || code == 8204 || code == 8288
     }
 
+    private fun scaleImageToWidth(imgSize: Size, targetWidth: Int): Size {
+        val (scaledWidth, scaledHeight) = scaleImageDimensionsToWidth(
+            imgSize.width,
+            imgSize.height,
+            targetWidth,
+        )
+        return Size(scaledWidth, scaledHeight)
+    }
+
+    private suspend fun resolveInlineImageSlotWidths(
+        book: Book,
+        text: String,
+        widthsArray: FloatArray,
+        textHeight: Float,
+        availableLineWidth: Int,
+        isTitle: Boolean,
+        isFirstLine: Boolean,
+        srcList: LinkedList<String>?,
+        clickList: LinkedList<String?>?,
+    ): Map<Int, Float> {
+        if (srcList.isNullOrEmpty()) return emptyMap()
+        if (text.indexOf(srcReplaceChar) < 0 && text.indexOf(reviewChar) < 0) return emptyMap()
+        val srcIterator = srcList.iterator()
+        val clickIterator = clickList?.iterator()
+        val indentWidth = if (!isTitle && isFirstLine) {
+            paragraphIndent.length * indentCharWidth
+        } else {
+            0f
+        }
+        val maxFirstLineWidth = (availableLineWidth - indentWidth).coerceAtLeast(1f)
+        val resolved = linkedMapOf<Int, Float>()
+        for (index in text.indices) {
+            val ch = text[index]
+            if (ch != srcReplaceChar && ch != reviewChar) continue
+            if (!srcIterator.hasNext()) break
+            val src = srcIterator.next()
+            val click = if (clickIterator != null && clickIterator.hasNext()) {
+                clickIterator.next()
+            } else {
+                null
+            }
+            if (ch != srcReplaceChar || parseImageReviewOption(src, click) != null) {
+                continue
+            }
+            var imgSize = ImageProvider.getImageSize(book, src, ReadBook.bookSource)
+            var explicitTextStyle = false
+            val urlMatcher = paramPattern.matcher(src)
+            if (urlMatcher.find()) {
+                val urlOptionStr = src.substring(urlMatcher.end())
+                GSON.fromJsonObject<Map<String, String>>(urlOptionStr).getOrNull()?.let { map ->
+                    explicitTextStyle = map["style"] == "text"
+                    map["width"]?.let { widthValue ->
+                        if (widthValue.endsWith("%")) {
+                            widthValue.dropLast(1).toIntOrNull()?.let { percentage ->
+                                val imgWidth = visibleWidth * percentage / 100
+                                imgSize = scaleImageToWidth(imgSize, imgWidth)
+                            }
+                        } else {
+                            widthValue.toIntOrNull()?.let { width ->
+                                imgSize = scaleImageToWidth(imgSize, width)
+                            }
+                        }
+                    }
+                }
+            }
+            val maxSlotWidth = if (index == paragraphIndent.length && !isTitle && isFirstLine) {
+                maxFirstLineWidth
+            } else {
+                availableLineWidth.toFloat()
+            }
+            val slotWidth = calculateInlineImageSlotWidth(
+                imgWidth = imgSize.width,
+                imgHeight = imgSize.height,
+                defaultGlyphWidth = widthsArray[index],
+                lineTextHeight = textHeight,
+                maxLineWidth = maxSlotWidth,
+                explicitTextStyle = explicitTextStyle,
+            )
+            widthsArray[index] = slotWidth
+            resolved[index] = slotWidth
+        }
+        return resolved
+    }
+
+    private fun applyInlineImageWidthSpans(
+        measuredText: CharSequence,
+        inlineImageWidths: Map<Int, Float>,
+        widthsArray: FloatArray,
+    ): CharSequence {
+        if (inlineImageWidths.isEmpty()) return measuredText
+        return SpannableString(measuredText).apply {
+            inlineImageWidths.keys.forEach { index ->
+                if (index !in 0 until length) return@forEach
+                getSpans(index, index + 1, ReplacementSpan::class.java).forEach(::removeSpan)
+                setSpan(
+                    InlineImageWidthSpan(widthsArray[index]),
+                    index,
+                    index + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+    }
+
+    private class InlineImageWidthSpan(private val widthPx: Float) : ReplacementSpan() {
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?,
+        ): Int {
+            if (fm != null) {
+                paint.getFontMetricsInt(fm)
+            }
+            return ceil(widthPx).toInt().coerceAtLeast(1)
+        }
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint,
+        ) = Unit
+    }
+
+}
+
+internal const val MAX_AUTO_INLINE_HEIGHT_RATIO = 1.35f
+
+internal fun scaleImageDimensionsToWidth(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    targetWidth: Int,
+): Pair<Int, Int> {
+    if (sourceWidth <= 0 || sourceHeight <= 0 || targetWidth <= 0) {
+        return sourceWidth to sourceHeight
+    }
+    val scaledHeight = (sourceHeight.toLong() * targetWidth / sourceWidth)
+        .toInt()
+        .coerceAtLeast(1)
+    return targetWidth to scaledHeight
+}
+
+internal fun shouldAutoInlineImage(
+    imgWidth: Int,
+    imgHeight: Int,
+    lineTextHeight: Float,
+): Boolean {
+    if (imgWidth !in 1 until 80 || imgHeight !in 1 until 80) return false
+    if (lineTextHeight > 0f && imgHeight > lineTextHeight * MAX_AUTO_INLINE_HEIGHT_RATIO) {
+        return false
+    }
+    return true
+}
+
+internal fun calculateInlineImageSlotWidth(
+    imgWidth: Int,
+    imgHeight: Int,
+    defaultGlyphWidth: Float,
+    lineTextHeight: Float,
+    maxLineWidth: Float,
+    explicitTextStyle: Boolean = false,
+): Float {
+    val safeMaxWidth = maxLineWidth.coerceAtLeast(1f)
+    val fallbackWidth = defaultGlyphWidth.coerceIn(1f, safeMaxWidth)
+    if (imgWidth <= 0 || imgHeight <= 0) return fallbackWidth
+    val maxInlineHeight = when {
+        lineTextHeight <= 0f -> imgHeight.toFloat()
+        explicitTextStyle && imgWidth <= imgHeight -> minOf(defaultGlyphWidth, lineTextHeight)
+            .takeIf { it > 0f } ?: lineTextHeight
+        else -> lineTextHeight * MAX_AUTO_INLINE_HEIGHT_RATIO
+    }
+    val targetHeight = minOf(imgHeight.toFloat(), maxInlineHeight)
+    val desiredWidth = imgWidth.toFloat() * (targetHeight / imgHeight.toFloat())
+    return desiredWidth.coerceIn(1f, safeMaxWidth)
 }
 
 /**

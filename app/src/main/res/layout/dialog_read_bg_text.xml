@@ -298,6 +298,28 @@
             android:tooltipText="@string/delete"
             tools:ignore="UnusedAttribute" />
 
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1" />
+
+        <io.legado.app.ui.widget.text.StrokeTextView
+            android:id="@+id/tv_svg_scale"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp"
+            android:layout_marginRight="6dp"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:paddingLeft="10dp"
+            android:paddingTop="6dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="6dp"
+            android:singleLine="true"
+            android:text="@string/svg_scale_title"
+            android:textSize="14sp"
+            app:isBottomBackground="true" />
+
     </LinearLayout>
 
     <TextView

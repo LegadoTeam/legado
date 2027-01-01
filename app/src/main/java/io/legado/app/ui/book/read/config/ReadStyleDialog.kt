@@ -23,6 +23,7 @@ import io.legado.app.lib.eink.IReaderPageTurnEffect
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
+import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.font.FontSelectDialog
@@ -188,7 +189,11 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
         val oldIndex = ReadBookConfig.styleSelect
         if (index != oldIndex) {
             val oldPageAnim = ReadBook.pageAnim()
+            val oldSvgScale = ReadBookConfig.svgScale
             ReadBookConfig.styleSelect = index
+            if (ReadBookConfig.svgScale != oldSvgScale) {
+                ImageProvider.clear()
+            }
             if (ReadBook.pageAnim() != oldPageAnim) callBack?.upPageAnim()
             upView()
             styleAdapter.notifyItemChanged(oldIndex)
