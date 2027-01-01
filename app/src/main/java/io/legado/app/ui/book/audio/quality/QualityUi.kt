@@ -334,6 +334,7 @@ class QualityUi(
         }
         initTypography()
         addHazeVeils()
+        pager.subtitleRowFade = subtitleRowFade
         pager.onQualitySubtitle = { cur, next -> setSubtitleLines(cur, next) }
         pager.onSubtitleUserScroll = { onSubtitleUserScroll() }
         // 章名已搬进封面页，随封面页整体滑动，无需手动做 translationX 跟随
@@ -438,67 +439,42 @@ class QualityUi(
         applySubtitleBottomScrim()
     }
 
-    /**
-     * 仅完整字幕页：底栏自身带遮挡背景，内容是「后方实时背景」的采样合成
-     * （模糊封面 centerCrop → tint α0.38 → surface α0.52，与 QualityBackdrop 同口径），
-     * 再自上而下渐变 alpha：上边缘透明隐约透字，下边缘实色挡住字幕。
-     * 作为 qualityBottom 自身背景，天然随 translationY / alpha 一起下移淡出；
-     * 面板消失一半时，留下的下半部分仍是真背景色而不是固定 surface 色，露出部分就是真背景与字幕。
-     * 圆形页不设背景。
-     */
+    /** 路径 B：盖板完全透明，不做二次模糊/降采样/着色；字幕淡出由 pager.subtitleRowFade 同步驱动。 */
     private fun applySubtitleBottomScrim() {
-        if (!quality || !showingSubtitleList) {
-            binding.qualityBottom.background = null
-            return
+        binding.qualityBottom.background = null
+    }
+
+    /** 与 b180ff9 相同的五段 α 曲线（位置 0/8%/33%/67%/100%，α 0/0.25/0.58/0.83/0.90）。 */
+    private fun subtitleScrimAlpha(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return when {
+            x <= 0.08f -> 0.25f * (x / 0.08f)
+            x <= 0.33f -> 0.25f + 0.33f * ((x - 0.08f) / 0.25f)
+            x <= 0.67f -> 0.58f + 0.25f * ((x - 0.33f) / 0.34f)
+            else -> 0.83f + 0.07f * ((x - 0.67f) / 0.33f)
         }
-        val c = colors
-        val src = (binding.qualityBgBlur.drawable as? BitmapDrawable)?.bitmap
-        val panelW = binding.qualityBottom.width.takeIf { it > 0 } ?: rootWidth()
-        val panelH = binding.qualityBottom.height.takeIf { it > 0 } ?: dp(180f)
-        val rootW = (binding.root as? View)?.width?.takeIf { it > 0 } ?: panelW
-        val rootH = (binding.root as? View)?.height?.takeIf { it > 0 } ?: panelH
-        if (src == null || src.isRecycled || c == null || panelW <= 0 || panelH <= 0) {
-            // 封面未就绪时退回 surface 渐变，加载完 setCover 会重建
-            val s = c?.surface ?: 0xFF191C20.toInt()
-            binding.qualityBottom.background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                listOf(0f, 0.10f, 0.45f, 0.92f).map { withAlpha(s, it) }.toIntArray(),
-            )
-            return
+    }
+
+    private val tmpLocChild = IntArray(2)
+    private val tmpLocBottom = IntArray(2)
+
+    /**
+     * 逐帧读取底部面板实时 alpha 与屏幕位置：隐藏面板动画期间两者同步变化，
+     * 字幕淡出随面板一起减弱并完全复现，无需额外同步动画。
+     */
+    private val subtitleRowFade: (View) -> Float = { child ->
+        val bottom = binding.qualityBottom
+        val panelH = bottom.height
+        if (!quality || !showingSubtitleList || panelH <= 0 || bottom.alpha <= 0f ||
+            bottom.visibility != View.VISIBLE
+        ) {
+            1f
+        } else {
+            child.getLocationInWindow(tmpLocChild)
+            bottom.getLocationInWindow(tmpLocBottom)
+            val relY = (tmpLocChild[1] + child.height / 2f) - tmpLocBottom[1]
+            1f - bottom.alpha * subtitleScrimAlpha(relY / panelH)
         }
-        // 与 quality_bg_blur 的 centerCrop 对齐，取底栏所在屏幕区域对应的源矩形
-        val scale = max(rootW.toFloat() / src.width, rootH.toFloat() / src.height)
-        val dx = (rootW - src.width * scale) / 2f
-        val dy = (rootH - src.height * scale) / 2f
-        val panelTop = binding.qualityBottom.top.toFloat() + binding.qualityBottom.translationY
-        val sx = ((0f - dx) / scale).coerceIn(0f, src.width - 1f)
-        val sy = ((panelTop - dy) / scale).coerceIn(0f, src.height - 1f)
-        val sw = (panelW / scale).coerceIn(1f, src.width - sx)
-        val sh = (panelH / scale).coerceIn(1f, src.height - sy)
-        val srcRect = Rect(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
-        // 先降采样到极小的位图再放大，模拟 48dp 强模糊，得到连续的真背景色
-        val tiny = Bitmap.createBitmap(16, 8, Bitmap.Config.ARGB_8888)
-        val tinyCanvas = Canvas(tiny)
-        tinyCanvas.drawBitmap(src, srcRect, Rect(0, 0, tiny.width, tiny.height), null)
-        val out = Bitmap.createBitmap(panelW, panelH, Bitmap.Config.ARGB_8888)
-        val outCanvas = Canvas(out)
-        val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
-        outCanvas.drawBitmap(tiny, null, Rect(0, 0, panelW, panelH), blurPaint)
-        // 与 QualityBackdrop.setTransitionProgress(1f) 一致的 tint / surface 叠加
-        outCanvas.drawColor(withAlpha(c.tint, 0.38f))
-        outCanvas.drawColor(withAlpha(c.surface, 0.52f))
-        // 自上而下渐变 alpha：上透明、下不透明，DST_IN 保留底色
-        val maskPaint = Paint().apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            shader = LinearGradient(
-                0f, 0f, 0f, panelH.toFloat(),
-                intArrayOf(0x00000000.toInt(), 0xFFFFFFFF.toInt()),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        }
-        outCanvas.drawRect(0f, 0f, panelW.toFloat(), panelH.toFloat(), maskPaint)
-        binding.qualityBottom.background = BitmapDrawable(activity.resources, out)
     }
 
     fun applyQualityMode(animate: Boolean) {
@@ -544,9 +520,6 @@ class QualityUi(
         coverOrigin = sourceOrigin
         backdrop.setCover(path, sourceOrigin)
         reloadColors()
-        // Glide 异步加载模糊封面，加载完成后按真背景重建字幕页底栏遮罩
-        binding.qualityBgBlur.post { applySubtitleBottomScrim() }
-        binding.qualityBgBlur.postDelayed({ applySubtitleBottomScrim() }, 300L)
     }
 
     fun onNightChanged() {
