@@ -119,6 +119,8 @@ class ImmersiveListenActivity :
     private var coverBorderFadeAnimator: ValueAnimator? = null
     private var coverBorderStartWidth = 0
     private var adjustProgress = false
+    /** 当前章没有真正正文（加载失败/占位/未生成）时锁住进度条：显示 0% 且不可点击拖动 */
+    private var progressLocked = false
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
     private val qualityUi by lazy { QualityUi(this, binding, subtitlePager) }
@@ -440,18 +442,25 @@ class ImmersiveListenActivity :
         binding.tvDurTime.text = "0%"
         binding.tvAllTime.text = "100%"
         qualityUi.syncFromOld()
+        binding.playerProgress.setOnTouchListener { _, _ -> progressLocked }
         binding.playerProgress.setOnSeekBarChangeListener(object : SeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (progressLocked) return
                 if (fromUser) binding.tvDurTime.text = "$progress%"
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
+                if (progressLocked) return
                 adjustProgress = true
                 dragStartProgress = seekBar.progress
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
                 adjustProgress = false
+                if (progressLocked) {
+                    resetLockedProgress()
+                    return
+                }
                 // 段落数超过 100 时多个段落回显同一百分比，没移动滑块就松手要保留原段
                 if (seekBar.progress == dragStartProgress) {
                     // 回显锚点与刷新进度共用 anchorParagraph；停止态当前段为 -1，不能参与百分比计算
@@ -499,13 +508,19 @@ class ImmersiveListenActivity :
             finish()
         }
         qualityUi.onSeekStart = {
-            adjustProgress = true
-            dragStartProgress = binding.qualityProgress.progress
+            if (!progressLocked) {
+                adjustProgress = true
+                dragStartProgress = binding.qualityProgress.progress
+            }
         }
-        qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = "$p%" }
+        qualityUi.onSeekChanged = { p ->
+            if (!progressLocked) binding.tvDurTime.text = "$p%"
+        }
         qualityUi.onSeekStop = { p ->
             adjustProgress = false
-            if (p == dragStartProgress) {
+            if (progressLocked) {
+                resetLockedProgress()
+            } else if (p == dragStartProgress) {
                 val anchor = anchorParagraph.takeIf { it in currentParagraphs.indices }
                 val percent = if (anchor != null) paragraphPercent(anchor) else 0
                 val percentText = "$percent%"
@@ -531,6 +546,7 @@ class ImmersiveListenActivity :
         qualityUi.onTimerRefresh = { upTimerText() }
         qualityUi.playModeResId = ImmersiveListenState.playMode.iconRes
         qualityUi.init()
+        applyProgressLock(true)
         coverRotationController = CoverRotationController(
             subtitlePager.coverBinding.ivCover,
             isPlaying = { BaseReadAloudService.isPlay() },
@@ -924,8 +940,23 @@ class ImmersiveListenActivity :
         val isEntry: Boolean,
     )
 
+    private fun applyProgressLock(locked: Boolean) {
+        if (progressLocked == locked) return
+        progressLocked = locked
+        qualityUi.setProgressTouchLocked(locked)
+    }
+
+    private fun resetLockedProgress() {
+        if (binding.playerProgress.progress != 0) binding.playerProgress.progress = 0
+        if (binding.qualityProgress.progress != 0) binding.qualityProgress.progress = 0
+        if (binding.tvDurTime.text.toString() != "0%") binding.tvDurTime.text = "0%"
+    }
+
     private fun refreshSubtitleAndProgress() {
         val textChapter = ReadBook.curTextChapter
+        // 没有真正正文（正文加载失败/仅占位文字/尚未生成）时锁住进度条，不能把它当成段落进度拖
+        val readable = textChapter != null && !textChapter.contentLoadFailed && textChapter.hasBodyContent
+        applyProgressLock(!readable)
         val paragraphs = textChapter?.getParagraphs(false).orEmpty()
         val rows = buildSubtitleRows(paragraphs)
         displayToRaw = rows.map { it.paragraphIndex }
@@ -1002,7 +1033,8 @@ class ImmersiveListenActivity :
                 showHighlight = running,
             )
         }
-        val percent = paragraphPercent(barAnchor)
+        if (progressLocked) adjustProgress = false
+        val percent = if (progressLocked) 0 else paragraphPercent(barAnchor)
         // 拖动中不写回滑块与百分比，松手后再回显；数值相同不重绘
         if (!adjustProgress) {
             if (binding.playerProgress.progress != percent) binding.playerProgress.progress = percent

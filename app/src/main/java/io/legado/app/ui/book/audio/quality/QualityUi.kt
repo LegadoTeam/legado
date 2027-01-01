@@ -975,6 +975,15 @@ class QualityUi(
         binding.qualityPlay.setLoading(loading)
     }
 
+    /** 正文未加载时锁住进度条触摸：消费事件，不起拖动、不放大小动画、不触发回调 */
+    fun setProgressTouchLocked(locked: Boolean) {
+        if (locked) {
+            binding.qualityProgress.setOnTouchListener { _, _ -> true }
+        } else {
+            binding.qualityProgress.setOnTouchListener(null)
+        }
+    }
+
     fun setChapter(text: String?) {
         chapterText = text.orEmpty()
         cachedGeomSignature = null
