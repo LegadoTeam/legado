@@ -119,6 +119,8 @@ class ImmersiveListenActivity :
     private var coverBorderFadeAnimator: ValueAnimator? = null
     private var coverBorderStartWidth = 0
     private var adjustProgress = false
+    private var lastPlayUiState: Boolean? = null
+    private val delayedPlayAnim = Runnable { qualityUi.setPlaying(true, true) }
     private var lyricOn = false
     private var menuCustomBtn: MenuItem? = null
     private val qualityUi by lazy { QualityUi(this, binding, subtitlePager) }
@@ -414,6 +416,7 @@ class ImmersiveListenActivity :
 
     override fun onDestroy() {
         binding.root.removeCallbacks(exitTransitionFallback)
+        binding.root.removeCallbacks(delayedPlayAnim)
         super.onDestroy()
         clearPendingStart()
         // 过渡被中断时把描边恢复成不透明，下次进入不会看到半透明
@@ -799,11 +802,22 @@ class ImmersiveListenActivity :
     }
 
     private fun upPlayState() {
+        val playing = BaseReadAloudService.isPlay()
         binding.fabPlayStop.setImageResource(
-            if (BaseReadAloudService.isPlay()) R.drawable.ic_pause_24dp
+            if (playing) R.drawable.ic_pause_24dp
             else R.drawable.ic_play_24dp
         )
-        qualityUi.setPlaying(BaseReadAloudService.isPlay(), true)
+        // 重复的同状态广播（如暂停恢复时服务连发两次 PLAY）不再重复触发新 UI 按钮过渡动画
+        if (playing == lastPlayUiState) return
+        val fromNotPlaying = lastPlayUiState == false
+        lastPlayUiState = playing
+        binding.root.removeCallbacks(delayedPlayAnim)
+        if (playing && fromNotPlaying) {
+            // 暂停/停止→播放：延后 120ms 再触发新 UI 按钮过渡动画，避开起播瞬间主线程繁忙
+            binding.root.postDelayed(delayedPlayAnim, 120L)
+        } else {
+            qualityUi.setPlaying(playing, true)
+        }
     }
 
     private fun upBookInfo() {

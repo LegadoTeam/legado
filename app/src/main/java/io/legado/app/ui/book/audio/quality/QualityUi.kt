@@ -53,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 听书 / 沉浸听书共用的「质感视效」控制器。
@@ -97,8 +98,11 @@ class QualityUi(
     private var animCurrentT = 0f
     private var subtitleChangeAnimator: ValueAnimator? = null
     private var subtitleTextAnimator: ValueAnimator? = null
+    private var subtitleOldLayer: BitmapDrawable? = null
+    private var subtitleMotionGeneration = 0
     private var lastSubCur: String? = null
     private var lastSubNext: String? = null
+    private class SubtitleSnapshot(val bitmap: Bitmap, val left: Int, val top: Int)
     /** 当前播放模式图标资源 id；随机模式不加粗，其余三种轻微加粗。 */
     var playModeResId: Int = 0
     private var bottomHideAnimator: ValueAnimator? = null
@@ -1015,17 +1019,14 @@ class QualityUi(
         // 仅有无字幕翻转才影响几何；普通字幕推进不改容器高度，不失效早退缓存
         if (changed) cachedGeomSignature = null
         val textChanged = cur != lastSubCur || next != lastSubNext
-        if (quality && !animating && !changed && newHasSub && textChanged &&
-            entryLayoutSettled && SystemClock.uptimeMillis() >= entrySubtitleFreezeUntil
-        ) {
-            // 逐行推进：整段字幕块按 MD3 AnimatedContent 交叉淡入 + 上下 1/3 位移切换
+        val canAnimate = quality && !animating && !changed && newHasSub && textChanged &&
+            entryLayoutSettled && SystemClock.uptimeMillis() >= entrySubtitleFreezeUntil &&
+            canPlaySubtitleTransition(cur)
+        if (canAnimate) {
             animateSubtitleTextChange(cur, next)
         } else {
-            if (quality && !changed && textChanged) {
-                // 入场布局未稳定或未满 320ms：先冻结上滑动画，直接落文本与归零位移，避免动画重测带动封面链
-                subtitleTextAnimator?.cancel()
-                resetSubtitleMotion(cb.qualityTextContainer, cur, next)
-            } else {
+            if (quality && !changed && textChanged) stopSubtitleTextAnimation()
+            if (!quality || changed || textChanged) {
                 cb.qualitySubCurrent.text = cur.orEmpty()
                 cb.qualitySubNext.text = next.orEmpty()
             }
@@ -1036,8 +1037,7 @@ class QualityUi(
             if (changed) {
                 // 章节有/无字幕切换（圆下来又上去）：复位字幕容器残留动画状态，
                 // 并按最终空间重算一次，与回前台 setState(true)+refreshQualityGeometry 的刷新一致
-                subtitleTextAnimator?.cancel()
-                resetSubtitleMotion(cb.qualityTextContainer, cur, next)
+                stopSubtitleTextAnimation()
                 animateCoverForSubtitleChange()
                 refreshQualityGeometry()
                 syncOrientation()
@@ -1046,58 +1046,188 @@ class QualityUi(
         }
     }
 
-    /** MD3 封面字幕段切换：旧块淡出上移、新块淡入下移，400ms FastOutSlowIn，位移为块高 1/3。 */
+    /** 只有容器正常显示、几何稳定且为自动朗读逐段推进时才播放换段过渡。 */
+    private fun canPlaySubtitleTransition(cur: String?): Boolean {
+        if (showingSubtitleList || isUserSeeking) return false
+        val container = pager.coverBinding.qualityTextContainer
+        if (container.visibility != View.VISIBLE) return false
+        if (container.width <= 0 || container.height <= 0) return false
+        // 新当前段必须正好是上一次的下一段，才算自然推进；点选、拖动跳段不播放
+        val prevNext = lastSubNext
+        if (prevNext.isNullOrBlank() || cur != prevNext) return false
+        return true
+    }
+
+    /**
+     * MD3 AnimatedContent 整块换段：旧块淡出上移、新块淡入从下方回到原位，
+     * 400ms FastOutSlowIn，位移为字幕容器高度的 1/3，两块同时开始同时结束。
+     * 容器本身不位移；旧块用容器 ViewOverlay 快照保留，新块复用现有两个 TextView。
+     */
     private fun animateSubtitleTextChange(cur: String?, next: String?) {
         val cb = pager.coverBinding
         val container = cb.qualityTextContainer
-        val h = container.height
-        if (h <= 0) {
+        val snapshot = captureSubtitleSnapshot()
+        if (snapshot == null) {
+            stopSubtitleTextAnimation()
             cb.qualitySubCurrent.text = cur.orEmpty()
             cb.qualitySubNext.text = next.orEmpty()
             return
         }
-        subtitleTextAnimator?.cancel()
-        val slide = h / 3f
-        subtitleTextAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 400L
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-            var swapped = false
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                if (t < 0.5f) {
-                    val p = t / 0.5f
-                    container.alpha = 1f - p
-                    container.translationY = -slide * p
-                } else {
-                    if (!swapped) {
-                        swapped = true
-                        cb.qualitySubCurrent.text = cur.orEmpty()
-                        cb.qualitySubNext.text = next.orEmpty()
-                        // 换文本后行数可能变化，主动重测避免动画期间沿用旧 1 行高度
-                        cb.qualitySubCurrent.requestLayout()
-                        cb.qualitySubNext.requestLayout()
-                        container.requestLayout()
-                    }
-                    val p = (t - 0.5f) / 0.5f
-                    container.alpha = p
-                    container.translationY = slide * (1f - p)
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = resetSubtitleMotion(container, cur, next)
-                override fun onAnimationCancel(animation: Animator) = resetSubtitleMotion(container, cur, next)
-            })
-            start()
+        // 若上一段过渡还在播，快照已包含其当前画面，新过渡从当前画面接着走
+        stopSubtitleTextAnimation()
+        cb.qualitySubCurrent.text = cur.orEmpty()
+        cb.qualitySubNext.text = next.orEmpty()
+        val generation = subtitleMotionGeneration
+        container.doOnLayout {
+            if (generation != subtitleMotionGeneration) return@doOnLayout
+            startSubtitleTransition(snapshot)
         }
     }
 
-    private fun resetSubtitleMotion(container: View, cur: String?, next: String?) {
-        container.alpha = 1f
-        container.translationY = 0f
-        // 动画被打断/取消时兜底落地最终文本，避免新一轮同文本不再触发导致字幕停在旧值
+    /** 把容器里此刻可见的字幕画面（含过渡中途的位移和透明度）合成透明位图，作为旧块。 */
+    private fun captureSubtitleSnapshot(): SubtitleSnapshot? {
         val cb = pager.coverBinding
-        cb.qualitySubCurrent.text = cur.orEmpty()
-        cb.qualitySubNext.text = next.orEmpty()
+        val container = cb.qualityTextContainer
+        if (container.width <= 0 || container.height <= 0) return null
+        val views = listOf(cb.qualitySubCurrent, cb.qualitySubNext).filter {
+            it.visibility == View.VISIBLE && it.alpha > 0f && it.width > 0 && it.height > 0
+        }
+        val old = subtitleOldLayer
+        var left = Int.MAX_VALUE
+        var top = Int.MAX_VALUE
+        var right = Int.MIN_VALUE
+        var bottom = Int.MIN_VALUE
+        for (v in views) {
+            val l = (v.left + v.translationX).roundToInt()
+            val t = (v.top + v.translationY).roundToInt()
+            left = min(left, l)
+            top = min(top, t)
+            right = max(right, l + v.width)
+            bottom = max(bottom, t + v.height)
+        }
+        if (old != null) {
+            val b = old.bounds
+            if (b.width() > 0 && b.height() > 0) {
+                left = min(left, b.left)
+                top = min(top, b.top)
+                right = max(right, b.right)
+                bottom = max(bottom, b.bottom)
+            }
+        }
+        if (right <= left || bottom <= top) return null
+        val bitmap = Bitmap.createBitmap(right - left, bottom - top, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        for (v in views) {
+            canvas.save()
+            canvas.translate(v.left - left + v.translationX, v.top - top + v.translationY)
+            val a = v.alpha.coerceIn(0f, 1f)
+            if (a < 1f) {
+                canvas.saveLayerAlpha(0f, 0f, v.width.toFloat(), v.height.toFloat(), (a * 255f).roundToInt())
+            }
+            v.draw(canvas)
+            if (a < 1f) canvas.restore()
+            canvas.restore()
+        }
+        if (old != null && old.alpha > 0) {
+            canvas.save()
+            canvas.translate(-left.toFloat(), -top.toFloat())
+            old.draw(canvas)
+            canvas.restore()
+        }
+        return SubtitleSnapshot(bitmap, left, top)
+    }
+
+    private fun startSubtitleTransition(snapshot: SubtitleSnapshot) {
+        val cb = pager.coverBinding
+        val container = cb.qualityTextContainer
+        if (container.width <= 0 || container.height <= 0) {
+            resetSubtitleVisual()
+            return
+        }
+        val slide = container.height / 3f
+        val layer = BitmapDrawable(activity.resources, snapshot.bitmap).apply {
+            setBounds(
+                snapshot.left,
+                snapshot.top,
+                snapshot.left + snapshot.bitmap.width,
+                snapshot.top + snapshot.bitmap.height,
+            )
+            alpha = 255
+        }
+        subtitleOldLayer = layer
+        container.overlay.add(layer)
+        cb.qualitySubCurrent.translationY = slide
+        cb.qualitySubNext.translationY = slide
+        cb.qualitySubCurrent.alpha = 0f
+        cb.qualitySubNext.alpha = 0f
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 400L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener { anim ->
+                applySubtitleTransitionFrame(snapshot, slide, anim.animatedValue as Float)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (subtitleTextAnimator !== animation) return
+                    finishSubtitleTransition()
+                }
+            })
+        }
+        subtitleTextAnimator = animator
+        animator.start()
+    }
+
+    private fun applySubtitleTransitionFrame(snapshot: SubtitleSnapshot, slide: Float, t: Float) {
+        val cb = pager.coverBinding
+        val old = subtitleOldLayer
+        if (old != null) {
+            val dy = (-slide * t).roundToInt()
+            old.setBounds(
+                snapshot.left,
+                snapshot.top + dy,
+                snapshot.left + snapshot.bitmap.width,
+                snapshot.top + snapshot.bitmap.height + dy,
+            )
+            old.alpha = ((1f - t) * 255f).roundToInt().coerceIn(0, 255)
+        }
+        val offset = slide * (1f - t)
+        cb.qualitySubCurrent.translationY = offset
+        cb.qualitySubNext.translationY = offset
+        cb.qualitySubCurrent.alpha = t
+        cb.qualitySubNext.alpha = t
+    }
+
+    private fun finishSubtitleTransition() {
+        subtitleTextAnimator = null
+        removeSubtitleOldLayer()
+        resetSubtitleVisual()
+    }
+
+    private fun stopSubtitleTextAnimation() {
+        subtitleMotionGeneration++
+        val animator = subtitleTextAnimator
+        subtitleTextAnimator = null
+        animator?.removeAllUpdateListeners()
+        animator?.removeAllListeners()
+        animator?.cancel()
+        removeSubtitleOldLayer()
+        resetSubtitleVisual()
+    }
+
+    private fun removeSubtitleOldLayer() {
+        val layer = subtitleOldLayer
+        subtitleOldLayer = null
+        if (layer != null) pager.coverBinding.qualityTextContainer.overlay.remove(layer)
+    }
+
+    private fun resetSubtitleVisual() {
+        val cb = pager.coverBinding
+        cb.qualityTextContainer.alpha = 1f
+        cb.qualityTextContainer.translationY = 0f
+        cb.qualitySubCurrent.translationY = 0f
+        cb.qualitySubNext.translationY = 0f
+        cb.qualitySubCurrent.alpha = 1f
+        cb.qualitySubNext.alpha = 1f
     }
 
     /** 章节间「有字幕 ↔ 无字幕」切换时，圆形按开关同样的 320ms 曲线平滑移动。 */
@@ -1740,7 +1870,7 @@ class QualityUi(
     ) {
         animator?.cancel()
         subtitleChangeAnimator?.cancel()
-        subtitleTextAnimator?.cancel()
+        stopSubtitleTextAnimation()
         val root = pager.coverBinding.root as? ConstraintLayout
         val cover = pager.coverBinding.ivCover
         val w = root?.width ?: 0
@@ -2105,7 +2235,7 @@ class QualityUi(
         seedJob?.cancel()
         animator?.cancel()
         subtitleChangeAnimator?.cancel()
-        subtitleTextAnimator?.cancel()
+        stopSubtitleTextAnimation()
         bottomHideAnimator?.cancel()
         bottomHandler.removeCallbacks(restoreBottom)
         // 动画被直接取消时 listener 未必回调，兜底复位守卫，避免标记残留挡住后续重排
