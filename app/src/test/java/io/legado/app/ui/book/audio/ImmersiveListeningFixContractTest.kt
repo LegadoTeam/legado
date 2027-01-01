@@ -80,7 +80,7 @@ class ImmersiveListeningFixContractTest {
         // 进度条、圆形、列表共用同一锚点
         assertTrue(activity.contains("val anchorRaw = when {"))
         assertTrue(activity.contains("val barAnchor = when {"))
-        assertTrue(activity.contains("val percent = paragraphPercent(barAnchor)"))
+        assertTrue(activity.contains("val percent = if (progressLocked) 0 else paragraphPercent(barAnchor)"))
         // 跳转目标段立即记为有效段，不等刷新回调
         assertTrue(activity.contains("lastValidParagraph = index"))
         // 跳转过渡期进度条/百分比独立冻结，不借歌词 snap 定时器
