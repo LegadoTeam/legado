@@ -53,6 +53,12 @@ internal const val DEFAULT_UNDERLINE_DISTANCE = 4f
 internal const val MIN_UNDERLINE_DISTANCE = 0f
 internal const val MAX_UNDERLINE_DISTANCE = 30f
 private const val UNDERLINE_CONFIG_VERSION = 1
+internal const val DEFAULT_SVG_SCALE = 100
+internal const val MIN_SVG_SCALE = 50
+internal const val MAX_SVG_SCALE = 400
+
+internal fun normalizeSvgScale(value: Int): Int =
+    if (value <= 0) DEFAULT_SVG_SCALE else value.coerceIn(MIN_SVG_SCALE, MAX_SVG_SCALE)
 
 internal fun underlineConfigReferencesChanged(
     previous: List<ReadBookConfig.Config>,
@@ -666,6 +672,12 @@ object ReadBookConfig {
             config.reviewIconScale = value.coerceIn(50, 200)
         }
 
+    var svgScale: Int
+        get() = normalizeSvgScale(config.svgScale)
+        set(value) {
+            config.svgScale = value.coerceIn(MIN_SVG_SCALE, MAX_SVG_SCALE)
+        }
+
     var paddingBottom: Int
         get() = config.paddingBottom
         set(value) {
@@ -820,6 +832,7 @@ object ReadBookConfig {
             exportConfig.reviewIconColor = shareConfig.reviewIconColor
             exportConfig.reviewIconSvg = shareConfig.reviewIconSvg
             exportConfig.reviewIconScale = shareConfig.reviewIconScale
+            exportConfig.svgScale = shareConfig.svgScale
         }
         return exportConfig
     }
@@ -955,6 +968,7 @@ object ReadBookConfig {
         var reviewIconSvg: String = "",
         var reviewIconSvgTemplates: List<ReviewIconSvgTemplate> = emptyList(),
         var reviewIconScale: Int = 100,
+        var svgScale: Int = 100,
         var paddingBottom: Int = 6,
         var paddingLeft: Int = 16,
         var paddingRight: Int = 16,
@@ -1295,6 +1309,7 @@ object ReadBookConfig {
             "reviewIconSvg" to reviewIconSvg,
             "reviewIconSvgTemplates" to reviewIconSvgTemplates,
             "reviewIconScale" to reviewIconScale,
+            "svgScale" to svgScale,
             "paddingBottom" to paddingBottom,
             "paddingLeft" to paddingLeft,
             "paddingRight" to paddingRight,

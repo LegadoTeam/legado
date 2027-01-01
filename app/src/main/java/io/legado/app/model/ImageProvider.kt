@@ -14,6 +14,8 @@ import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isMobi
 import io.legado.app.help.book.isPdf
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.help.config.normalizeSvgScale
 import io.legado.app.model.localBook.EpubFile
 import io.legado.app.model.localBook.MobiFile
 import io.legado.app.model.localBook.PdfFile
@@ -27,6 +29,30 @@ import splitties.init.appCtx
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+internal fun scaleSvgDimensions(
+    width: Int,
+    height: Int,
+    svgScalePercent: Int,
+): Pair<Int, Int> {
+    val scale = normalizeSvgScale(svgScalePercent) / 100f
+    return Pair(
+        (width * scale).roundToInt().coerceAtLeast(1),
+        (height * scale).roundToInt().coerceAtLeast(1),
+    )
+}
+
+internal fun svgBitmapCacheKey(filePath: String, width: Int, height: Int?): String {
+    val safeWidth = width.coerceAtLeast(1)
+    val safeHeight = height?.takeIf { it > 0 } ?: 0
+    return "$filePath@${safeWidth}x$safeHeight"
+}
+
+internal fun matchingBitmapCacheKeys(keys: Set<String>, filePath: String): List<String> {
+    val prefix = "$filePath@"
+    return keys.filter { it == filePath || it.startsWith(prefix) }
+}
 
 object ImageProvider {
 
@@ -46,6 +72,20 @@ object ImageProvider {
             }
             return AppConfig.bitmapCacheSize * M
         }
+
+    private data class SvgSizeCacheEntry(
+        val exists: Boolean,
+        val length: Long,
+        val lastModified: Long,
+        val size: Pair<Int, Int>?,
+    ) {
+        fun matches(file: File): Boolean =
+            exists == file.exists() &&
+                length == file.length() &&
+                lastModified == file.lastModified()
+    }
+
+    private val rawSvgSizeCache = LruCache<String, SvgSizeCacheEntry>(128)
 
     val bitmapLruCache = BitmapLruCache()
 
@@ -90,14 +130,24 @@ object ImageProvider {
     }
 
     fun remove(key: String): Bitmap? {
-        return bitmapLruCache.remove(key)
+        var exact: Bitmap? = null
+        matchingBitmapCacheKeys(bitmapLruCache.snapshot().keys, key).forEach { matched ->
+            val removed = bitmapLruCache.remove(matched)
+            if (matched == key) {
+                exact = removed
+            }
+        }
+        synchronized(rawSvgSizeCache) {
+            rawSvgSizeCache.remove(key)
+        }
+        return exact
     }
 
     @Synchronized
     fun clearImage(book: Book, src: String) {
         val path = BookHelp.getImage(book, src).absolutePath
         BookHelp.delImage(book, src)
-        bitmapLruCache.remove(path)
+        remove(path)
         BitmapUtils.removeImageSizeCache(path)
     }
 
@@ -106,7 +156,7 @@ object ImageProvider {
         replace()
         images.forEach { src ->
             val path = BookHelp.getImage(book, src).absolutePath
-            bitmapLruCache.remove(path)
+            remove(path)
             BitmapUtils.removeImageSizeCache(path)
         }
     }
@@ -170,6 +220,23 @@ object ImageProvider {
     /**
      *获取图片宽度高度信息
      */
+    private fun getRawSvgSize(file: File): Pair<Int, Int>? {
+        val path = file.absolutePath
+        synchronized(rawSvgSizeCache) {
+            rawSvgSizeCache[path]?.takeIf { it.matches(file) }?.let { return it.size }
+        }
+        val size = SvgUtils.getSize(path)
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?.let { it.width to it.height }
+        synchronized(rawSvgSizeCache) {
+            rawSvgSizeCache.put(
+                path,
+                SvgSizeCacheEntry(file.exists(), file.length(), file.lastModified(), size),
+            )
+        }
+        return size
+    }
+
     suspend fun getImageSize(
         book: Book,
         src: String,
@@ -177,14 +244,18 @@ object ImageProvider {
     ): Size {
         val file = cacheImage(book, src, bookSource)
         BitmapUtils.getBookImageSize(file.absolutePath, src)?.let { return it }
-        run {
-            //svg size
-            val size = SvgUtils.getSize(file.absolutePath)
-            if (size != null) return size
-            putDebug("ImageProvider: $src Unsupported image type")
-            //file.delete() 重复下载
-            return Size(errorBitmap.width, errorBitmap.height)
+        val rawSvgSize = getRawSvgSize(file)
+        if (rawSvgSize != null) {
+            val (scaledWidth, scaledHeight) = scaleSvgDimensions(
+                rawSvgSize.first,
+                rawSvgSize.second,
+                ReadBookConfig.svgScale,
+            )
+            return Size(scaledWidth, scaledHeight)
         }
+        putDebug("ImageProvider: $src Unsupported image type")
+        //file.delete() 重复下载
+        return Size(errorBitmap.width, errorBitmap.height)
     }
 
     /**
@@ -205,24 +276,47 @@ object ImageProvider {
         }
         val vFile = BookHelp.getImage(book, src)
         if (!vFile.exists()) return errorBitmap
+        val path = vFile.absolutePath
         //epub文件提供图片链接是相对链接，同时阅读多个epub文件，缓存命中错误
-        //bitmapLruCache的key同一改成缓存文件的路径
-        val cacheBitmap = getNotRecycled(vFile.absolutePath)
-        if (cacheBitmap != null) return cacheBitmap
+        //普通位图仍以缓存文件路径为key；SVG按请求尺寸区分key，避免缩放后命中旧小图缓存
+        val isRaster = BitmapUtils.getBookImageSize(path, src) != null
+        val exactCacheBitmap = getNotRecycled(path)
+        if (isRaster) {
+            if (exactCacheBitmap != null) return exactCacheBitmap
+            return kotlin.runCatching {
+                val bitmap = BitmapUtils.decodeBookBitmap(path, src, width, height)
+                    ?: throw NoStackTraceException(appCtx.getString(R.string.error_decode_bitmap))
+                put(path, bitmap)
+                bitmap
+            }.onFailure {
+                //错误图片占位,防止重复获取
+                put(path, errorBitmap)
+            }.getOrDefault(errorBitmap)
+        }
+        if (exactCacheBitmap != null && exactCacheBitmap === errorBitmap) {
+            return exactCacheBitmap
+        }
+        val safeWidth = width.coerceAtLeast(1)
+        val safeHeight = height?.takeIf { it > 0 }
+        val svgKey = svgBitmapCacheKey(path, safeWidth, safeHeight)
+        getNotRecycled(svgKey)?.let { return it }
         return kotlin.runCatching {
-            val bitmap = BitmapUtils.decodeBookBitmap(vFile.absolutePath, src, width, height)
-                ?: SvgUtils.createBitmap(vFile.absolutePath, width, height)
+            val bitmap = BitmapUtils.decodeBookBitmap(path, src, safeWidth, safeHeight)
+                ?: SvgUtils.createBitmap(path, safeWidth, safeHeight)
                 ?: throw NoStackTraceException(appCtx.getString(R.string.error_decode_bitmap))
-            put(vFile.absolutePath, bitmap)
+            put(svgKey, bitmap)
             bitmap
         }.onFailure {
             //错误图片占位,防止重复获取
-            put(vFile.absolutePath, errorBitmap)
+            put(path, errorBitmap)
         }.getOrDefault(errorBitmap)
     }
 
     fun clear() {
         bitmapLruCache.evictAll()
+        synchronized(rawSvgSizeCache) {
+            rawSvgSizeCache.evictAll()
+        }
         BitmapUtils.clearImageSizeCache()
     }
 

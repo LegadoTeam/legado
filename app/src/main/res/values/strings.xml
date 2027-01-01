@@ -1804,6 +1804,11 @@
     <string name="review_icon_size_title">Icon size</string>
     <string name="review_icon_size_hint">Enter 50-200; 100 is the default size</string>
     <string name="review_icon_size_invalid">Enter an integer from 50 to 200</string>
+    <string name="svg_scale_title">SVG scale</string>
+    <string name="svg_scale_summary">SVG scale %1$d%%</string>
+    <string name="svg_scale_hint">Enter 50-400; 100 is the default size</string>
+    <string name="svg_scale_invalid">Enter an integer from 50 to 400</string>
+    <string name="svg_scale_reset">SVG scale reset to 100%</string>
     <string name="review_icon_color_title">Icon color</string>
     <string name="review_icon_color_reset">Icon color reset to follow theme</string>
     <string name="review_resize_handle">Resize paragraph reviews</string>

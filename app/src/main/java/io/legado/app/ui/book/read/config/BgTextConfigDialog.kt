@@ -29,7 +29,11 @@ import io.legado.app.databinding.DialogReadBgTextBinding
 import io.legado.app.databinding.ItemBgImageBinding
 import io.legado.app.help.DefaultData
 import io.legado.app.help.book.isImage
+import io.legado.app.help.config.DEFAULT_SVG_SCALE
+import io.legado.app.help.config.MAX_SVG_SCALE
+import io.legado.app.help.config.MIN_SVG_SCALE
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.model.ImageProvider
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.lib.dialogs.SelectItem
@@ -249,6 +253,11 @@ class BgTextConfigDialog : BaseDialogFragment(R.layout.dialog_read_bg_text) {
             }
         )
         binding.sbBgAlpha.progress = bgAlpha
+        upSvgScaleSummary()
+    }
+
+    private fun upSvgScaleSummary() {
+        binding.tvSvgScale.text = getString(R.string.svg_scale_summary, ReadBookConfig.svgScale)
     }
 
     @SuppressLint("InflateParams")
@@ -276,6 +285,7 @@ class BgTextConfigDialog : BaseDialogFragment(R.layout.dialog_read_bg_text) {
                 if (i >= 0) {
                     ReadBookConfig.durConfig = defaultConfigs[i].copy()
                     initData()
+                    ImageProvider.clear()
                     postEvent(EventBus.UP_CONFIG, arrayListOf(1, 2, 5, 13))
                 }
             }
@@ -339,6 +349,44 @@ class BgTextConfigDialog : BaseDialogFragment(R.layout.dialog_read_bg_text) {
                 }
                 dialog.dismiss()
             }
+        }
+        binding.tvSvgScale.setOnClickListener {
+            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
+                editView.hint = getString(R.string.svg_scale_hint)
+                editView.inputType = InputType.TYPE_CLASS_NUMBER
+                editView.setSingleLine(true)
+                editView.setText(ReadBookConfig.svgScale.toString())
+                editView.setSelection(editView.text?.length ?: 0)
+            }
+            val dialog = alert(R.string.svg_scale_title) {
+                customView { alertBinding.root }
+                okButton()
+                cancelButton()
+            }
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val scale = alertBinding.editView.text?.toString()?.trim()?.toIntOrNull()
+                if (scale == null || scale !in MIN_SVG_SCALE..MAX_SVG_SCALE) {
+                    toastOnUi(R.string.svg_scale_invalid)
+                    return@setOnClickListener
+                }
+                if (scale != ReadBookConfig.svgScale) {
+                    ReadBookConfig.svgScale = scale
+                    upSvgScaleSummary()
+                    ImageProvider.clear()
+                    postEvent(EventBus.UP_CONFIG, arrayListOf(5))
+                }
+                dialog.dismiss()
+            }
+        }
+        binding.tvSvgScale.setOnLongClickListener {
+            if (ReadBookConfig.svgScale != DEFAULT_SVG_SCALE) {
+                ReadBookConfig.svgScale = DEFAULT_SVG_SCALE
+                upSvgScaleSummary()
+                ImageProvider.clear()
+                postEvent(EventBus.UP_CONFIG, arrayListOf(5))
+                toastOnUi(R.string.svg_scale_reset)
+            }
+            true
         }
         binding.tvReviewIconColor.setOnClickListener {
             ColorPickerDialog.newBuilder()
@@ -706,6 +754,8 @@ class BgTextConfigDialog : BaseDialogFragment(R.layout.dialog_read_bg_text) {
             ReadBookConfig.import(byteArray)
         }.onSuccess {
             ReadBookConfig.durConfig = it
+            initData()
+            ImageProvider.clear()
             postEvent(EventBus.UP_CONFIG, arrayListOf(1, 2, 5))
             toastOnUi("导入成功")
         }.onError {

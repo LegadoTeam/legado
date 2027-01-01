@@ -1687,6 +1687,11 @@
     <string name="review_icon_size_title">图标大小</string>
     <string name="review_icon_size_hint">输入 50-200，100 为默认大小</string>
     <string name="review_icon_size_invalid">请输入 50-200 之间的整数</string>
+    <string name="svg_scale_title">SVG 缩放</string>
+    <string name="svg_scale_summary">SVG 缩放 %1$d%%</string>
+    <string name="svg_scale_hint">输入 50-400，100 为默认大小</string>
+    <string name="svg_scale_invalid">请输入 50-400 之间的整数</string>
+    <string name="svg_scale_reset">SVG 缩放已恢复为 100%</string>
     <string name="review_icon_color_title">段评图标颜色</string>
     <string name="review_icon_color_reset">段评图标颜色已恢复跟随主题</string>
     <string name="review_resize_handle">调整段评窗口高度</string>
