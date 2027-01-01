@@ -64,7 +64,7 @@ internal enum class PullBookmarkGestureState {
 }
 
 private enum class ReplacePreviewGestureState {
-    IDLE, PENDING, ACTIVE, CONSUMED
+    IDLE, PENDING, ACTIVE, LOCATED, CONSUMED
 }
 
 internal fun movedBeyondTouchSlop(
@@ -367,6 +367,7 @@ class ReadView(context: Context, attrs: AttributeSet) :
                 isAbortAnim = false
                 onSingleTapUp()
             }) return true
+        if (replacePreviewGestureState == ReplacePreviewGestureState.LOCATED) return true
         if (replacePreviewGestureState != ReplacePreviewGestureState.IDLE) {
             if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                 finishReplacePreviewGesture(ReplacePreviewGestureState.CONSUMED)
@@ -656,6 +657,23 @@ class ReadView(context: Context, attrs: AttributeSet) :
         replacePreview?.previewChapter?.cancelLayout()
         replacePreview = preview
         upContent(resetPageOffset = true)
+        return true
+    }
+
+    fun showLocatedReplacePreview(preview: ReadBook.ReplacePreview): Boolean {
+        if (replacePreviewGestureState != ReplacePreviewGestureState.IDLE ||
+            replacePreview != null ||
+            !ReadBook.isCurrentReplacePreview(preview)
+        ) return false
+        replacePreviewGestureState = ReplacePreviewGestureState.LOCATED
+        replacePreview = preview
+        upContent(resetPageOffset = true)
+        return true
+    }
+
+    fun returnFromReplacePreview(): Boolean {
+        if (replacePreview == null) return false
+        finishReplacePreviewGesture(ReplacePreviewGestureState.IDLE)
         return true
     }
 

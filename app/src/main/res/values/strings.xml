@@ -1546,6 +1546,12 @@
     <string name="bookshelf_px_4">Comprehensive</string>
     <string name="bookshelf_px_5">Sort by author</string>
     <string name="effective_replaces">Effective replacement</string>
+    <string name="edit_replace_rule">Edit rule</string>
+    <string name="locate_replace_origin">Locate original text</string>
+    <string name="replace_location_hint">Original text is shown temporarily. Use Back or this button to return to your reading position.</string>
+    <string name="replace_location_failed">Could not locate the original text for this rule.</string>
+    <string name="replace_location_not_found">No matching original text was found.</string>
+    <string name="return_to_reading">Return to reading</string>
     <string name="export_book">Export Book</string>
     <string name="export_book_notification_content">Exporting (%1$s), with %2$d to be exported.</string>
     <string name="export_md">Export(MD)</string>

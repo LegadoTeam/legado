@@ -1246,6 +1246,12 @@
     <string name="bookshelf_px_4">綜合排序</string>
     <string name="bookshelf_px_5">按作者</string>
     <string name="effective_replaces">起效的替换</string>
+    <string name="edit_replace_rule">編輯規則</string>
+    <string name="locate_replace_origin">定位原文</string>
+    <string name="replace_location_hint">已暫時定位到原文，按返回鍵或點擊按鈕恢復閱讀位置。</string>
+    <string name="replace_location_failed">定位該規則的原文失敗。</string>
+    <string name="replace_location_not_found">未找到該規則對應的原文。</string>
+    <string name="return_to_reading">返回閱讀</string>
     <string name="export_book">导出书籍</string>
     <string name="export_book_notification_content">正在导出(%1$s),还有%2$d本待导出</string>
     <string name="export_md">导出(MD)</string>

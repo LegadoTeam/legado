@@ -29,6 +29,7 @@ import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.view.size
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.snackbar.Snackbar
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
 import io.legado.app.BuildConfig
@@ -222,6 +223,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     TxtTocRuleDialog.CallBack,
     ColorPickerDialogListener,
     HighlightStyleDialog.StyleHost,
+    EffectiveReplacesDialog.Callback,
     LayoutProgressListener {
 
     private val tocActivity =
@@ -298,6 +300,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     private var backupJob: Job? = null
     private var bookmarkJob: Job? = null
     private var replacePreviewJob: Job? = null
+    private var replaceLocationSnackbar: Snackbar? = null
     private var openSearchJob: Job? = null
     private var searchJumpJob: Job? = null
     private var searchJumpGeneration = 0L
@@ -793,6 +796,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         onBackPressedDispatcher.addCallback(this) {
+            if (binding.readView.returnFromReplacePreview()) {
+                replacePreviewGeneration++
+                replacePreviewJob?.cancel()
+                replacePreviewJob = null
+                replaceLocationSnackbar?.dismiss()
+                replaceLocationSnackbar = null
+                return@addCallback
+            }
             if (isShowingSearchResult) {
                 exitSearchMenu()
                 restoreLastBookProcess()
@@ -3645,6 +3656,53 @@ class ReadBookActivity : BaseReadBookActivity(),
             ) {
                 preview.previewChapter.cancelLayout()
             }
+        }
+    }
+
+    override fun onEffectiveSourceRulesChanged() {
+        viewModel.replaceRuleChanged()
+    }
+
+    override fun onLocateEffectiveRule(ruleId: Long) {
+        val rule = ReadBook.curTextChapter?.effectiveReplaceRules
+            ?.firstOrNull { it.id == ruleId } ?: return
+        val generation = ++replacePreviewGeneration
+        replacePreviewJob?.cancel()
+        val sourcePosition = binding.readView.getReadPosition()
+            ?.takeIf { it.first == ReadBook.durChapterIndex }
+            ?.second?.chapterPosition
+            ?: ReadBook.durChapterPos
+        replacePreviewJob = lifecycleScope.launch {
+            val preview = try {
+                ReadBook.buildReplacePreview(sourcePosition, rule)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("定位替换原文失败\n${e.localizedMessage}", e)
+                toastOnUi(R.string.replace_location_failed)
+                null
+            }
+            if (generation != replacePreviewGeneration) {
+                preview?.previewChapter?.cancelLayout()
+                return@launch
+            }
+            if (preview == null) {
+                toastOnUi(R.string.replace_location_not_found)
+                return@launch
+            }
+            if (!binding.readView.showLocatedReplacePreview(preview)) {
+                preview.previewChapter.cancelLayout()
+                return@launch
+            }
+            replaceLocationSnackbar?.dismiss()
+            replaceLocationSnackbar = Snackbar.make(
+                binding.readView,
+                R.string.replace_location_hint,
+                Snackbar.LENGTH_INDEFINITE,
+            ).setAction(R.string.return_to_reading) {
+                binding.readView.returnFromReplacePreview()
+                replaceLocationSnackbar = null
+            }.also { it.show() }
         }
     }
 
