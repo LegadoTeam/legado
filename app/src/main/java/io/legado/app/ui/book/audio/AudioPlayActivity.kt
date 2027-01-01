@@ -478,9 +478,12 @@ class AudioPlayActivity :
         qualityUi.onSeekChanged = { p -> binding.tvDurTime.text = p.toDurationTime() }
         qualityUi.onSeekStop = { p ->
             adjustProgress = false
-            // 新条拖到的位置同步写回老条，避免 syncFromOld 用老条旧值把新条盖回原位
-            binding.playerProgress.progress = p
-            AudioPlay.adjustProgress(p)
+            // 时长尚未加载时忽略松手，避免把假进度当成位置存成 0
+            if (AudioPlay.durAudioSize > 0) {
+                // 新条拖到的位置同步写回老条，避免 syncFromOld 用老条旧值把新条盖回原位
+                binding.playerProgress.progress = p
+                AudioPlay.adjustProgress(p)
+            }
         }
         qualityUi.progressProvider = { AudioPlay.durChapterPos to AudioPlay.durAudioSize }
         qualityUi.onProgressRestored = {

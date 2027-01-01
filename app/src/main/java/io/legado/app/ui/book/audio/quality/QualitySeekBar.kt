@@ -65,6 +65,8 @@ class QualitySeekBar @JvmOverloads constructor(
         progressDrawable = ColorDrawable(Color.TRANSPARENT)
         thumb = ColorDrawable(Color.TRANSPARENT)
         contentDescription = context.getString(R.string.audio_play_progress)
+        // 时长未加载前不设默认 100 的假刻度，加载后由同步逻辑写入真实时长
+        max = 0
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -78,6 +80,8 @@ class QualitySeekBar @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 时长未知（max<=0）时不响应触摸，避免拖动改到假位置
+        if (max <= 0) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> animate().scaleY(1.35f).setDuration(200).start()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animate().scaleY(1f).setDuration(200).start()
