@@ -368,6 +368,14 @@ class QualityUi(
         }
         pager.coverBinding.root.post { attachCoverSizing() }
         binding.qualityBottom.doOnLayout { applySubtitleBottomScrim() }
+        // 圆形页 pager 底边挂 quality_bottom 顶边；底栏隐藏用 INVISIBLE 仍占位、top 不变，
+        // 故即便已切到字幕页并隐藏底栏，top − pager.top 仍是圆形页此刻的真实高度
+        pager.circularPageHeightProvider = {
+            if (quality) (binding.qualityBottom.top - binding.playerPager.top).coerceAtLeast(0) else 0
+        }
+        binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            pager.onAnchorGeometryChanged()
+        }
         applyQualityMode(false)
     }
 
@@ -1389,6 +1397,8 @@ class QualityUi(
 
     companion object {
         private const val ENTRY_SUBTITLE_FREEZE_MS = 320L
+        /** 对齐 MD3 ReadAloudPlayerScreen.BOTTOM_BAR_RESTORE_DELAY_MILLIS。 */
+        private const val BOTTOM_BAR_RESTORE_DELAY_MS = 650L
         /** 横竖屏一致：逐行降到 1+0，再不行全藏、圆居中。 */
         private val SUBTITLE_PLANS = listOf(
             SubtitlePlan(3, 3), SubtitlePlan(3, 2), SubtitlePlan(3, 1),
@@ -1999,7 +2009,7 @@ class QualityUi(
         return am?.isEnabled == true && am.isTouchExplorationEnabled
     }
 
-    /** MD3 ReadAloudPlayerScreen：用户停止滑动 1.2s 后自动恢复面板；字幕自动复位不触发。 */
+    /** MD3 ReadAloudPlayerScreen：用户停止滑动 650ms 后自动恢复面板；字幕自动复位不触发。 */
     private val restoreBottom = Runnable {
         if (!quality || !showingSubtitleList || !bottomHidden) return@Runnable
         bottomHidden = false
@@ -2023,7 +2033,7 @@ class QualityUi(
             bottomHidden = true
             animateBottomBar(visible = false)
         }
-        bottomHandler.postDelayed(restoreBottom, 1200L)
+        bottomHandler.postDelayed(restoreBottom, BOTTOM_BAR_RESTORE_DELAY_MS)
     }
 
     private fun animateBottomBar(visible: Boolean) {
