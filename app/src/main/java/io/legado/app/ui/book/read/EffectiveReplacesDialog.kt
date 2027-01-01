@@ -35,6 +35,7 @@ class EffectiveReplacesDialog() : BaseDialogFragment(R.layout.dialog_recycler_vi
 
     interface Callback {
         fun onEffectiveSourceRulesChanged()
+        fun onLocateEffectiveRule(ruleId: Long) {}
     }
 
     private val sourceReplacement get() = arguments?.containsKey("sourceRuleIds") == true
@@ -114,7 +115,27 @@ class EffectiveReplacesDialog() : BaseDialogFragment(R.layout.dialog_recycler_vi
                         showChineseConvertAlert()
                         return@let
                     }
-                    editActivity.launch(ReplaceEditActivity.startIntent(requireContext(), item.id))
+                    if (sourceReplacement) {
+                        editActivity.launch(ReplaceEditActivity.startIntent(requireContext(), item.id))
+                    } else {
+                        alert {
+                            items(
+                                listOf(
+                                    getString(R.string.edit_replace_rule),
+                                    getString(R.string.locate_replace_origin),
+                                )
+                            ) { _, index ->
+                                if (index == 0) {
+                                    editActivity.launch(
+                                        ReplaceEditActivity.startIntent(requireContext(), item.id)
+                                    )
+                                } else {
+                                    (activity as? Callback)?.onLocateEffectiveRule(item.id)
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
                 }
             }
             binding.icClose.setOnClickListener {

@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.ui.book.read.page.movedBeyondTouchSlop
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +36,16 @@ class ReplacePreviewTest {
                 previewTitleLength = 2,
             )
         )
+    }
+
+    @Test
+    fun `rule location finds the next match and wraps to the first`() {
+        val rule = ReplaceRule(name = "fox", pattern = "fox", isRegex = false)
+        val text = "fox jumps over fox"
+
+        assertEquals(15, findNextReplaceRulePosition(text, rule, 4))
+        assertEquals(0, findNextReplaceRulePosition(text, rule, text.length))
+        assertEquals(null, findNextReplaceRulePosition("no match", rule, 0))
     }
 
     @Test

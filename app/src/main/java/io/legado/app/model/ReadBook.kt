@@ -55,6 +55,7 @@ import io.legado.app.ui.book.read.page.provider.LayoutProgressListener
 import io.legado.app.utils.GSON
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.putPrefString
+import io.legado.app.utils.replace
 import io.legado.app.utils.stackTraceStr
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
@@ -142,6 +143,31 @@ internal fun resolveReplacePreviewPosition(
         HighlightAnchor.jumpPos(previewBody, sourceBodyPosition, anchor)
     }).coerceIn(0, previewBody.length)
     return previewTitle + previewBodyPosition
+}
+
+internal fun findNextReplaceRulePosition(
+    text: String,
+    rule: ReplaceRule,
+    startPosition: Int,
+): Int? {
+    if (rule.pattern.isEmpty()) return null
+    val regex = if (rule.isRegex) rule.regex else Regex(Regex.escape(rule.pattern))
+    var marker = "\u0000LEGADO_REPLACE_LOCATION\u0000"
+    while (text.contains(marker)) marker += "\u0000"
+
+    fun findFrom(start: Int): Int? {
+        val replaced = text.substring(start).replace(
+            rule.name,
+            regex,
+            marker,
+            rule.getValidTimeoutMillisecond(),
+            includeContentInTimeoutMessage = false,
+        )
+        return replaced.indexOf(marker).takeIf { it >= 0 }?.plus(start)
+    }
+
+    val start = startPosition.coerceIn(0, text.length)
+    return findFrom(start) ?: if (start > 0) findFrom(0) else null
 }
 
 
@@ -1458,13 +1484,19 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    suspend fun buildReplacePreview(sourcePosition: Int): ReplacePreview? {
+    suspend fun buildReplacePreview(
+        sourcePosition: Int,
+        locateRule: ReplaceRule? = null,
+    ): ReplacePreview? {
         val currentBook = book ?: return null
         val sourceChapter = curTextChapter?.takeIf {
             it.isCompleted &&
                 it.chapter.index == durChapterIndex &&
                 it.chapter.bookUrl == currentBook.bookUrl
         } ?: return null
+        if (locateRule != null &&
+            sourceChapter.effectiveReplaceRules?.any { it.id == locateRule.id } != true
+        ) return null
         val sourceProgressPosition = durChapterPos
         val chapterIndex = durChapterIndex
         return withContext(IO) {
@@ -1508,22 +1540,40 @@ object ReadBook : CoroutineScope by MainScope() {
                 ensureActive()
                 val sourceText = chapterText(sourceChapter)
                 val previewText = chapterText(previewChapter)
+                val mappedPosition = resolveReplacePreviewPosition(
+                    sourceText = sourceText,
+                    sourceTitleLength = sourceChapter.layoutTitleLength,
+                    sourcePosition = sourcePosition,
+                    previewText = previewText,
+                    previewTitleLength = previewChapter.layoutTitleLength,
+                )
+                val chapterPosition = if (locateRule == null) {
+                    mappedPosition
+                } else {
+                    findNextReplaceRulePosition(
+                        text = previewText.drop(previewChapter.layoutTitleLength.coerceAtLeast(0)),
+                        rule = locateRule,
+                        startPosition = (mappedPosition - previewChapter.layoutTitleLength)
+                            .coerceAtLeast(0),
+                    )?.plus(previewChapter.layoutTitleLength.coerceAtLeast(0))
+                        ?: run {
+                            previewChapter.cancelLayout()
+                            return@withContext null
+                        }
+                }
                 ReplacePreview(
                     sourceChapter = sourceChapter,
                     previewChapter = previewChapter,
                     sourcePosition = sourcePosition,
                     sourceProgressPosition = sourceProgressPosition,
-                    chapterPosition = resolveReplacePreviewPosition(
-                        sourceText = sourceText,
-                        sourceTitleLength = sourceChapter.layoutTitleLength,
-                        sourcePosition = sourcePosition,
-                        previewText = previewText,
-                        previewTitleLength = previewChapter.layoutTitleLength,
-                    ),
+                    chapterPosition = chapterPosition,
                     bookUrl = currentBook.bookUrl,
                     chapterIndex = chapterIndex,
                 )
             } catch (e: CancellationException) {
+                previewChapter.cancelLayout()
+                throw e
+            } catch (e: Exception) {
                 previewChapter.cancelLayout()
                 throw e
             }
