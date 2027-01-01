@@ -65,8 +65,6 @@ class QualitySeekBar @JvmOverloads constructor(
         progressDrawable = ColorDrawable(Color.TRANSPARENT)
         thumb = ColorDrawable(Color.TRANSPARENT)
         contentDescription = context.getString(R.string.audio_play_progress)
-        // 时长未加载前不设默认 100 的假刻度，加载后由同步逻辑写入真实时长
-        max = 0
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
