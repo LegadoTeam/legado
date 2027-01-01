@@ -9,6 +9,8 @@
     <string formatted="false" name="read_aloud_controls_auto_hide">自動隱藏</string>
     <string formatted="false" name="read_aloud_controls_drag">允許拖動</string>
     <string formatted="false" name="read_aloud_controls_dock">貼靠左右邊緣</string>
+    <string formatted="false" name="read_aloud_controls_button_slide">膠囊按鈕滑入漸顯</string>
+    <string formatted="false" name="read_aloud_controls_button_slide_summary">長條切封面膠囊時暫停與關閉按鈕從膠囊向右滑入；關閉則原地漸顯</string>
     <string formatted="false" name="read_aloud_controls_size">長條控制項寬度（dp）</string>
     <string formatted="false" name="read_aloud_controls_size_summary">120–432dp，最大不超過螢幕；高度、文字和暫停圓鈕隨寬度縮放</string>
     <string formatted="false" name="read_aloud_controls_opacity">背景不透明度（%）</string>

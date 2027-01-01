@@ -79,6 +79,7 @@ object PreferKey {
     const val readAloudControlsAutoHide = "readAloudControlsAutoHide"
     const val readAloudControlsDrag = "readAloudControlsDrag"
     const val readAloudControlsDock = "readAloudControlsDock"
+    const val readAloudControlsButtonSlide = "readAloudControlsButtonSlide"
     const val readAloudControlsSize = "readAloudControlsSize"
     const val readAloudControlsWidth = "readAloudControlsWidth"
     const val readAloudControlsOpacity = "readAloudControlsOpacity"

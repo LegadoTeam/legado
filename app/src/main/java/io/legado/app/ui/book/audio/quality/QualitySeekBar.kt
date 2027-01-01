@@ -78,6 +78,8 @@ class QualitySeekBar @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 时长未知（max<=0）时不响应触摸，避免拖动改到假位置
+        if (max <= 0) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> animate().scaleY(1.35f).setDuration(200).start()
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> animate().scaleY(1f).setDuration(200).start()

@@ -943,8 +943,11 @@ class QualityUi(
     /** 只同步自建进度条，不拷贝任何老 TextView 的文本。 */
     fun syncFromOld() {
         val oldMax = binding.playerProgress.max
-        // 章节大小尚未回灌时老进度条 max=0，此时不覆盖新条，避免新条被清零成 0%
-        if (oldMax <= 0) return
+        // 时长尚未加载时老进度条 max=0：新条也清成 0，保持与老条一样不可拖动
+        if (oldMax <= 0) {
+            if (binding.qualityProgress.max != 0) binding.qualityProgress.max = 0
+            return
+        }
         if (binding.qualityProgress.max != oldMax) binding.qualityProgress.max = oldMax
         // 用户拖动期间不覆盖滑块值，避免后台播放进度事件把进度条拽回旧位置
         if (!isUserSeeking) {
@@ -957,7 +960,10 @@ class QualityUi(
     fun syncBothToService() {
         val provider = progressProvider ?: return
         val (svcProgress, svcMax) = provider()
-        if (svcMax <= 0) return
+        if (svcMax <= 0) {
+            if (binding.qualityProgress.max != 0) binding.qualityProgress.max = 0
+            return
+        }
         val p = svcProgress.coerceIn(0, svcMax)
         binding.playerProgress.max = svcMax
         binding.qualityProgress.max = svcMax
@@ -973,6 +979,15 @@ class QualityUi(
 
     fun setLoading(loading: Boolean) {
         binding.qualityPlay.setLoading(loading)
+    }
+
+    /** 正文未加载时锁住进度条触摸：消费事件，不起拖动、不放大小动画、不触发回调 */
+    fun setProgressTouchLocked(locked: Boolean) {
+        if (locked) {
+            binding.qualityProgress.setOnTouchListener { _, _ -> true }
+        } else {
+            binding.qualityProgress.setOnTouchListener(null)
+        }
     }
 
     fun setChapter(text: String?) {
