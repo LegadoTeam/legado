@@ -44,6 +44,8 @@ import io.legado.app.model.BookCover
 import io.legado.app.service.AudioCacheService
 import io.legado.app.service.AudioPlayService
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.audio.quality.QualitySpeedSheet
+import io.legado.app.ui.book.audio.quality.QualityTimerSheet
 import io.legado.app.ui.book.audio.quality.QualityUi
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
@@ -439,28 +441,16 @@ class AudioPlayActivity :
         } else {
             updateSpeed(AudioPlayService.playSpeed)
             binding.tvSpeed.setOnClickListener {
-                speedControlPopup.showAsDropDown(it, 0, (-100).dpToPx(), Gravity.TOP)
+                if (qualityUi.isQuality()) {
+                    showSpeedSheet()
+                } else {
+                    speedControlPopup.showAsDropDown(it, 0, (-100).dpToPx(), Gravity.TOP)
+                }
             }
         }
 
-        binding.ivTimer.setOnClickListener {
-            showDialogFragment(
-                SleepTimerDialog.newInstance(
-                    AudioPlayService.timeMinute,
-                    AudioPlayService.chapterToStop,
-                    useEpisodes = true,
-                )
-            )
-        }
-        binding.tvTimer.setOnClickListener {
-            showDialogFragment(
-                SleepTimerDialog.newInstance(
-                    AudioPlayService.timeMinute,
-                    AudioPlayService.chapterToStop,
-                    useEpisodes = true,
-                )
-            )
-        }
+        binding.ivTimer.setOnClickListener { showTimerSheet() }
+        binding.tvTimer.setOnClickListener { showTimerSheet() }
         binding.tvTimer.setOnLongClickListener {
             // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
             AudioPlay.setTimer(0)
@@ -500,6 +490,38 @@ class AudioPlayActivity :
     private fun updateSpeed(speed: Float) {
         if (!qualityUi.isQuality()) binding.tvSpeed.text = String.format(Locale.ROOT, "%.1fX", speed)
         binding.tvSpeed.contentDescription = getString(R.string.speed_control, speed)
+    }
+
+    /** 新 UI 用封面取色的 MD3 底部弹窗，经典界面保持原弹窗不变。 */
+    private fun showTimerSheet() {
+        if (qualityUi.isQuality()) {
+            QualityTimerSheet(
+                context = this,
+                palette = qualityUi.currentPalette(),
+                initialMinute = AudioPlayService.timeMinute,
+                initialChapter = AudioPlayService.chapterToStop,
+                useEpisodes = true,
+                onApplyMinute = ::onSleepTimerMinute,
+                onApplyChapter = ::onSleepTimerChapter,
+            ).show()
+        } else {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    AudioPlayService.timeMinute,
+                    AudioPlayService.chapterToStop,
+                    useEpisodes = true,
+                )
+            )
+        }
+    }
+
+    private fun showSpeedSheet() {
+        QualitySpeedSheet(
+            context = this,
+            palette = qualityUi.currentPalette(),
+            initialSpeed = AudioPlayService.playSpeed,
+            onSpeedChanged = { AudioPlay.setSpeed(it) },
+        ).show()
     }
 
     private fun initListener() {

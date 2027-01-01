@@ -2018,4 +2018,9 @@
     <string name="similarity_filter_select_dup_sources">Select Same-Site Duplicates (Keep Best)</string>
     <string name="quality_visual">Quality visual effects</string>
     <string name="quality_chapter_format">Chapter %1$d %2$s</string>
+    <string name="timer_preset_duration">Quick presets</string>
+    <string name="read_aloud_timer_chapter_summary">Stop at the end of the chapter once the selected number of chapters is read</string>
+    <string name="read_aloud_adjust_speed">Adjust reading speed</string>
+    <string name="a11y_decrease">Decrease</string>
+    <string name="a11y_increase">Increase</string>
 </resources>

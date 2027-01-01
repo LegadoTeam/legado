@@ -47,6 +47,16 @@
         <item name="paddingTopSystemWindowInsets">true</item>
     </style>
 
+    <!-- 质感视效新 UI 底部弹窗：透明窗口 + edge-to-edge，圆角与封面取色由代码按当前色板设置。 -->
+    <style name="ThemeOverlay.Legado.QualitySheet"
+        parent="Theme.Design.BottomSheetDialog">
+        <item name="android:windowIsFloating">false</item>
+        <item name="enableEdgeToEdge">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+
     <style name="AppTheme.AppBarOverlay.Light" parent="ThemeOverlay.AppCompat.Light">
         <item name="colorAccent">@color/md_grey_900</item>
     </style>

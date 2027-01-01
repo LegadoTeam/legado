@@ -58,6 +58,8 @@ import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.SourceChangeResume
 import io.legado.app.service.resolveSourceChangeResume
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.audio.quality.QualitySpeedSheet
+import io.legado.app.ui.book.audio.quality.QualityTimerSheet
 import io.legado.app.ui.book.audio.quality.QualityUi
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.read.ReadBookActivity
@@ -467,22 +469,8 @@ class ImmersiveListenActivity :
         })
         upSpeedDisplay()
         binding.tvSpeed.setOnClickListener { showSpeedMenu() }
-        binding.ivTimer.setOnClickListener {
-            showDialogFragment(
-                SleepTimerDialog.newInstance(
-                    BaseReadAloudService.timeMinute,
-                    BaseReadAloudService.chapterToStop,
-                )
-            )
-        }
-        binding.tvTimer.setOnClickListener {
-            showDialogFragment(
-                SleepTimerDialog.newInstance(
-                    BaseReadAloudService.timeMinute,
-                    BaseReadAloudService.chapterToStop,
-                )
-            )
-        }
+        binding.ivTimer.setOnClickListener { showTimerSheet() }
+        binding.tvTimer.setOnClickListener { showTimerSheet() }
         binding.tvTimer.setOnLongClickListener {
             // 长按定时气泡直接关闭定时，单击仍走上面的定时设置弹窗
             ReadAloud.setTimer(this, 0)
@@ -546,7 +534,61 @@ class ImmersiveListenActivity :
     }
 
     private fun showSpeedMenu(anchor: View = binding.tvSpeed) {
-        speedControlPopup.showAsDropDown(anchor, 0, (-100).dpToPx(), Gravity.TOP)
+        if (qualityUi.isQuality()) {
+            QualitySpeedSheet(
+                context = this,
+                palette = qualityUi.currentPalette(),
+                initialSpeed = (AppConfig.ttsSpeechRate + 5) / 10f,
+                followSys = AppConfig.ttsFlowSys,
+                showFollowSys = true,
+                onFollowSysChanged = ::applyFollowSys,
+                onSpeedChanged = ::applyImmersiveSpeed,
+            ).show()
+        } else {
+            speedControlPopup.showAsDropDown(anchor, 0, (-100).dpToPx(), Gravity.TOP)
+        }
+    }
+
+    /** 新 UI 用封面取色的 MD3 底部弹窗，经典界面保持原弹窗不变。 */
+    private fun showTimerSheet() {
+        if (qualityUi.isQuality()) {
+            QualityTimerSheet(
+                context = this,
+                palette = qualityUi.currentPalette(),
+                initialMinute = BaseReadAloudService.timeMinute,
+                initialChapter = BaseReadAloudService.chapterToStop,
+                useEpisodes = false,
+                onApplyMinute = ::onSleepTimerMinute,
+                onApplyChapter = ::onSleepTimerChapter,
+            ).show()
+        } else {
+            showDialogFragment(
+                SleepTimerDialog.newInstance(
+                    BaseReadAloudService.timeMinute,
+                    BaseReadAloudService.chapterToStop,
+                )
+            )
+        }
+    }
+
+    private fun applyFollowSys(checked: Boolean) {
+        AppConfig.ttsFlowSys = checked
+        ReadAloud.upTtsSpeechRate(this)
+        if (BaseReadAloudService.isPlay()) {
+            ReadAloud.pause(this)
+            ReadAloud.resume(this)
+        }
+        upSpeedDisplay()
+    }
+
+    private fun applyImmersiveSpeed(speed: Float) {
+        AppConfig.ttsSpeechRate = (speed * 10f - 5f).roundToInt().coerceIn(0, 45)
+        upSpeedDisplay()
+        ReadAloud.upTtsSpeechRate(this)
+        if (BaseReadAloudService.isPlay()) {
+            ReadAloud.pause(this)
+            ReadAloud.resume(this)
+        }
     }
 
     private fun initDragPercentOverlay() {
