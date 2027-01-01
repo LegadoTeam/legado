@@ -1,6 +1,7 @@
 package io.legado.app.help.ai
 
 import io.legado.app.constant.PreferKey
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.storage.aiProofreadDeviceLocalPrefKeys
 import io.legado.app.help.storage.lanTransferIgnoredPrefKeys
 import io.legado.app.ui.book.read.AiProofreadDialog
@@ -1416,5 +1417,211 @@ class AiProofreadProtocolTest {
             streamEndedCleanly = true,
         )
         assertFalse("Short-chapter destructive patch must fail so engine falls back to full-text mode", res.success)
+    }
+
+    @Test
+    fun changeSummaryPreservedAcrossFallbackPlaceholdersPatchEditsAndPersistence() {
+        // 1) 占位语扩展识别
+        assertTrue(AiProofreadProtocol.isNoChangePlaceholder("未发现明显错误。"))
+        assertTrue(AiProofreadProtocol.isNoChangePlaceholder("无明显错漏，未作修改。"))
+        assertTrue(AiProofreadProtocol.isNoChangePlaceholder("- 无需修改！"))
+        assertTrue(AiProofreadProtocol.isNoChangePlaceholder("No changes."))
+        assertFalse(AiProofreadProtocol.isNoChangePlaceholder("- [错字] “青” -> “清”"))
+
+        // 2) 漏写 <<<CHANGE_SUMMARY>>> 标记时，从结束标记后至 CONTEXT_START 前提取说明
+        val rawMissingSummaryTag = """
+            ${AiProofreadProtocol.CONTENT_START}
+            林清风推开木门。
+            ${AiProofreadProtocol.CONTENT_END}
+            修改说明：
+            - [错字] “林青风” -> “林清风”
+            ${AiProofreadProtocol.CONTEXT_START}
+            {"characters":["林清风"],"relationships":[],"locations":[],"items":[],"plotSummary":""}
+            ${AiProofreadProtocol.CONTEXT_END}
+        """.trimIndent()
+        val parsedFallback = AiProofreadProtocol.parseResponse(
+            rawResponse = rawMissingSummaryTag,
+            fallbackOriginal = "林青风推开木门。",
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertEquals("- [错字] “林青风” -> “林清风”", parsedFallback.changeSummary)
+
+        // 3) 补丁模式有改动或重排但模型返回占位语时自动生成补丁摘要
+        val patchOrig = "　　第二段主角林青风推门。\n\n　　第一段落叶满院。\n"
+        val patchWithPlaceholder = """
+            ${AiProofreadProtocol.PATCH_START}
+            {"order":[1,0],"edits":[{"p":0,"find":"林青风","replace":"林清风"}]}
+            ${AiProofreadProtocol.PATCH_END}
+            ${AiProofreadProtocol.SUMMARY_START}
+            无明显错漏，未作修改。
+            ${AiProofreadProtocol.SUMMARY_END}
+        """.trimIndent()
+        val patchRes = AiProofreadProtocol.parseAndApplyPatchResponse(
+            rawResponse = patchWithPlaceholder,
+            originalContent = patchOrig,
+            finishReason = "stop",
+            streamEndedCleanly = true,
+        )
+        assertTrue(patchRes.success)
+        assertTrue(patchRes.changeSummary.contains("林青风"))
+        assertTrue(patchRes.changeSummary.contains("林清风"))
+        assertTrue(patchRes.changeSummary.contains("重排段落顺序"))
+
+        // 4) 仅空白/换行变化时 buildLocalDiffDetails 仍给出非空摘要
+        val wsDiff = AiProofreadProtocol.buildLocalDiffDetails("甲乙丙", "　　甲乙丙\n")
+        assertTrue(wsDiff.contains("排版/空白"))
+
+        // 5) chapterRecords JSON 往返、URL 身份匹配、还原清除与目录合并
+        val ctx = BookProofreadContext(bookUrl = "book://cat", bookName = "目录测试")
+            .markChapterProofread(chapterIndex = 0, chapterUrl = "ch://applied")
+            .upsertChapterRecord(
+                chapterIndex = 0,
+                chapterUrl = "ch://applied",
+                chapterTitle = "旧标题A",
+                applied = true,
+                changeSummary = "- [错字] A",
+                diffLine = "原文 100 字 → 校对后 100 字（0），变动段落约 1 处",
+                now = 100L,
+            )
+            .upsertChapterRecord(
+                chapterIndex = 1,
+                chapterUrl = "ch://unapplied",
+                chapterTitle = "未应用章B",
+                applied = false,
+                changeSummary = "- [漏字] B",
+                diffLine = "原文 120 字 → 校对后 121 字（+1），变动段落约 1 处",
+                now = 200L,
+            )
+            .markChapterProofread(chapterIndex = 2, chapterUrl = "ch://legacy")
+
+        val reloaded = BookProofreadContext.fromJsonString(ctx.toJsonString())
+        assertEquals("- [错字] A", reloaded.findChapterRecord(chapterIndex = 5, chapterUrl = "ch://applied")?.changeSummary)
+        assertNull(reloaded.findChapterRecord(chapterIndex = 0, chapterUrl = "ch://inserted"))
+
+        // 目录前插后索引漂移，buildProofreadCatalogEntries 仍按 URL 精确匹配最新标题与索引
+        val toc = listOf(
+            BookChapter(url = "ch://inserted", title = "序章", bookUrl = "book://cat", index = 0),
+            BookChapter(url = "ch://applied", title = "第一章 新标题A", bookUrl = "book://cat", index = 1),
+            BookChapter(url = "ch://unapplied", title = "第二章 B", bookUrl = "book://cat", index = 2),
+            BookChapter(url = "ch://legacy", title = "第三章 历史已应用", bookUrl = "book://cat", index = 3),
+        )
+        val liveState = AiProofreadTaskState(
+            bookUrl = "book://cat",
+            chapterIndex = 4,
+            status = AiProofreadTaskState.Status.SUCCEEDED,
+            outcome = AiProofreadOutcome(
+                originalContent = "原",
+                proofreadContent = "新",
+                changeSummary = "- [实时] C",
+                diffLine = "原文 1 字 → 校对后 1 字（0）",
+                previousChapterCountUsed = 0,
+                previousContextEntityCount = 0,
+                extractedDelta = BookContextDelta(),
+                mergedContext = reloaded,
+                chapterUrl = "ch://live-only",
+            ),
+            autoApplied = false,
+            chapterUrl = "ch://live-only",
+        )
+        val entries = BookProofreadContext.buildProofreadCatalogEntries(reloaded, toc, listOf(liveState))
+        assertEquals(4, entries.size)
+        assertEquals("ch://applied", entries[0].chapterUrl)
+        assertEquals(1, entries[0].chapterIndex)
+        assertEquals("第一章 新标题A", entries[0].chapterTitle)
+        assertTrue(entries[0].applied)
+        assertEquals("- [错字] A", entries[0].changeSummary)
+
+        assertEquals("ch://unapplied", entries[1].chapterUrl)
+        assertFalse(entries[1].applied)
+        assertEquals("- [漏字] B", entries[1].changeSummary)
+
+        assertEquals("ch://legacy", entries[2].chapterUrl)
+        assertTrue(entries[2].applied)
+
+        assertEquals("ch://live-only", entries[3].chapterUrl)
+        assertFalse(entries[3].inCurrentToc)
+        assertFalse(entries[3].applied)
+        assertEquals("- [实时] C", entries[3].changeSummary)
+
+        // 还原后同时移除 chapterRecords 中的对应记录
+        val afterRestore = reloaded.markChapterRestored(chapterIndex = 1, chapterUrl = "ch://applied")
+        assertNull(afterRestore.findChapterRecord(chapterIndex = 1, chapterUrl = "ch://applied"))
+    }
+
+    @Test
+    fun backgroundAutoDisableDecisionRequiresExhaustedRetriesAndIgnoresCancel() {
+        assertTrue(
+            AiProofreadTaskManager.shouldRetryBackgroundFailure(
+                attemptNumber = 1,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
+        assertTrue(
+            AiProofreadTaskManager.shouldRetryBackgroundFailure(
+                attemptNumber = 2,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
+        assertFalse(
+            AiProofreadTaskManager.shouldRetryBackgroundFailure(
+                attemptNumber = 3,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
+        assertTrue(
+            AiProofreadTaskManager.shouldAutoDisableBackgroundAfterFailure(
+                attemptsUsed = 3,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
+        assertFalse(
+            AiProofreadTaskManager.shouldAutoDisableBackgroundAfterFailure(
+                attemptsUsed = 2,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
+        assertFalse(
+            AiProofreadTaskManager.shouldAutoDisableBackgroundAfterFailure(
+                attemptsUsed = 3,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = true,
+                explicitlyCancelled = true,
+            )
+        )
+        assertFalse(
+            AiProofreadTaskManager.shouldAutoDisableBackgroundAfterFailure(
+                attemptsUsed = 3,
+                maxRetries = 2,
+                autoBackgroundEnabled = true,
+                tokenActive = false,
+                explicitlyCancelled = false,
+            )
+        )
+        assertFalse(
+            AiProofreadTaskManager.shouldAutoDisableBackgroundAfterFailure(
+                attemptsUsed = 3,
+                maxRetries = 2,
+                autoBackgroundEnabled = false,
+                tokenActive = true,
+                explicitlyCancelled = false,
+            )
+        )
     }
 }

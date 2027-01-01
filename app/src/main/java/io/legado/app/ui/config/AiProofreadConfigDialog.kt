@@ -9,6 +9,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.tabs.TabLayout
@@ -20,6 +21,7 @@ import io.legado.app.help.ai.AiProofreadConfig
 import io.legado.app.help.ai.AiProofreadProtocol
 import io.legado.app.help.ai.AiProofreadProvider
 import io.legado.app.help.ai.AiProofreadSettings
+import io.legado.app.help.ai.AiProofreadTaskManager
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.primaryColor
@@ -61,11 +63,12 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
     private var selectedIndex = 0
     private var fetchModelsJob: Job? = null
     private var suppressSwitchConfirm = false
+    private var isBindingForm = false
     private var initialTargetHost: String = ""
 
     override fun onStart() {
         super.onStart()
-        setLayout(0.93f, 0.82f)
+        setLayout(0.94f, 0.86f)
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
@@ -98,7 +101,11 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
 
             updateContextOptionsState()
             setupConsentSwitches()
+            setupLivePreviews()
             bindCurrentProvider()
+            updateAutomationStatusPreview()
+            updateContextScopePreview()
+            updateChunkStrategyPreview()
 
             tvProviderSelector.onClick {
                 saveCurrentFormToProvider()
@@ -221,6 +228,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
     }
 
     private fun persistSettingsAndDismiss(settings: AiProofreadSettings) {
+        val wasAutoBackground = AiProofreadConfig.autoBackground
         saveCurrentFormToProvider()
         val activeProvider = providers[selectedIndex]
         AiProofreadConfig.saveProviders(providers, activeProvider.id)
@@ -234,9 +242,96 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         AiProofreadConfig.includeBookMemo = settings.includeBookMemo
         AiProofreadConfig.experimentalPatchMode = settings.experimentalPatchMode
         AiProofreadConfig.customPrompt = settings.customPrompt
+        if (settings.autoBackground && !wasAutoBackground) {
+            AiProofreadTaskManager.onBackgroundAutoEnabled()
+        }
         AiProofreadConfig.notifyChanged()
         toastOnUi(R.string.ai_proofread_config_saved)
         dismiss()
+    }
+
+    private fun setupLivePreviews() = binding.run {
+        val providerWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isBindingForm) updateProviderStatusPreview()
+            }
+        }
+        etApiUrl.addTextChangedListener(providerWatcher)
+        etApiKey.addTextChangedListener(providerWatcher)
+        etModel.addTextChangedListener(providerWatcher)
+
+        val contextWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isBindingForm) updateContextScopePreview()
+            }
+        }
+        etPrevChapters.addTextChangedListener(contextWatcher)
+
+        val chunkWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isBindingForm) updateChunkStrategyPreview()
+            }
+        }
+        etMaxChunkChars.addTextChangedListener(chunkWatcher)
+    }
+
+    private fun updateProviderStatusPreview() = binding.run {
+        val url = etApiUrl.text?.toString()?.trim().orEmpty()
+        val key = etApiKey.text?.toString()?.trim().orEmpty()
+        val model = etModel.text?.toString()?.trim().orEmpty()
+        val isLocal = AiProofreadConfig.isLocalEndpoint(url)
+        val ready = url.isNotBlank() && model.isNotBlank() && (key.isNotBlank() || isLocal)
+        tvProviderStatus.text = getString(
+            if (ready) R.string.ai_proofread_provider_status_ready else R.string.ai_proofread_provider_status_incomplete
+        )
+        tvProviderStatus.setTextColor(
+            ContextCompat.getColor(
+                requireContext(),
+                if (ready) R.color.success else R.color.secondaryText,
+            )
+        )
+        tvEndpointHint.text = when {
+            url.isBlank() -> getString(R.string.ai_proofread_endpoint_hint_empty)
+            isLocal -> getString(R.string.ai_proofread_endpoint_hint_local)
+            else -> getString(R.string.ai_proofread_endpoint_hint_remote)
+        }
+        updateFetchModelsButtonText(url, key)
+    }
+
+    private fun updateAutomationStatusPreview() = binding.run {
+        val bg = swAutoBackground.isChecked
+        val apply = swAutoApply.isChecked
+        val statusRes = when {
+            bg && apply -> R.string.ai_proofread_automation_bg_apply
+            bg -> R.string.ai_proofread_automation_bg_only
+            apply -> R.string.ai_proofread_automation_manual_apply
+            else -> R.string.ai_proofread_automation_manual
+        }
+        tvAutomationStatus.text = getString(statusRes)
+        tvAutomationStatus.setTextColor(
+            ContextCompat.getColor(
+                requireContext(),
+                if (bg || apply) R.color.success else R.color.secondaryText,
+            )
+        )
+    }
+
+    private fun updateContextScopePreview() = binding.run {
+        tvContextScopePreview.text = describeSendingScope(
+            includeContext = swIncludeContext.isChecked,
+            autoExtract = swAutoExtractContext.isChecked,
+            includeMemo = swIncludeBookMemo.isChecked,
+        )
+    }
+
+    private fun updateChunkStrategyPreview() = binding.run {
+        tvChunkStrategyHint.text = describeChunkStrategy()
     }
 
     private fun updateContextOptionsState() = binding.run {
@@ -246,10 +341,12 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         swIncludeBookMemo.isEnabled = enabled
         etPrevChapters.isEnabled = enabled
         etMaxContextChars.isEnabled = enabled
+        updateContextScopePreview()
     }
 
     private fun setupConsentSwitches() = binding.run {
         swAutoBackground.setOnCheckedChangeListener { _, isChecked ->
+            updateAutomationStatusPreview()
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
             val (model, host) = currentTargetModelAndHost()
             val message = getString(
@@ -270,16 +367,19 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                     suppressSwitchConfirm = true
                     swAutoBackground.isChecked = false
                     suppressSwitchConfirm = false
+                    updateAutomationStatusPreview()
                 },
                 onConfirm = {
                     suppressSwitchConfirm = true
                     swAutoBackground.isChecked = true
                     suppressSwitchConfirm = false
+                    updateAutomationStatusPreview()
                 },
             )
         }
 
         swAutoApply.setOnCheckedChangeListener { _, isChecked ->
+            updateAutomationStatusPreview()
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
             showSwitchConfirmDialog(
                 featureTitle = getString(R.string.ai_proofread_auto_apply_title),
@@ -288,13 +388,19 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                     suppressSwitchConfirm = true
                     swAutoApply.isChecked = false
                     suppressSwitchConfirm = false
+                    updateAutomationStatusPreview()
                 },
                 onConfirm = {
                     suppressSwitchConfirm = true
                     swAutoApply.isChecked = true
                     suppressSwitchConfirm = false
+                    updateAutomationStatusPreview()
                 },
             )
+        }
+
+        swAutoExtractContext.setOnCheckedChangeListener { _, _ ->
+            updateContextScopePreview()
         }
 
         swIncludeContext.setOnCheckedChangeListener { _, isChecked ->
@@ -336,6 +442,7 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
         }
 
         swIncludeBookMemo.setOnCheckedChangeListener { _, isChecked ->
+            updateContextScopePreview()
             if (suppressSwitchConfirm || !isChecked) return@setOnCheckedChangeListener
             val (model, host) = currentTargetModelAndHost()
             showSwitchConfirmDialog(
@@ -345,11 +452,13 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
                     suppressSwitchConfirm = true
                     swIncludeBookMemo.isChecked = false
                     suppressSwitchConfirm = false
+                    updateContextScopePreview()
                 },
                 onConfirm = {
                     suppressSwitchConfirm = true
                     swIncludeBookMemo.isChecked = true
                     suppressSwitchConfirm = false
+                    updateContextScopePreview()
                 },
             )
         }
@@ -453,17 +562,22 @@ class AiProofreadConfigDialog : BaseDialogFragment(R.layout.dialog_ai_proofread_
 
     private fun bindCurrentProvider() = binding.run {
         val current = providers[selectedIndex]
-        tvProviderSelector.text = "${current.displayName} (${selectedIndex + 1}/${providers.size}) ▼"
-        tvDeleteProvider.isEnabled = providers.size > 1
-        tvDeleteProvider.alpha = if (providers.size > 1) 1f else 0.4f
-        etProviderName.setText(current.name)
-        etApiUrl.setText(current.apiUrl)
-        etApiKey.setText(current.apiKey)
-        etModel.setText(current.model)
-        etTimeout.setText(current.timeoutSeconds.toString())
-        swDisableThinking.isChecked = current.disableThinking
+        isBindingForm = true
+        try {
+            tvProviderSelector.text = "${current.displayName} (${selectedIndex + 1}/${providers.size}) ▼"
+            tvDeleteProvider.isEnabled = providers.size > 1
+            tvDeleteProvider.alpha = if (providers.size > 1) 1f else 0.4f
+            etProviderName.setText(current.name)
+            etApiUrl.setText(current.apiUrl)
+            etApiKey.setText(current.apiKey)
+            etModel.setText(current.model)
+            etTimeout.setText(current.timeoutSeconds.toString())
+            swDisableThinking.isChecked = current.disableThinking
+        } finally {
+            isBindingForm = false
+        }
 
-        updateFetchModelsButtonText(current.apiUrl, current.apiKey)
+        updateProviderStatusPreview()
         val canAutoFetch = current.apiUrl.isNotBlank() &&
             (current.apiKey.isNotBlank() || AiProofreadConfig.isLocalEndpoint(current.apiUrl))
         if (canAutoFetch && modelsCache[modelCacheKey(current.apiUrl, current.apiKey)].isNullOrEmpty()) {

@@ -3,6 +3,12 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <item
+        android:id="@+id/menu_ai_proofread_catalog"
+        android:icon="@drawable/ic_toc"
+        android:title="@string/ai_proofread_catalog"
+        app:showAsAction="always" />
+
+    <item
         android:id="@+id/menu_ai_toggle_original"
         android:title="@string/ai_proofread_view_original"
         app:showAsAction="never" />

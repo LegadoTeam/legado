@@ -336,19 +336,18 @@ object AiProofreadEngine {
             }
 
             if (patchAttempt.success) {
-                val combinedSummary = if (
-                    patchAttempt.content.trim() != original.trim() &&
-                    AiProofreadProtocol.isNoChangePlaceholder(patchAttempt.changeSummary)
-                ) {
-                    AiProofreadProtocol.buildLocalDiffDetails(original, patchAttempt.content)
-                        .ifBlank { patchAttempt.changeSummary.ifBlank { "已完成实验性补丁校对" } }
-                } else {
-                    patchAttempt.changeSummary.ifBlank {
-                        buildString {
-                            append("已完成实验性补丁校对（应用 ${patchAttempt.appliedEditCount} 处修改")
-                            if (patchAttempt.reordered) append("，已重排段落顺序")
-                            append("）")
-                        }
+                val combinedSummary = when {
+                    patchAttempt.content != original &&
+                        AiProofreadProtocol.isNoChangePlaceholder(patchAttempt.changeSummary) -> {
+                        AiProofreadProtocol.buildLocalDiffDetails(original, patchAttempt.content)
+                            .ifBlank { patchAttempt.changeSummary.ifBlank { "已完成实验性补丁校对" } }
+                    }
+                    patchAttempt.changeSummary.isNotBlank() -> patchAttempt.changeSummary
+                    patchAttempt.content == original -> "未发现明显错漏，正文无修改"
+                    else -> buildString {
+                        append("已完成实验性补丁校对（应用 ${patchAttempt.appliedEditCount} 处修改")
+                        if (patchAttempt.reordered) append("，已重排段落顺序")
+                        append("）")
                     }
                 }
                 val mergedContext = if (useExtractContext) {
@@ -736,8 +735,24 @@ object AiProofreadEngine {
             }
 
             proofreadParts.add(ProofreadChunk(parsed.proofreadContent, chunk.separatorBefore))
-            if (parsed.changeSummary.isNotBlank()) {
-                summaries.add(parsed.changeSummary)
+            val chunkSummary = if (
+                parsed.proofreadContent != chunkText &&
+                AiProofreadProtocol.isNoChangePlaceholder(parsed.changeSummary)
+            ) {
+                AiProofreadProtocol.buildLocalDiffDetails(chunkText, parsed.proofreadContent)
+            } else {
+                parsed.changeSummary.trim()
+            }
+            if (chunkSummary.isNotBlank()) {
+                val formattedChunkSummary = if (
+                    totalChunksPlanned > 1 &&
+                    !AiProofreadProtocol.isNoChangePlaceholder(chunkSummary)
+                ) {
+                    "【第 ${index + 1}/$totalChunksPlanned 段】\n$chunkSummary"
+                } else {
+                    chunkSummary
+                }
+                summaries.add(formattedChunkSummary)
             }
             if (parsed.thinkingContent.isNotBlank()) {
                 val prefix = if (totalChunksPlanned > 1) "【第 ${index + 1}/$totalChunksPlanned 段】\n" else ""
@@ -783,19 +798,12 @@ object AiProofreadEngine {
 
         val combinedContent = AiProofreadProtocol.joinProofreadChunks(proofreadParts)
         val meaningfulSummaries = summaries.filterNot { AiProofreadProtocol.isNoChangePlaceholder(it) }
-        val aiSummary = when {
+        val combinedSummary = when {
             meaningfulSummaries.isNotEmpty() -> meaningfulSummaries.joinToString("\n")
+            combinedContent != original -> AiProofreadProtocol.buildLocalDiffDetails(original, combinedContent)
+                .ifBlank { "已完成校对（调整了段落排版或空白）" }
             summaries.isNotEmpty() -> summaries.first()
-            else -> ""
-        }
-        val combinedSummary = if (
-            combinedContent.trim() != original.trim() &&
-            AiProofreadProtocol.isNoChangePlaceholder(aiSummary)
-        ) {
-            AiProofreadProtocol.buildLocalDiffDetails(original, combinedContent)
-                .ifBlank { aiSummary.ifBlank { "已完成校对（AI 未返回修改说明）" } }
-        } else {
-            aiSummary.ifBlank { "已完成校对（AI 未返回修改说明）" }
+            else -> "未发现明显错漏，正文无修改"
         }
         val combinedThinking = thinkingParts.joinToString("\n\n")
         val combinedDelta = BookContextDelta(
@@ -841,6 +849,8 @@ object AiProofreadEngine {
         expectedChapterUrl: String? = null,
         expectedSourceRaw: String? = null,
         forceOverwrite: Boolean = false,
+        changeSummary: String = "",
+        diffLine: String = "",
     ): ApplyResultStatus {
         val currentChapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapter.index)
         // 无论是否强制覆盖，只要当前索引章节已不存在或 URL 与请求时不同，均必须停止写回
@@ -889,6 +899,9 @@ object AiProofreadEngine {
             chapterIndex = targetChapter.index,
             saveEntities = saveContext,
             chapterUrl = targetChapter.url,
+            chapterTitle = targetChapter.title,
+            changeSummary = changeSummary,
+            diffLine = diffLine,
         ).let { }
         return ApplyResultStatus.APPLIED
     }

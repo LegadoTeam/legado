@@ -5,6 +5,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.BookChapter
 import io.legado.app.utils.MD5Utils
 import splitties.init.appCtx
 import java.io.File
@@ -28,6 +29,33 @@ data class BookContextDelta(
 }
 
 /**
+ * 单章校对持久化记录：用于「本书已校对目录」展示（区分已应用/未应用）以及跨重启保留修改说明。
+ */
+data class ChapterProofreadRecord(
+    val chapterUrl: String = "",
+    val chapterIndex: Int = -1,
+    val chapterTitle: String = "",
+    val applied: Boolean = false,
+    val changeSummary: String = "",
+    val diffLine: String = "",
+    val updatedAt: Long = 0L,
+)
+
+/**
+ * 「本书已校对目录」列表条目（整合持久化记录与内存中最新运行态）。
+ */
+data class ProofreadCatalogEntry(
+    val chapterIndex: Int,
+    val chapterUrl: String,
+    val chapterTitle: String,
+    val applied: Boolean,
+    val changeSummary: String = "",
+    val diffLine: String = "",
+    val updatedAt: Long = 0L,
+    val inCurrentToc: Boolean = true,
+)
+
+/**
  * 按书籍维度持久化的前文设定档案：记录人物、人物关系、地址/地点、物品/专有名词、前文概要及已校对章节索引。
  * 每次 AI 校对后可自动合并更新，也支持用户在界面中手动查看与编辑。
  */
@@ -44,6 +72,7 @@ data class BookProofreadContext(
     val proofreadChapterUrls: List<String> = emptyList(),
     val restoredChapterUrls: List<String> = emptyList(),
     val usesUrlIdentity: Boolean = false,
+    val chapterRecords: List<ChapterProofreadRecord> = emptyList(),
     val lastUpdatedChapterIndex: Int = -1,
     val updatedAt: Long = 0L,
 ) {
@@ -71,6 +100,66 @@ data class BookProofreadContext(
             if (usesUrlIdentity || proofreadChapterUrls.isNotEmpty() || restoredChapterUrls.isNotEmpty()) return false
         }
         return chapterIndex in restoredChapterIndices
+    }
+
+    fun findChapterRecord(
+        chapterIndex: Int,
+        chapterUrl: String? = null,
+    ): ChapterProofreadRecord? {
+        val normalizedUrl = chapterUrl?.takeIf { it.isNotBlank() }
+        if (normalizedUrl != null) {
+            chapterRecords.lastOrNull { it.chapterUrl == normalizedUrl }?.let { return it }
+            if (usesUrlIdentity ||
+                proofreadChapterUrls.isNotEmpty() ||
+                restoredChapterUrls.isNotEmpty() ||
+                chapterRecords.any { it.chapterUrl.isNotBlank() }
+            ) {
+                return null
+            }
+        }
+        return chapterRecords.lastOrNull { it.chapterIndex == chapterIndex }
+    }
+
+    fun upsertChapterRecord(
+        chapterIndex: Int,
+        chapterUrl: String? = null,
+        chapterTitle: String = "",
+        applied: Boolean,
+        changeSummary: String = "",
+        diffLine: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): BookProofreadContext {
+        val normalizedUrl = chapterUrl?.takeIf { it.isNotBlank() }
+        if (chapterIndex < 0 && normalizedUrl == null) return this
+        val existing = if (normalizedUrl != null) {
+            chapterRecords.lastOrNull { it.chapterUrl == normalizedUrl }
+        } else {
+            chapterRecords.lastOrNull { it.chapterUrl.isBlank() && it.chapterIndex == chapterIndex }
+        }
+        val mergedTitle = chapterTitle.trim().ifBlank { existing?.chapterTitle.orEmpty() }
+        val mergedSummary = changeSummary.trim().ifBlank { existing?.changeSummary.orEmpty() }
+            .take(MAX_CHAPTER_SUMMARY_CHARS)
+        val mergedDiffLine = diffLine.trim().ifBlank { existing?.diffLine.orEmpty() }
+            .take(MAX_CHAPTER_DIFF_LINE_CHARS)
+        val updatedRecord = ChapterProofreadRecord(
+            chapterUrl = normalizedUrl.orEmpty(),
+            chapterIndex = if (chapterIndex >= 0) chapterIndex else (existing?.chapterIndex ?: -1),
+            chapterTitle = mergedTitle,
+            applied = applied,
+            changeSummary = mergedSummary,
+            diffLine = mergedDiffLine,
+            updatedAt = now,
+        )
+        val filtered = if (normalizedUrl != null) {
+            chapterRecords.filterNot { it.chapterUrl == normalizedUrl }
+        } else {
+            chapterRecords.filterNot { it.chapterUrl.isBlank() && it.chapterIndex == chapterIndex }
+        }
+        return copy(
+            chapterRecords = (filtered + updatedRecord).takeLast(MAX_PROOFREAD_CHAPTER_RECORDS),
+            usesUrlIdentity = usesUrlIdentity || normalizedUrl != null,
+            updatedAt = now,
+        )
     }
 
     fun markChapterProofread(
@@ -125,7 +214,17 @@ data class BookProofreadContext(
         val normalizedUrl = chapterUrl?.takeIf { it.isNotBlank() }
         val hasIndex = chapterIndex in proofreadChapterIndices
         val hasUrl = normalizedUrl != null && normalizedUrl in proofreadChapterUrls
-        if (!hasIndex && !hasUrl) return this
+        val hasRecord = if (normalizedUrl != null) {
+            chapterRecords.any { it.chapterUrl == normalizedUrl }
+        } else {
+            chapterRecords.any { it.chapterUrl.isBlank() && it.chapterIndex == chapterIndex }
+        }
+        if (!hasIndex && !hasUrl && !hasRecord) return this
+        val remainingRecords = if (normalizedUrl != null) {
+            chapterRecords.filterNot { it.chapterUrl == normalizedUrl }
+        } else {
+            chapterRecords.filterNot { it.chapterUrl.isBlank() && it.chapterIndex == chapterIndex }
+        }
         return copy(
             proofreadChapterIndices = proofreadChapterIndices.filterNot { it == chapterIndex },
             proofreadChapterUrls = if (normalizedUrl != null) {
@@ -133,6 +232,7 @@ data class BookProofreadContext(
             } else {
                 proofreadChapterUrls
             },
+            chapterRecords = remainingRecords,
             updatedAt = now,
         )
     }
@@ -158,6 +258,11 @@ data class BookProofreadContext(
         } else {
             restoredChapterUrls
         }
+        val remainingRecords = if (normalizedUrl != null) {
+            chapterRecords.filterNot { it.chapterUrl == normalizedUrl }
+        } else {
+            chapterRecords.filterNot { it.chapterUrl.isBlank() && it.chapterIndex == chapterIndex }
+        }
         return copy(
             proofreadChapterIndices = if (chapterIndex >= 0) {
                 proofreadChapterIndices.filterNot { it == chapterIndex }
@@ -171,6 +276,7 @@ data class BookProofreadContext(
                 proofreadChapterUrls
             },
             restoredChapterUrls = updatedRestoredUrls,
+            chapterRecords = remainingRecords,
             usesUrlIdentity = usesUrlIdentity || normalizedUrl != null,
             updatedAt = now,
         )
@@ -294,6 +400,19 @@ data class BookProofreadContext(
         add("proofreadChapterUrls", stringArray(proofreadChapterUrls))
         add("restoredChapterUrls", stringArray(restoredChapterUrls))
         addProperty("usesUrlIdentity", usesUrlIdentity)
+        add("chapterRecords", JsonArray().apply {
+            chapterRecords.forEach { rec ->
+                add(JsonObject().apply {
+                    addProperty("chapterUrl", rec.chapterUrl)
+                    addProperty("chapterIndex", rec.chapterIndex)
+                    addProperty("chapterTitle", rec.chapterTitle)
+                    addProperty("applied", rec.applied)
+                    addProperty("changeSummary", rec.changeSummary)
+                    addProperty("diffLine", rec.diffLine)
+                    addProperty("updatedAt", rec.updatedAt)
+                })
+            }
+        })
         addProperty("lastUpdatedChapterIndex", lastUpdatedChapterIndex)
         addProperty("updatedAt", updatedAt)
     }.toString()
@@ -305,6 +424,8 @@ data class BookProofreadContext(
         private const val MAX_ITEMS = 80
         private const val MAX_PLOT_SUMMARY_CHARS = 1500
         private const val MAX_PROOFREAD_CHAPTER_RECORDS = 1000
+        private const val MAX_CHAPTER_SUMMARY_CHARS = 2000
+        private const val MAX_CHAPTER_DIFF_LINE_CHARS = 240
 
         private const val PROMPT_MAX_CHARACTERS = 45
         private const val PROMPT_MAX_RELATIONSHIPS = 30
@@ -345,8 +466,132 @@ data class BookProofreadContext(
                     readStringList(obj, "proofreadChapterUrls").any { it.isNotBlank() } ||
                         readStringList(obj, "restoredChapterUrls").any { it.isNotBlank() },
                 ),
+                chapterRecords = readChapterRecords(obj),
                 lastUpdatedChapterIndex = readInt(obj, "lastUpdatedChapterIndex", -1),
                 updatedAt = readLong(obj, "updatedAt", 0L),
+            )
+        }
+
+        private fun readChapterRecords(obj: JsonObject): List<ChapterProofreadRecord> {
+            val elem = obj.get("chapterRecords") ?: return emptyList()
+            if (!elem.isJsonArray) return emptyList()
+            return elem.asJsonArray.mapNotNull { item ->
+                if (!item.isJsonObject) return@mapNotNull null
+                val recObj = item.asJsonObject
+                val url = readString(recObj, "chapterUrl")
+                val idx = readInt(recObj, "chapterIndex", -1)
+                if (url.isBlank() && idx < 0) return@mapNotNull null
+                ChapterProofreadRecord(
+                    chapterUrl = url,
+                    chapterIndex = idx,
+                    chapterTitle = readString(recObj, "chapterTitle"),
+                    applied = readBoolean(recObj, "applied", false),
+                    changeSummary = readString(recObj, "changeSummary").take(MAX_CHAPTER_SUMMARY_CHARS),
+                    diffLine = readString(recObj, "diffLine").take(MAX_CHAPTER_DIFF_LINE_CHARS),
+                    updatedAt = readLong(recObj, "updatedAt", 0L),
+                )
+            }.takeLast(MAX_PROOFREAD_CHAPTER_RECORDS)
+        }
+
+        /**
+         * 汇总本书「已校对目录」：合并持久化章节记录、历史已应用记录与内存中最新运行态。
+         * 已匹配当前目录的章节按章节索引升序排列，不在当前目录中的历史记录置于末尾按更新时间倒序排列。
+         */
+        fun buildProofreadCatalogEntries(
+            context: BookProofreadContext,
+            tocChapters: List<BookChapter>,
+            liveStates: List<AiProofreadTaskState> = emptyList(),
+        ): List<ProofreadCatalogEntry> {
+            val byUrl = tocChapters.associateBy { it.url }
+            val byIndex = tocChapters.associateBy { it.index }
+            val merged = LinkedHashMap<String, ProofreadCatalogEntry>()
+
+            // 1. 持久化章节记录（含已应用与未应用，以及保存的修改说明）
+            for (rec in context.chapterRecords) {
+                val matchedChapter = when {
+                    rec.chapterUrl.isNotBlank() -> byUrl[rec.chapterUrl]
+                    !context.usesUrlIdentity && rec.chapterIndex >= 0 -> byIndex[rec.chapterIndex]
+                    else -> null
+                }
+                val key = rec.chapterUrl.ifBlank { "idx:${rec.chapterIndex}" }
+                merged[key] = ProofreadCatalogEntry(
+                    chapterIndex = matchedChapter?.index ?: rec.chapterIndex,
+                    chapterUrl = matchedChapter?.url ?: rec.chapterUrl,
+                    chapterTitle = matchedChapter?.title?.takeIf { it.isNotBlank() }
+                        ?: rec.chapterTitle,
+                    applied = rec.applied,
+                    changeSummary = rec.changeSummary,
+                    diffLine = rec.diffLine,
+                    updatedAt = rec.updatedAt,
+                    inCurrentToc = matchedChapter != null,
+                )
+            }
+
+            // 2. 兼容旧版本仅保存 proofreadChapterUrls / proofreadChapterIndices 的已应用章节
+            for (url in context.proofreadChapterUrls) {
+                if (url.isBlank() || merged.containsKey(url)) continue
+                val matchedChapter = byUrl[url]
+                merged[url] = ProofreadCatalogEntry(
+                    chapterIndex = matchedChapter?.index ?: -1,
+                    chapterUrl = url,
+                    chapterTitle = matchedChapter?.title.orEmpty(),
+                    applied = true,
+                    updatedAt = context.updatedAt,
+                    inCurrentToc = matchedChapter != null,
+                )
+            }
+            if (!context.usesUrlIdentity && context.proofreadChapterUrls.isEmpty()) {
+                for (idx in context.proofreadChapterIndices) {
+                    val matchedChapter = byIndex[idx]
+                    val key = matchedChapter?.url?.takeIf { it.isNotBlank() } ?: "idx:$idx"
+                    if (merged.containsKey(key)) continue
+                    merged[key] = ProofreadCatalogEntry(
+                        chapterIndex = matchedChapter?.index ?: idx,
+                        chapterUrl = matchedChapter?.url.orEmpty(),
+                        chapterTitle = matchedChapter?.title.orEmpty(),
+                        applied = true,
+                        updatedAt = context.updatedAt,
+                        inCurrentToc = matchedChapter != null,
+                    )
+                }
+            }
+
+            // 3. 合并内存中最新 SUCCEEDED 任务状态（确保刚完成的未应用结果或最新修改说明实时可见）
+            for (state in liveStates) {
+                if (state.bookUrl != context.bookUrl) continue
+                if (state.status != AiProofreadTaskState.Status.SUCCEEDED) continue
+                val stateUrl = state.chapterUrl.ifBlank { state.outcome?.chapterUrl.orEmpty() }
+                val matchedChapter = when {
+                    stateUrl.isNotBlank() -> byUrl[stateUrl]
+                    state.chapterIndex >= 0 -> byIndex[state.chapterIndex]
+                    else -> null
+                }
+                val key = stateUrl.ifBlank { "idx:${state.chapterIndex}" }
+                val existing = merged[key]
+                merged[key] = ProofreadCatalogEntry(
+                    chapterIndex = matchedChapter?.index ?: existing?.chapterIndex ?: state.chapterIndex,
+                    chapterUrl = matchedChapter?.url ?: stateUrl.ifBlank { existing?.chapterUrl.orEmpty() },
+                    chapterTitle = matchedChapter?.title?.takeIf { it.isNotBlank() }
+                        ?: existing?.chapterTitle.orEmpty(),
+                    applied = state.autoApplied,
+                    changeSummary = state.outcome?.changeSummary.orEmpty()
+                        .ifBlank { existing?.changeSummary.orEmpty() },
+                    diffLine = state.outcome?.diffLine.orEmpty()
+                        .ifBlank { existing?.diffLine.orEmpty() },
+                    updatedAt = existing?.updatedAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    inCurrentToc = matchedChapter != null,
+                )
+            }
+
+            return merged.values.sortedWith(
+                compareByDescending<ProofreadCatalogEntry> { it.inCurrentToc }
+                    .thenComparator { a, b ->
+                        if (a.inCurrentToc && b.inCurrentToc) {
+                            a.chapterIndex.compareTo(b.chapterIndex)
+                        } else {
+                            b.updatedAt.compareTo(a.updatedAt)
+                        }
+                    }
             )
         }
 
@@ -542,6 +787,9 @@ object BookContextMemoryStore {
         chapterIndex: Int,
         saveEntities: Boolean,
         chapterUrl: String? = null,
+        chapterTitle: String = "",
+        changeSummary: String = "",
+        diffLine: String = "",
     ): BookProofreadContext {
         val latest = load(bookUrl, bookName)
         val withEntities = if (saveEntities && delta != null && !delta.isEmpty()) {
@@ -550,9 +798,67 @@ object BookContextMemoryStore {
             latest
         }
         val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
-        val finalContext = withEntities.markChapterProofread(chapterIndex, resolvedUrl)
+        val finalContext = withEntities
+            .markChapterProofread(chapterIndex, resolvedUrl)
+            .upsertChapterRecord(
+                chapterIndex = chapterIndex,
+                chapterUrl = resolvedUrl,
+                chapterTitle = chapterTitle,
+                applied = true,
+                changeSummary = changeSummary,
+                diffLine = diffLine,
+            )
         save(finalContext)
         return finalContext
+    }
+
+    /**
+     * 持久化单章校对记录与修改说明（不改动 proofreadChapterUrls/Indices，
+     * 供「校对完成但尚未应用」的章节在重启或内存淘汰后仍能出现在已校对目录并保留修改说明）。
+     */
+    @Synchronized
+    fun recordChapterProofreadState(
+        bookUrl: String,
+        bookName: String,
+        chapterIndex: Int,
+        chapterUrl: String? = null,
+        chapterTitle: String = "",
+        applied: Boolean,
+        changeSummary: String = "",
+        diffLine: String = "",
+    ): BookProofreadContext {
+        val resolvedUrl = resolveChapterUrl(bookUrl, chapterIndex, chapterUrl)
+        val current = load(bookUrl, bookName)
+        val updated = current.upsertChapterRecord(
+            chapterIndex = chapterIndex,
+            chapterUrl = resolvedUrl,
+            chapterTitle = chapterTitle,
+            applied = applied,
+            changeSummary = changeSummary,
+            diffLine = diffLine,
+        )
+        save(updated)
+        return updated
+    }
+
+    /**
+     * 仅清空累计的前文设定实体与剧情概要，完整保留已校对目录、已还原标记与修改说明。
+     */
+    @Synchronized
+    fun clearEntities(bookUrl: String) {
+        if (bookUrl.isBlank()) return
+        val current = load(bookUrl)
+        save(
+            current.copy(
+                characters = emptyList(),
+                relationships = emptyList(),
+                locations = emptyList(),
+                items = emptyList(),
+                plotSummary = "",
+                lastUpdatedChapterIndex = -1,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 
     @Synchronized

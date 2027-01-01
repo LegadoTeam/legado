@@ -23,6 +23,7 @@ import io.legado.app.help.ai.AiProofreadTaskState
 import io.legado.app.help.ai.ApplyResultStatus
 import io.legado.app.help.ai.BookContextMemoryStore
 import io.legado.app.help.ai.BookOriginalBackupStore
+import io.legado.app.help.ai.ChapterProofreadRecord
 import io.legado.app.help.ai.RestoreResultStatus
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
@@ -140,6 +141,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
     private var configChangedDuringRun: Boolean = false
     private var chapterAlreadyProofread: Boolean = false
     private var initialEntityCount: Int = 0
+    private var persistedSummaryRecord: ChapterProofreadRecord? = null
     private var lastStreamContent: String = ""
     private var lastStreamThinking: String = ""
     private var followContentBottom: Boolean = true
@@ -282,6 +284,13 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.menu_ai_proofread_catalog -> {
+                AiProofreadCatalogDialog.newInstance(
+                    bookUrl = targetBookUrl,
+                    currentChapterIndex = targetChapterIndex,
+                    currentChapterUrl = targetChapterUrl,
+                ).show(childFragmentManager, "aiProofreadCatalog")
+            }
             R.id.menu_ai_toggle_original -> toggleOriginalView(item)
             R.id.menu_ai_restore_original -> restoreOriginalContent()
             R.id.menu_ai_context_memory -> showContextMemoryDialog()
@@ -403,6 +412,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     AiProofreadTaskState.Status.FAILED -> {
                         binding.tvStart.text = getString(R.string.ai_proofread_retry)
                         binding.tvStart.onClick { startProofread() }
+                        renderPersistedSummaryIfNoOutcome()
                         val failMessage = getString(
                             R.string.ai_proofread_failed,
                             state.errorMessage.orEmpty()
@@ -425,7 +435,22 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
         val entityCount: Int,
         val configured: Boolean,
         val alreadyProofread: Boolean,
+        val savedRecord: ChapterProofreadRecord? = null,
     )
+
+    private fun renderPersistedSummaryIfNoOutcome() {
+        if (lastOutcome != null) return
+        val record = persistedSummaryRecord ?: return
+        val hasDiff = record.diffLine.isNotBlank()
+        val hasSummary = record.changeSummary.isNotBlank()
+        if (!hasDiff && !hasSummary) return
+        binding.tvDiffStats.isVisible = hasDiff
+        binding.vSummaryDivider.isVisible = hasDiff
+        binding.tvDiffStats.text = record.diffLine
+        binding.tvChangeSummary.text = record.changeSummary.ifBlank {
+            getString(R.string.ai_proofread_summary_empty)
+        }
+    }
 
     private fun loadInitialPreviewAndMaybeStart() {
         val existingTask = AiProofreadTaskManager.currentFor(
@@ -451,6 +476,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         entityCount = ctxMemory.totalEntityCount,
                         configured = AiProofreadConfig.isConfigured,
                         alreadyProofread = ctxMemory.isChapterProofread(targetChapterIndex, chapter.url),
+                        savedRecord = ctxMemory.findChapterRecord(targetChapterIndex, chapter.url),
                     )
                 } ?: return@launch
                 if (loaded.chapterUrl.isNotBlank()) {
@@ -462,6 +488,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 chapterContentLoaded = true
                 chapterAlreadyProofread = loaded.alreadyProofread
                 initialEntityCount = loaded.entityCount
+                persistedSummaryRecord = loaded.savedRecord
                 // 若当前位置章节已与旧任务快照不同（目录前插等），回退展示新章节自身正文与发送范围
                 val matchedTask = AiProofreadTaskManager.currentFor(
                     targetBookUrl,
@@ -474,6 +501,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     taskHeadlineStatus = null
                     binding.tvContent.text = loaded.content
                     setLoadingState(false, "")
+                    renderPersistedSummaryIfNoOutcome()
+                } else if (matchedTask.status != AiProofreadTaskState.Status.SUCCEEDED) {
+                    renderPersistedSummaryIfNoOutcome()
                 }
                 refreshSendScopeBannerIfIdle(forceShowScope = false)
                 refreshRestoreButtonVisibility()
@@ -496,6 +526,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                     entityCount = ctxMemory.totalEntityCount,
                     configured = AiProofreadConfig.isConfigured,
                     alreadyProofread = ctxMemory.isChapterProofread(targetChapterIndex, chapter.url),
+                    savedRecord = ctxMemory.findChapterRecord(targetChapterIndex, chapter.url),
                 )
             }
             if (loaded == null) {
@@ -509,7 +540,9 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
             chapterContentLoaded = true
             chapterAlreadyProofread = loaded.alreadyProofread
             initialEntityCount = loaded.entityCount
+            persistedSummaryRecord = loaded.savedRecord
             binding.tvContent.text = loaded.content
+            renderPersistedSummaryIfNoOutcome()
             refreshSendScopeBannerIfIdle(forceShowScope = false)
             refreshRestoreButtonVisibility()
         }
@@ -771,7 +804,7 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                 if (contextText.isNotBlank()) {
                     negativeButton(R.string.clear) {
                         viewLifecycleOwner.lifecycleScope.launch(IO) {
-                            BookContextMemoryStore.clear(targetBookUrl)
+                            BookContextMemoryStore.clearEntities(targetBookUrl)
                             withContext(Main) {
                                 toastOnUi(R.string.ai_proofread_context_cleared)
                             }
@@ -846,6 +879,8 @@ class AiProofreadDialog : BaseDialogFragment(R.layout.dialog_ai_proofread),
                         expectedChapterUrl = outcome.chapterUrl.takeIf { it.isNotEmpty() },
                         expectedSourceRaw = outcome.sourceRawSnapshot,
                         forceOverwrite = forceOverwrite,
+                        changeSummary = outcome.changeSummary,
+                        diffLine = outcome.diffLine,
                     )
                 }
             }

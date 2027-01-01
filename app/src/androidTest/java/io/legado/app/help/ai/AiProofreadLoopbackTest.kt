@@ -814,6 +814,196 @@ class AiProofreadLoopbackTest {
         }
     }
 
+    @Test
+    fun backgroundAutoProofreadRetriesAndAutoDisablesAfterRepeatedFailures() = runBlocking {
+        val orig0 = "　　后台自动重试测试第一章原文。".repeat(6) + "\n"
+        val fixed0 = "　　后台自动重试测试第一章已修。".repeat(6) + "\n"
+        val (book1, ch1) = createBookAndChapter(orig0, chapterUrlSuffix = "bgRetryOk")
+        val retryOkServer = startServer { req ->
+            if (req.requestIndex == 0) {
+                SseReply(chunks = listOf("断"), finishReason = null, dropConnectionMidStream = true)
+            } else {
+                val reply = buildString {
+                    appendLine(AiProofreadProtocol.CONTENT_START)
+                    append(fixed0)
+                    appendLine()
+                    appendLine(AiProofreadProtocol.CONTENT_END)
+                    appendLine(AiProofreadProtocol.SUMMARY_START)
+                    appendLine("- [错字] “原文” -> “已修”")
+                    append(AiProofreadProtocol.SUMMARY_END)
+                }
+                SseReply(chunks = listOf(reply), finishReason = "stop")
+            }
+        }
+
+        val (book2, ch2_0) = createBookAndChapter("　　持续失败测试第一章。".repeat(6) + "\n", chapterUrlSuffix = "bgFail0")
+        val ch2_1 = BookChapter(
+            url = "local-loopback-chapter-${book2.bookUrl}-bgFail1",
+            title = "第二章 测试",
+            bookUrl = book2.bookUrl,
+            index = 1,
+        )
+        appDb.bookChapterDao.insert(ch2_1)
+        BookHelp.saveText(book2, ch2_1, "　　持续失败测试第二章。".repeat(6) + "\n")
+        val alwaysFailServer = startServer { _ ->
+            SseReply(chunks = listOf("断"), finishReason = null, dropConnectionMidStream = true)
+        }
+
+        val prevProviders = AiProofreadConfig.getProviders()
+        val prevActiveId = AiProofreadConfig.activeProviderId
+        val prevAutoBg = AiProofreadConfig.autoBackground
+        val prevAutoApply = AiProofreadConfig.autoApply
+        val prevDelayMs = AiProofreadTaskManager.backgroundRetryDelayMs
+        try {
+            AiProofreadTaskManager.backgroundRetryDelayMs = 50L
+            val providerOk = AiProofreadProvider(
+                id = "bg-retry-ok",
+                name = "BgRetryOk",
+                apiUrl = "${retryOkServer.baseUrl}/v1/chat/completions",
+                apiKey = "",
+                model = "loopback-mock-model",
+                timeoutSeconds = 30,
+                disableThinking = true,
+            )
+            AiProofreadConfig.saveProviders(listOf(providerOk), providerOk.id)
+            AiProofreadConfig.autoBackground = true
+            AiProofreadConfig.autoApply = true
+            AiProofreadTaskManager.onBackgroundAutoEnabled()
+
+            // 1) 偶发断流后自动重试成功：不关闭后台自动校对，并持久化修改说明
+            AiProofreadTaskManager.scheduleBackgroundProofread(book1.bookUrl, ch1.index)
+            val deadline1 = System.currentTimeMillis() + 5000L
+            while (System.currentTimeMillis() < deadline1 &&
+                AiProofreadTaskManager.currentFor(book1.bookUrl, ch1.index, ch1.url)?.status != AiProofreadTaskState.Status.SUCCEEDED
+            ) {
+                Thread.sleep(50)
+            }
+            assertEquals(2, retryOkServer.requestCount)
+            assertTrue("Transient failure recovered by retry must keep autoBackground enabled", AiProofreadConfig.autoBackground)
+            assertEquals(fixed0, BookHelp.getContent(book1, ch1))
+            val savedRec = BookContextMemoryStore.load(book1.bookUrl, book1.name)
+                .findChapterRecord(ch1.index, ch1.url)
+            assertTrue(savedRec != null && savedRec.applied && savedRec.changeSummary.contains("已修"))
+
+            // 2) 连续失败（首次 + 2 次自动重试）仍失败：自动关闭后台自动校对，且不再发起第二章请求
+            val providerFail = providerOk.copy(
+                id = "bg-retry-fail",
+                name = "BgRetryFail",
+                apiUrl = "${alwaysFailServer.baseUrl}/v1/chat/completions",
+            )
+            AiProofreadConfig.saveProviders(listOf(providerFail), providerFail.id)
+            AiProofreadConfig.autoBackground = true
+            AiProofreadTaskManager.onBackgroundAutoEnabled()
+            AiProofreadTaskManager.scheduleBackgroundProofread(book2.bookUrl, ch2_0.index)
+
+            val deadline2 = System.currentTimeMillis() + 6000L
+            while (System.currentTimeMillis() < deadline2 && AiProofreadConfig.autoBackground) {
+                Thread.sleep(50)
+            }
+            Thread.sleep(300)
+            assertFalse("Persistent background failures must auto-disable autoBackground", AiProofreadConfig.autoBackground)
+            assertEquals(1 + AiProofreadTaskManager.MAX_BACKGROUND_AUTO_RETRIES, alwaysFailServer.requestCount)
+            assertEquals(
+                AiProofreadTaskState.Status.FAILED,
+                AiProofreadTaskManager.currentFor(book2.bookUrl, ch2_0.index, ch2_0.url)?.status,
+            )
+        } finally {
+            quiet { AiProofreadTaskManager.cancel(book2.bookUrl, ch2_1.index, ch2_1.url) }
+            AiProofreadTaskManager.backgroundRetryDelayMs = prevDelayMs
+            AiProofreadConfig.saveProviders(prevProviders, prevActiveId)
+            AiProofreadConfig.autoBackground = prevAutoBg
+            AiProofreadConfig.autoApply = prevAutoApply
+            AiProofreadTaskManager.onBackgroundAutoEnabled()
+        }
+    }
+
+    @Test
+    fun proofreadCatalogAndChangeSummarySurviveMemoryEvictionAndDistinguishAppliedVsUnapplied() = runBlocking {
+        val original = "　　林青风推开旧木门，看见案上青玉令牌。\n"
+        val fixed = "　　林清风推开旧木门，看见案上青玉令牌。\n"
+        val (book, ch) = createBookAndChapter(original, chapterUrlSuffix = "catalogPersist")
+        val server = startServer { _ ->
+            val reply = """
+                ${AiProofreadProtocol.CONTENT_START}
+                $fixed${AiProofreadProtocol.CONTENT_END}
+                ${AiProofreadProtocol.SUMMARY_START}
+                - [错字] “林青风” -> “林清风”
+                ${AiProofreadProtocol.SUMMARY_END}
+            """.trimIndent()
+            SseReply(chunks = listOf(reply), finishReason = "stop")
+        }
+
+        val prevAutoApply = AiProofreadConfig.autoApply
+        try {
+            AiProofreadConfig.autoApply = false
+            val settings = localSettings(server.baseUrl, maxChunkChars = 0)
+            AiProofreadTaskManager.start(
+                bookUrl = book.bookUrl,
+                chapterIndex = ch.index,
+                sourceContent = null,
+                initialStatusText = "连接中",
+                missingChapterError = "缺章",
+                settings = settings,
+            )
+            val deadline = System.currentTimeMillis() + 5000L
+            while (System.currentTimeMillis() < deadline &&
+                AiProofreadTaskManager.currentFor(book.bookUrl, ch.index, ch.url)?.status != AiProofreadTaskState.Status.SUCCEEDED
+            ) {
+                Thread.sleep(50)
+            }
+            val succeededOutcome = AiProofreadTaskManager.currentFor(book.bookUrl, ch.index, ch.url)?.outcome
+            assertTrue(succeededOutcome != null)
+
+            // 模拟内存 LRU 淘汰 / 应用重启：清空进程内任务状态
+            AiProofreadTaskManager.clearState(book.bookUrl, ch.index)
+            assertEquals(null, AiProofreadTaskManager.currentFor(book.bookUrl, ch.index, ch.url))
+
+            val toc = appDb.bookChapterDao.getChapterList(book.bookUrl)
+            val unappliedEntries = BookProofreadContext.buildProofreadCatalogEntries(
+                context = BookContextMemoryStore.load(book.bookUrl, book.name),
+                tocChapters = toc,
+                liveStates = emptyList(),
+            )
+            assertEquals(1, unappliedEntries.size)
+            assertFalse(unappliedEntries[0].applied)
+            assertTrue(unappliedEntries[0].changeSummary.contains("林清风"))
+            assertTrue(unappliedEntries[0].diffLine.isNotBlank())
+
+            // 应用并保存：状态切换为已应用，且修改说明继续保留
+            val status = AiProofreadEngine.applyResult(
+                book = book,
+                chapter = ch,
+                proofreadContent = succeededOutcome!!.proofreadContent,
+                extractedDelta = succeededOutcome.extractedDelta,
+                saveContext = false,
+                expectedChapterUrl = ch.url,
+                expectedSourceRaw = original,
+                changeSummary = succeededOutcome.changeSummary,
+                diffLine = succeededOutcome.diffLine,
+            )
+            assertEquals(ApplyResultStatus.APPLIED, status)
+            val appliedEntries = BookProofreadContext.buildProofreadCatalogEntries(
+                context = BookContextMemoryStore.load(book.bookUrl, book.name),
+                tocChapters = toc,
+                liveStates = emptyList(),
+            )
+            assertEquals(1, appliedEntries.size)
+            assertTrue(appliedEntries[0].applied)
+            assertTrue(appliedEntries[0].changeSummary.contains("林清风"))
+
+            // 还原原文后应从已校对目录移除
+            assertTrue(AiProofreadEngine.restoreOriginal(book, ch))
+            val afterRestore = BookProofreadContext.buildProofreadCatalogEntries(
+                context = BookContextMemoryStore.load(book.bookUrl, book.name),
+                tocChapters = toc,
+                liveStates = emptyList(),
+            )
+            assertTrue(afterRestore.isEmpty())
+        } finally {
+            AiProofreadConfig.autoApply = prevAutoApply
+        }
+    }
+
     private fun extractChunkFromPrompt(userMessage: String): String {
         val marker = "=== 待校对的当前章节正文 ===\n"
         val raw = if (userMessage.contains(marker)) {

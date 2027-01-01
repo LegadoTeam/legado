@@ -283,7 +283,12 @@ object AiProofreadProtocol {
         val hasContentStart = cleanedRaw.contains(CONTENT_START)
         val hasContentEnd = cleanedRaw.contains(CONTENT_END)
         val extractedContent = extractBlock(cleanedRaw, CONTENT_START, CONTENT_END)
-        val extractedSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END).orEmpty().trim()
+        val extractedSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END)
+            ?.trim()
+            .orEmpty()
+            .ifBlank {
+                if (hasContentEnd) extractFallbackSummary(cleanedRaw, CONTENT_END) else ""
+            }
         val extractedContextJson = extractBlock(cleanedRaw, CONTEXT_START, CONTEXT_END).orEmpty().trim()
 
         val emptyMarkedContent = hasContentStart && extractedContent.isNullOrBlank()
@@ -655,16 +660,82 @@ object AiProofreadProtocol {
     }
 
     /**
+     * 当模型漏写 `<<<CHANGE_SUMMARY>>>` 标记但已在正文/补丁结束标记后直接输出修改说明时，
+     * 安全提取结束标记至 `<<<CONTEXT_UPDATE>>>`（或文本末尾）之间的可读说明文本。
+     */
+    internal fun extractFallbackSummary(cleanedRaw: String, afterTag: String): String {
+        val endIdx = cleanedRaw.indexOf(afterTag)
+        if (endIdx < 0) return ""
+        val afterStart = endIdx + afterTag.length
+        val contextStart = cleanedRaw.indexOf(CONTEXT_START, afterStart)
+        val rawSlice = if (contextStart >= 0) {
+            cleanedRaw.substring(afterStart, contextStart)
+        } else {
+            cleanedRaw.substring(afterStart)
+        }
+        val withoutMarkers = rawSlice
+            .replace(SUMMARY_START, "")
+            .replace(SUMMARY_END, "")
+            .replace(CONTEXT_END, "")
+            .trim()
+        if (withoutMarkers.isEmpty()) return ""
+        val unfenced = stripCodeFence(withoutMarkers).trim()
+        if (unfenced.isEmpty() || unfenced.startsWith("{")) return ""
+        val lines = unfenced.lines().map { it.trimEnd() }.dropWhile { it.isBlank() }.toMutableList()
+        if (lines.isNotEmpty()) {
+            val firstNormalized = lines.first()
+                .trim()
+                .trimStart('#', '*', '-', '•', ' ')
+                .trimEnd(':', '：', '*', ' ')
+                .lowercase()
+            if (firstNormalized in SUMMARY_HEADING_LABELS) {
+                lines.removeAt(0)
+            }
+        }
+        val result = lines.dropWhile { it.isBlank() }.joinToString("\n").trim()
+        return if (result.isEmpty() || result.startsWith("{")) "" else result
+    }
+
+    private val SUMMARY_HEADING_LABELS = setOf(
+        "修改说明",
+        "修改摘要",
+        "变更说明",
+        "校对说明",
+        "修改记录",
+        "change summary",
+        "changes",
+    )
+
+    private val NO_CHANGE_PLACEHOLDERS = setOf(
+        "未发现明显错误",
+        "未发现明显错漏",
+        "未发现错误",
+        "无明显错误",
+        "无明显错漏",
+        "无明显错漏，未作修改",
+        "无明显错漏,未作修改",
+        "未作修改",
+        "无修改",
+        "无需修改",
+        "没有明显错误",
+        "没有修改",
+        "无改动",
+        "无需改动",
+        "正文无修改",
+        "no changes",
+        "no obvious errors",
+    )
+
+    /**
      * 判断 AI 返回的修改说明是否仅为“无修改”占位语。
      */
     fun isNoChangePlaceholder(summary: String): Boolean {
         val normalized = summary.trim()
-            .removePrefix("-").removePrefix("•").trim()
+            .removePrefix("-").removePrefix("•").removePrefix("*").trim()
+            .trimEnd('。', '.', '！', '!', '；', ';', '，', ',')
+            .lowercase()
         if (normalized.isEmpty()) return true
-        return normalized == "未发现明显错误" ||
-            normalized == "无明显错误" ||
-            normalized == "无修改" ||
-            normalized == "无需修改"
+        return normalized in NO_CHANGE_PLACEHOLDERS
     }
 
     /**
@@ -700,7 +771,13 @@ object AiProofreadProtocol {
                 details.add("- [段落拆分/新增] 共增加 ${added.size - pairCount} 段")
             }
         }
-        if (details.isEmpty()) return ""
+        if (details.isEmpty()) {
+            return if (original != proofread) {
+                "（AI 未返回详细说明，以下为本地自动对比摘要）\n- [排版/空白] 调整了段落换行或首尾空白"
+            } else {
+                ""
+            }
+        }
         val header = "（AI 未返回详细说明，以下为本地自动对比摘要）"
         return (listOf(header) + details).joinToString("\n")
     }
@@ -1082,6 +1159,7 @@ object AiProofreadProtocol {
 
         val updatedTexts = doc.paragraphs.map { it.text }.toMutableList()
         var appliedEditCount = 0
+        val appliedEditBullets = ArrayList<String>()
         val editsElem = obj.get("edits")
         if (editsElem != null && !editsElem.isJsonNull) {
             if (!editsElem.isJsonArray) {
@@ -1146,6 +1224,11 @@ object AiProofreadProtocol {
                 }
                 updatedTexts[pIndex] = currentPara.substring(0, firstIdx) + replace + currentPara.substring(firstIdx + find.length)
                 appliedEditCount += 1
+                if (appliedEditBullets.size < 12) {
+                    val beforeClip = clipSnippet(find, 0, find.length)
+                    val afterClip = clipSnippet(replace, 0, replace.length)
+                    appliedEditBullets.add("- [局部补丁] “$beforeClip” -> “$afterClip”")
+                }
             }
         }
 
@@ -1200,13 +1283,33 @@ object AiProofreadProtocol {
             )
         }
 
-        val extractedSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END).orEmpty().trim()
+        val rawSummary = extractBlock(cleanedRaw, SUMMARY_START, SUMMARY_END)
+            ?.trim()
+            .orEmpty()
+            .ifBlank { extractFallbackSummary(cleanedRaw, PATCH_END) }
+        val finalSummary = when {
+            (appliedEditCount > 0 || reordered || rebuilt != originalContent) &&
+                isNoChangePlaceholder(rawSummary) -> {
+                val generated = ArrayList<String>(appliedEditBullets)
+                if (reordered) {
+                    generated.add("- [段落纠序] 已重排段落顺序")
+                }
+                if (generated.isNotEmpty()) {
+                    (listOf("（以下为根据局部补丁自动生成的修改摘要）") + generated).joinToString("\n")
+                } else {
+                    buildLocalDiffDetails(originalContent, rebuilt)
+                        .ifBlank { "已完成实验性补丁校对" }
+                }
+            }
+            rebuilt == originalContent && rawSummary.isBlank() -> "未发现明显错漏，正文无修改"
+            else -> rawSummary
+        }
         val extractedContextJson = extractBlock(cleanedRaw, CONTEXT_START, CONTEXT_END).orEmpty().trim()
         val delta = parseContextDelta(extractedContextJson)
         return PatchApplyResult(
             success = true,
             content = rebuilt,
-            changeSummary = extractedSummary,
+            changeSummary = finalSummary,
             contextDelta = delta,
             thinkingContent = combinedThinking,
             appliedEditCount = appliedEditCount,
