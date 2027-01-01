@@ -355,6 +355,7 @@ class QualityUi(
                 }
                 if (anchorChanged) {
                     applyPagerBottom(true)
+                    applyCoverPageBottomCompensation(showingList)
                     applySubtitleBottomScrim()
                     cachedGeomSignature = null
                     forceLayoutRoot()
@@ -377,6 +378,9 @@ class QualityUi(
         binding.qualityBottom.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             pager.onAnchorGeometryChanged()
             pager.invalidateSubtitleFade()
+            if (quality && showingSubtitleList && binding.qualityBottom.height > 0) {
+                applyCoverPageBottomCompensation(true)
+            }
         }
         applyQualityMode(false)
     }
@@ -1405,6 +1409,19 @@ class QualityUi(
         )
     }
 
+    /**
+     * 完整字幕页把共享 pager 撑到底部时，用圆形页根布局的底部 margin 抵消多出的面板高度，
+     * 让圆形页在滑出/滑回过程中保持原有效高度，避免章节名与字幕块重排。
+     */
+    private fun applyCoverPageBottomCompensation(showingList: Boolean) {
+        val root = pager.coverBinding.root
+        val lp = root.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val target = if (showingList) binding.qualityBottom.height.coerceAtLeast(0) else 0
+        if (lp.bottomMargin == target) return
+        lp.bottomMargin = target
+        root.layoutParams = lp
+    }
+
     private fun applyPagerBottom(qualityMode: Boolean) {
         val pv = binding.playerPager
         val orig = origPagerLp ?: run {
@@ -1566,6 +1583,12 @@ class QualityUi(
         showSubtitleApplied = null
         appliedSubtitlePlan = null
         cachedGeomSignature = null
+        val root = pager.coverBinding.root
+        val lp = root.layoutParams as? ViewGroup.MarginLayoutParams
+        if (lp != null && lp.bottomMargin != 0) {
+            lp.bottomMargin = 0
+            root.layoutParams = lp
+        }
     }
 
     private fun computeGeom(): Pair<CoverGeom, SubtitlePlan>? {
