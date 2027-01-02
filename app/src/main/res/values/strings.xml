@@ -412,6 +412,10 @@
     <string name="source_rule_s">Source rules description</string>
     <string name="check_update">Check for Updates</string>
     <string name="check_beta_update">Check for Beta Updates</string>
+    <string name="check_update_failed">Failed to check for updates</string>
+    <string name="update_access_denied">Update check denied (403). Try again later or switch networks.</string>
+    <string name="update_rate_limited">GitHub rate limit reached (%1$d). Try again later.</string>
+    <string name="update_rate_limited_wait">GitHub rate limit reached (%1$d). Try again in %2$d min.</string>
     <string name="check_beta_update_failed">Failed to check for beta updates</string>
     <string name="beta_update_unsupported">This installation cannot be updated to a beta build. Only beta-signed release or releaseA packages are supported.</string>
     <string name="beta_update_no_compatible_apk">A newer beta exists, but it has no APK compatible with this device</string>
