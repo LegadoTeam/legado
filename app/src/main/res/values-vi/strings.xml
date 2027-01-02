@@ -885,6 +885,12 @@
     <string name="reset">Đặt lại</string>
     <string name="null_url">URL trống</string>
     <string name="dict">Từ điển</string>
+    <string name="external_dict">Ứng dụng từ điển</string>
+    <string name="external_dict_empty">Không có ứng dụng từ điển nào khả dụng</string>
+    <string name="external_dict_direct_launch">Mở trực tiếp từ điển mặc định</string>
+    <string name="external_dict_direct_launch_desc">Khi tắt, nhấn Ứng dụng từ điển để xem danh sách; khi bật, dùng trực tiếp ứng dụng mặc định</string>
+    <string name="external_dict_default_app">Ứng dụng từ điển mặc định</string>
+    <string name="external_dict_auto_default">Tự động (ứng dụng đầu tiên khả dụng)</string>
     <string name="unknown_error">lỗi không xác định</string>
     <string name="export_no_chapter_name">Không xuất tên chương</string>
     <string name="autobackup_fail">Tự động sao lưu thất bại\n%s</string>
@@ -897,6 +903,8 @@
     <string name="check_source_show_debug_message_summary">Hiển thị trạng thái mạng và dấu thời gian trong quá trình kiểm tra nguồn</string>
     <string name="need_login">cần đăng nhập</string>
     <string name="pref_cronet_summary">Sử dụng thành phần mạng Cronet</string>
+    <string name="rss_video_use_cronet">Dùng Cronet cho video RSS</string>
+    <string name="rss_video_use_cronet_summary">Khi tắt, WebView sẽ tải video trong mọi bài viết RSS. Video yêu cầu tiêu đề HTTP tùy chỉnh có thể không phát được.</string>
     <string name="anti_alias">Chống răng cưa</string>
     <string name="pref_anti_alias_summary">Chống răng cưa khi vẽ ảnh</string>
     <string name="upload_url">tải lên url</string>
@@ -1232,4 +1240,6 @@
     <string name="auto_check_new_backup_t">自动检查新备份</string>
     <string name="auto_check_new_backup_s">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="sys_image_picker">系统图片选择器</string>
+    <string name="quality_visual">Hiệu ứng hình ảnh chất lượng</string>
+    <string name="quality_chapter_format">Chương %1$d %2$s</string>
 </resources>

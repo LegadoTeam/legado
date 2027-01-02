@@ -1,11 +1,13 @@
 package io.legado.app.ui.main.my
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.widget.ListView
@@ -36,6 +38,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.legado.app.R
 import io.legado.app.constant.AppConst.appInfo
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
@@ -359,6 +362,58 @@ class MyPageCustomizationTest {
     }
 
     @android.annotation.SuppressLint("RestrictedApi")
+    @Test fun rssVideoCronetChoiceDefaultsOnAndSurvivesDisablingCronet() {
+        scenario?.close()
+        scenario = null
+        val key = PreferKey.rssVideoUseCronet
+        // Seed the master setting before attaching its download listener.
+        prefs.edit().putBoolean(PreferKey.cronet, true).remove(key).commit()
+        assertTrue(AppConfig.rssVideoUseCronet)
+        fun openSettings() = ActivityScenario.launch<ConfigActivity>(
+            Intent(context, ConfigActivity::class.java).putExtra("configTag", ConfigTag.OTHER_CONFIG)
+        )
+        fun ActivityScenario<ConfigActivity>.checkVideo(enabled: Boolean, checked: Boolean) {
+            instrumentation.waitForIdleSync()
+            onActivity {
+                val fragment = it.supportFragmentManager.findFragmentByTag(ConfigTag.OTHER_CONFIG)
+                    as OtherConfigFragment
+                val video = fragment.findPreference<SwitchPreference>(key)!!
+                assertEquals(enabled, video.isEnabled)
+                assertEquals(checked, video.isChecked)
+                val list = fragment.listView
+                val adapter = list.adapter as PreferenceGroupAdapter
+                val position = adapter.getPreferenceAdapterPosition(PreferKey.cronet)
+                assertTrue(position >= 0)
+                assertEquals(position + 1, adapter.getPreferenceAdapterPosition(key))
+                (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, list.height / 8)
+            }
+            onView(withText(R.string.rss_video_use_cronet)).check(matches(isCompletelyDisplayed()))
+            assertEquals(enabled, AppConfig.isCronet)
+            assertEquals(checked, AppConfig.rssVideoUseCronet)
+        }
+        openSettings().use { settings ->
+            settings.checkVideo(enabled = true, checked = true)
+            onView(withText(R.string.rss_video_use_cronet)).perform(click())
+            settings.checkVideo(enabled = true, checked = false)
+            screenshot("rss-video-webview")
+            onView(withText("Cronet")).perform(click())
+            settings.checkVideo(enabled = false, checked = false)
+            settings.recreate()
+            settings.checkVideo(enabled = false, checked = false)
+        }
+        prefs.edit().putBoolean(PreferKey.cronet, true).commit()
+        openSettings().use { settings ->
+            settings.checkVideo(enabled = true, checked = false)
+            onView(withText(R.string.rss_video_use_cronet)).perform(click())
+            settings.checkVideo(enabled = true, checked = true)
+            screenshot("rss-video-cronet")
+            onView(withText("Cronet")).perform(click())
+            settings.checkVideo(enabled = false, checked = true)
+            screenshot("rss-video-cronet-disabled")
+        }
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
     @Test fun webSignInAndLanAccessHaveIndependentDefaultsAndNeverStartWeb() {
         val authKey = PreferKey.webAuthEnabled
         val lanKey = PreferKey.webLanAccess
@@ -422,6 +477,53 @@ class MyPageCustomizationTest {
             device.edit().remove(authKey).remove(lanKey).apply {
                 for (key in listOf(authKey, lanKey)) if (key in saved) putValue(key, saved[key])
             }.commit()
+        }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    @android.annotation.SuppressLint("RestrictedApi")
+    @Suppress("DEPRECATION")
+    @Test fun deniedMcpForegroundServiceResetsTheSwitchAndAddress() {
+        val pkg = context.packageName
+        val op = "FOREGROUND_SERVICE_SPECIAL_USE"
+        fun shell(command: String): String {
+            val fd = instrumentation.uiAutomation.executeShellCommand(command)
+            return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
+        }
+
+        val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+        val exempt = power.isIgnoringBatteryOptimizations(pkg)
+        val manager = checkNotNull(context.getSystemService(ActivityManager::class.java))
+        val previous = AppLog.logs.mapNotNull { it.third }
+        val message = context.getString(R.string.mcp_service_foreground_denied)
+        val key = PreferKey.mcpService
+        assertFalse(McpService.isRun)
+        val original = shell("cmd appops get $pkg $op")
+        org.junit.Assume.assumeTrue(original, original.contains(": default"))
+        try {
+            shell("pm grant $pkg android.permission.POST_NOTIFICATIONS")
+            if (!exempt) shell("dumpsys deviceidle whitelist +$pkg")
+            shell("cmd appops set $pkg $op deny")
+            assertTrue(shell("cmd appops get $pkg $op").contains("$op: deny"))
+            scenario!!.onActivity { main(it).findPreference<SwitchPreference>(key)!!.performClick() }
+            awaitMain { fragment ->
+                val toggle = fragment.findPreference<SwitchPreference>(key)!!
+                AppLog.logs.any { (_, text, error) ->
+                    text == message && error is SecurityException && error !in previous &&
+                        error.message.orEmpty().contains(op)
+                } && !toggle.isChecked && toggle.summary == context.getString(R.string.mcp_service_desc) &&
+                    manager.getRunningServices(Int.MAX_VALUE).none {
+                        it.service.className == McpService::class.java.name
+                    }
+            }
+            assertFalse(prefs.getBoolean(key, true))
+            assertFalse(McpService.isRun)
+            assertEquals("", McpService.hostAddress)
+        } finally {
+            shell("cmd appops set $pkg $op default")
+            if (!exempt) shell("dumpsys deviceidle whitelist -$pkg")
+            context.stopService(Intent(context, McpService::class.java))
+            assertTrue(shell("cmd appops get $pkg $op").contains(": default"))
         }
     }
 

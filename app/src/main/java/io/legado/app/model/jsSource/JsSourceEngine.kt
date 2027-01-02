@@ -114,7 +114,7 @@ class JsSourceEngine(
             args.forEach { (k, v) -> b[k] = v }
         }
         val sharedGlobalStateKey = source.getSharedGlobalStateKey()
-        val shared = source.getShareScope(coroutineContext)
+        val shared = source.getShareScope(coroutineContext, sharedGlobalStateKey)
             ?: SharedJsScope.getCryptoScope(source, coroutineContext)
         val scope = if (shared == null) {
             RhinoScriptEngine.getRuntimeScope(bindings)

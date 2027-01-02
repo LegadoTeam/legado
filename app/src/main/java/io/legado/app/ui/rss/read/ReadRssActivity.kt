@@ -42,6 +42,7 @@ import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.CookieManager
 import io.legado.app.help.http.CookieStore
+import io.legado.app.help.http.decompressForText
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.help.http.text
 import io.legado.app.lib.dialogs.SelectItem
@@ -613,6 +614,8 @@ class ReadRssActivity :
     }
 
     inner class CustomWebViewClient : WebViewClient() {
+        @Volatile
+        private var videoSeeks = RssVideoSeekHistory()
 
         override fun shouldOverrideUrlLoading(
             view: WebView, request: WebResourceRequest
@@ -626,6 +629,7 @@ class ReadRssActivity :
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+            videoSeeks = RssVideoSeekHistory()
             currentPageUrl = url
             if (needClearHistory) {
                 needClearHistory = false
@@ -700,14 +704,19 @@ class ReadRssActivity :
                     isForMainFrame = request.isForMainFrame,
                     requestHeaders = request.requestHeaders,
                     preloadUrl = nameUrl,
+                    useCronetForVideo = AppConfig.rssVideoUseCronet,
                 )
             ) {
-                return runBlocking(IO) { getProxiedResource(request) }
+                val seek = videoSeeks.record(url, request.method, request.requestHeaders)
+                return runBlocking(IO) { getProxiedResource(request, seek) }
             }
             return super.shouldInterceptRequest(view, request)
         }
 
-        private suspend fun getProxiedResource(request: WebResourceRequest): WebResourceResponse {
+        private suspend fun getProxiedResource(
+            request: WebResourceRequest,
+            seek: RssVideoSeekHistory.Seek?
+        ): WebResourceResponse {
             val url = request.url.toString()
             val sameOrigin = isSameOrigin(url)
             val sourceCookie = if (sameOrigin) {
@@ -731,7 +740,7 @@ class ReadRssActivity :
                         webViewHeaders = request.requestHeaders,
                         cookie = cookie,
                     ).forEach { (name, value) -> header(name, value) }
-                }
+                }.forWebViewPlaylist(url)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -740,7 +749,7 @@ class ReadRssActivity :
             }
 
             response.headers("Set-Cookie").forEach { setCookie ->
-                webCookieManager.setCookie(url, setCookie)
+                webCookieManager.setCookie(response.request.url.toString(), setCookie)
             }
             if (!RssWebResourceProxy.supportsStatus(response.code)) {
                 response.close()
@@ -753,7 +762,7 @@ class ReadRssActivity :
             return WebResourceResponse(
                 RssWebResourceProxy.mimeType(contentType) ?: "application/octet-stream",
                 RssWebResourceProxy.encoding(contentType) ?: "utf-8",
-                RssProxyResponseInputStream(response, body),
+                RssProxyResponseInputStream(response, body).also { it.releaseIfUnused(lifecycleScope, seek = seek) },
             ).also { webResponse ->
                 webResponse.setStatusCodeAndReasonPhrase(
                     response.code,
@@ -815,7 +824,7 @@ class ReadRssActivity :
                 val mimeType = contentType?.toString()?.substringBefore(";") ?: "text/html"
                 val charset = contentType?.charset() ?: Charsets.UTF_8
                 val charsetSre = charset.name()
-                val bodyText = body.text().let { originalText ->
+                val bodyText = res.decompressForText().body.text().let { originalText ->
                     val headIndex = originalText.indexOf("<head", ignoreCase = true)
                     if (headIndex >= 0) {
                         val closingHeadIndex = originalText.indexOf('>', startIndex = headIndex)

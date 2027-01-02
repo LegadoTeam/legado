@@ -65,6 +65,8 @@ object BackupConfig {
 
     // Local files, cookies and source variables can only be enabled on this device.
     private const val selectionPrefix = "${PreferKey.backupContent}."
+    internal const val lanReadConfigFilteredKey = "${selectionPrefix}lanReadConfigFiltered"
+    internal const val lanCoverConfigFilteredKey = "${selectionPrefix}lanCoverConfigFiltered"
     internal val contentSelectionPrefKeys = contentKeys
         .filterNot { it == cookieContentKey || it == runtimeSourceCacheContentKey ||
             it == readingFontContentKey || it == localBookContentKey }
@@ -149,6 +151,8 @@ object BackupConfig {
         PreferKey.readStyleSelect,
         PreferKey.comicStyleSelect,
         PreferKey.mangaRightToLeft,
+        PreferKey.disableMangaPageAnim,
+        PreferKey.mangaPageAnim,
         PreferKey.showBookMemo,
         PreferKey.shareLayout,
         PreferKey.hideStatusBar,
@@ -214,7 +218,7 @@ object BackupConfig {
         return when {
             key.startsWith(selectionPrefix) -> false
             ignorePrefKeys.contains(key) -> false
-            ignoreReadConfig && readPrefKeys.contains(key) -> false
+            ignoreReadConfig && (key in readPrefKeys || key.startsWith(PreferKey.mangaIReaderPrefix)) -> false
             ignoreThemeConfig && themePrefKeys.contains(key) -> false
             ignoreCoverConfig && coverPrefKeys.contains(key) -> false
             PreferKey.themeMode == key && ignoreThemeMode -> false
@@ -231,7 +235,7 @@ object BackupConfig {
         get() = ignoreConfig[PreferKey.themeMode] == true
     private val ignoreThemeConfig: Boolean
         get() = ignoreConfig[themeConfigKey] == true
-    private val ignoreCoverConfig: Boolean
+    internal val ignoreCoverConfig: Boolean
         get() = ignoreConfig[coverConfigKey] == true
     private val ignoreBookshelfLayout: Boolean
         get() = ignoreConfig[PreferKey.bookshelfLayout] == true
@@ -284,9 +288,19 @@ object BackupConfig {
     internal fun ignoreSelectionJson(): String =
         GSON.toJson(ignoreConfig.filterKeys { it in portableIgnoreKeys })
 
-    internal fun restoreIgnoreConfig(json: String?) {
-        if (json.isNullOrBlank()) return
-        val parsed = GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull() ?: return
+    internal fun parseIgnoreSelection(json: String?): Map<String, Any?> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return GSON.fromJsonObject<Map<String, Any?>>(json).getOrNull().orEmpty()
+    }
+
+    // 备份端主动过滤的缺失项不能当成旧版默认值，也不能覆盖本机的忽略选择。
+    internal fun shouldRestoreReadDefaults(source: Map<String, *>) =
+        !ignoreReadConfig && source[readConfigKey] != true
+
+    internal fun shouldRestoreCoverDefaults(source: Map<String, *>) =
+        !ignoreCoverConfig && source[coverConfigKey] != true
+
+    internal fun restoreIgnoreConfig(parsed: Map<String, *>) {
         var changed = false
         for (key in portableIgnoreKeys) {
             // A backup may initialize a new device, but must not change an explicit local choice.

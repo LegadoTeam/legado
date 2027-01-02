@@ -3,6 +3,7 @@ package io.legado.app.help.http
 import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.GSON
 import io.legado.app.utils.Utf8BomUtils
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -33,9 +34,14 @@ suspend fun OkHttpClient.newCallResponse(
     val requestBuilder = Request.Builder()
     requestBuilder.apply(builder)
     var retriesRemaining = retry.coerceAtLeast(0)
+    val stopRetryOnTransientError = currentCoroutineContext()[FailOnTransientHttpError] != null
     while (true) {
         val response = newCall(requestBuilder.build()).await()
-        if (response.isSuccessful || response.code in 300..399 || retriesRemaining == 0) {
+        if (response.isSuccessful ||
+            response.code in 300..399 ||
+            retriesRemaining == 0 ||
+            (stopRetryOnTransientError && isTransientHttpErrorCode(response.code))
+        ) {
             return response
         }
         response.close()
@@ -54,9 +60,19 @@ suspend fun OkHttpClient.newCallStrResponse(
     retry: Int = 0,
     builder: Request.Builder.() -> Unit
 ): StrResponse {
-    return newCallResponse(retry, builder).let {
+    return newCallResponse(retry, builder).decompressForText().let {
         StrResponse(it, it.body.text())
     }
+}
+
+// An explicit Accept-Encoding disables transparent decompression on the OkHttp path.
+// Decode only complete text responses, leaving byte requests and ranges untouched.
+internal fun Response.decompressForText(): Response {
+    if (request.header("Accept-Encoding") == null || headers("Content-Encoding").size != 1 ||
+        request.method == "HEAD" || request.header("Range") != null ||
+        code == 206 || header("Content-Range") != null
+    ) return this
+    return decompressResponse(this)
 }
 
 suspend fun Call.await(): Response = suspendCancellableCoroutine { block ->

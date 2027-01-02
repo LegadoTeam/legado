@@ -37,6 +37,7 @@ import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
+import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.data.appDb
@@ -60,11 +61,17 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isEpub
+import io.legado.app.help.book.isImage
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.book.isMobi
+import io.legado.app.help.book.isPdf
+import io.legado.app.help.book.isVideo
+import io.legado.app.help.book.isWebFile
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.update
+import io.legado.app.model.similarity.SourceSimilarityFilterConfig
+import io.legado.app.ui.book.source.filter.SourceSimilarityFilterActivity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadTipConfig
@@ -118,6 +125,8 @@ import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_DIVIDER_COLOR
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.ReadView
+import io.legado.app.ui.book.read.page.delegate.IReaderPageDelegate
+import io.legado.app.ui.book.read.page.delegate.NoAnimPageDelegate
 import io.legado.app.ui.book.read.page.delegate.ScrollPageDelegate
 import io.legado.app.ui.book.read.page.entities.PageDirection
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -135,7 +144,9 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.book.toc.rule.TxtTocRuleDialog
 import io.legado.app.ui.browser.WebViewActivity
+import io.legado.app.ui.dict.ColorDictProtocol
 import io.legado.app.ui.dict.DictDialog
+import io.legado.app.ui.dict.ExternalDictDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.highlight.HighlightRuleActivity
 import io.legado.app.ui.highlight.edit.HighlightRuleEditDialog
@@ -340,16 +351,17 @@ class ReadBookActivity : BaseReadBookActivity(),
                 ImmersiveListenActivity.EXTRA_COVER_ROTATION,
                 Float.NaN,
             )
+            val used = data?.getBooleanExtra(
+                ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
+                true,
+            ) != false
+            val bounds = data?.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
             // 角度不在返回时直接写：此时小封面已经可见，改角度会看到封面往回跳一下。
             // 交给 animateCoverReturn，在 ghost 盖住、小封面 alpha = 0 之后对齐。
             // 从字幕列表页返回时没有共享元素转场，在这里补做展开与缩圆
-            if (data?.getBooleanExtra(
-                    ImmersiveListenActivity.EXTRA_USED_COVER_TRANSITION,
-                    true,
-                ) == false
+            if (!used
             ) {
                 aloudControls.onReturnFromImmersive()
-                val bounds = data.getIntArrayExtra(ImmersiveListenActivity.EXTRA_COVER_BOUNDS)
                 if (bounds != null) {
                     // 缩回动画结束后由 animateCoverReturn 从当前角度恢复旋转
                     aloudControls.animateCoverReturn(bounds, angle ?: 0f)
@@ -373,6 +385,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     /** 共享元素返回落定：解冻位置、对齐一次并开始收起计时。 */
     private fun finishCoverReturn() {
         handler.removeCallbacks(coverReturnFallback)
+        // 守卫：快速往返时上一轮遗留的兜底可能在新一轮沉浸页已打开后才到点，
+        // 此时沉浸页在前台，不能解冻/重排正参与返回动画的胶囊，只清定时器即可。
+        if (BaseReadAloudService.readAloudUiActivity == ImmersiveListenActivity::class.java) {
+            return
+        }
         aloudControls.onReturnSettled()
     }
     private val restoreAloudFollowRunnable = Runnable { restoreAloudFollowOnVisiblePage() }
@@ -787,8 +804,11 @@ class ReadBookActivity : BaseReadBookActivity(),
                 return@addCallback
             }
             if (BaseReadAloudService.isPlay()) {
-                ReadAloud.pause(this@ReadBookActivity)
-                toastOnUi(R.string.read_aloud_pause)
+                showActionMenu()
+                return@addCallback
+            }
+            if (BaseReadAloudService.isRun) {
+                ReadAloud.stop(this@ReadBookActivity)
                 return@addCallback
             }
             if (isAutoPage) {
@@ -949,6 +969,9 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun onPause() {
+        // 离开阅读页（含再次进入沉浸页）时取消上一轮返回遗留的兜底落定，
+        // 避免它在下一轮返回动画的节骨眼上解冻并重排胶囊。
+        handler.removeCallbacks(coverReturnFallback)
         if (paragraphModeActive) binding.paragraphReadView.reportTopItem()
         paragraphAloudOnPause = paragraphModeActive && BaseReadAloudService.isRun
         paragraphBookOnPause = ReadBook.book?.bookUrl
@@ -1017,6 +1040,33 @@ class ReadBookActivity : BaseReadBookActivity(),
         return super.onMenuOpened(featureId, menu)
     }
 
+    private fun openSimilarityFilterFromReader() {
+        val book = ReadBook.book ?: return
+        val curTextChapter = ReadBook.curTextChapter
+        val chapter = curTextChapter?.chapter
+        val initialChapterTitle = chapter?.title ?: book.durChapterTitle.orEmpty()
+        val fallbackDisplayText = curTextChapter?.pages
+            ?.filterNot { it.isMsgPage }
+            ?.joinToString("") { it.text }
+            .orEmpty()
+        lifecycleScope.launch {
+            withContext(IO) {
+                val targetChapter = chapter
+                    ?: appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
+                val chapterTitle = initialChapterTitle.ifBlank { targetChapter?.title.orEmpty() }
+                val cached = targetChapter?.let { BookHelp.getContent(book, it) }
+                    ?.takeIf { it.isNotBlank() && !it.startsWith("获取本地书籍内容失败") }
+                SourceSimilarityFilterConfig.savePrefillDraft(
+                    bookName = book.name,
+                    author = book.author,
+                    chapterTitle = chapterTitle,
+                    rawContent = cached ?: fallbackDisplayText,
+                )
+            }
+            SourceSimilarityFilterActivity.startFromSavedDraft(this@ReadBookActivity)
+        }
+    }
+
     /**
      * 更新菜单
      */
@@ -1046,6 +1096,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 //                    }
 
                     R.id.menu_reimport_source -> item.isVisible = onLine
+                    R.id.menu_similarity_filter -> item.isVisible =
+                        !book.isImage && !book.isAudio && !book.isVideo && !book.isPdf && !book.isWebFile
                     R.id.menu_reverse_content -> {
                         item.isVisible = onLine
                         item.isChecked = ReadBook.curTextChapter?.chapter?.takeIf {
@@ -1313,6 +1365,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 showDialogFragment(it)
             }
             R.id.menu_reimport_source -> viewModel.prepareSourceReimport()
+            R.id.menu_similarity_filter -> openSimilarityFilterFromReader()
             R.id.menu_update_toc -> ReadBook.book?.let {
                 if (it.isEpub) {
                     BookHelp.clearCache(it)
@@ -1633,10 +1686,14 @@ class ReadBookActivity : BaseReadBookActivity(),
     /**
      * 更新文字选择结束位置
      */
+    private var selectedContentBottomY: Int? = null
+
     override fun upSelectedEnd(x: Float, y: Float) = binding.run {
         cursorRight.x = SelectCursorGeometry.endCursorX(x, cursorRight.paddingLeft)
         cursorRight.y = SelectCursorGeometry.cursorY(y, cursorRight.paddingTop)
         cursorRight.visible(true)
+        // 正文底边（不含手柄高度），供辞典弹窗几何定位使用
+        selectedContentBottomY = y.toInt()
     }
 
     /**
@@ -1663,7 +1720,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             binding.textMenuPosition.y.toInt(),
             binding.cursorLeft.y.toInt() + binding.cursorLeft.height,
             binding.cursorRight.x.toInt(),
-            binding.cursorRight.y.toInt() + binding.cursorRight.height
+            binding.cursorRight.y.toInt() + binding.cursorRight.height,
+            contentBottomY = selectedContentBottomY
         )
     }
 
@@ -1863,6 +1921,38 @@ class ReadBookActivity : BaseReadBookActivity(),
                 showDialogFragment(DictDialog(selectedText))
                 return true
             }
+
+            R.id.menu_external_dict -> {
+                val geometry = textActionMenu.externalDictGeometry
+                val apps = ColorDictProtocol.queryApps(this)
+                val directLaunch = getPrefBoolean(PreferKey.externalDictDirectLaunch)
+                val defaultKey = getPrefString(PreferKey.externalDictApp)
+                // 仅「自动」时取第一个可用应用；指定了具体组件但已失效时回退到列表重新选择
+                val target = if (directLaunch) {
+                    if (defaultKey.isNullOrBlank()) {
+                        apps.firstOrNull()
+                    } else {
+                        apps.firstOrNull { it.componentKey == defaultKey }
+                    }
+                } else {
+                    null
+                }
+                if (target != null) {
+                    val intent = ColorDictProtocol.buildSearchIntent(target, selectedText, geometry)
+                    val launched = runCatching {
+                        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { error ->
+                        AppLog.put("启动外部辞典失败\n${error.localizedMessage}", error, true)
+                        toastOnUi(error.localizedMessage ?: getString(R.string.external_dict_empty))
+                    }.isSuccess
+                    if (!launched) {
+                        showDialogFragment(ExternalDictDialog.newInstance(selectedText, geometry))
+                    }
+                } else {
+                    showDialogFragment(ExternalDictDialog.newInstance(selectedText, geometry))
+                }
+                return true
+            }
         }
         return false
     }
@@ -1902,6 +1992,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 鼠标滚轮翻页
      */
     private fun mouseWheelPage(direction: PageDirection, distance: Float) {
+        if (binding.readView.isReadAloudDragging) return
         if (menuLayoutIsVisible || !AppConfig.mouseWheelPage) {
             return
         }
@@ -1922,6 +2013,7 @@ class ReadBookActivity : BaseReadBookActivity(),
      * 音量键翻页
      */
     private fun volumeKeyPage(direction: PageDirection, longPress: Boolean): Boolean {
+        if (binding.readView.isReadAloudDragging) return false
         if (!AppConfig.volumeKeyPage) {
             return false
         }
@@ -1933,6 +2025,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun handleKeyPage(direction: PageDirection, longPress: Boolean) {
+        if (binding.readView.isReadAloudDragging) return
         if (AppConfig.keyPageOnLongPress || direction == PageDirection.NONE) {
             keyPage(direction)
         } else {
@@ -1948,13 +2041,17 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (longPress) {
             return
         }
+        // 瞬翻模式(ireader/墨水屏/无动画)翻页无动画耗时,缩短防抖让连按跟手;动画模式保持 600ms 防抖动
+        val delegate = binding.readView.pageDelegate
+        val debounceWait =
+            if (delegate is IReaderPageDelegate || delegate is NoAnimPageDelegate) 150L else 600L
         nextPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
+            wait = if (mouseWheel) 200L else debounceWait
             leading = !mouseWheel
             trailing = mouseWheel
         }
         prevPageDebounce.apply {
-            wait = if (mouseWheel) 200L else 600L
+            wait = if (mouseWheel) 200L else debounceWait
             leading = !mouseWheel
             trailing = mouseWheel
         }
@@ -1966,6 +2063,7 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     private fun keyPage(direction: PageDirection) {
+        if (binding.readView.isReadAloudDragging) return
         if (paragraphModeActive) {
             if (direction != PageDirection.NONE) binding.paragraphReadView.scrollScreen(direction == PageDirection.NEXT)
             return
@@ -2064,6 +2162,8 @@ class ReadBookActivity : BaseReadBookActivity(),
         lifecycleScope.launch {
             binding.readView.upPageAnim(upRecorder)
             upBookmarkIndicator()
+            // 运行中切换动画后同步倒计时监听:切到墨水屏需挂上,切走需移除
+            upAutoPageCountdownBar()
         }
     }
 
@@ -2149,7 +2249,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     private fun restoreAloudFollowOnVisiblePage() {
         if (paragraphModeActive) return
-        if (!BaseReadAloudService.isRun || ReadAloud.followReadAloudPosition ||
+        if (binding.readView.isReadAloudDragging || BaseReadAloudService.isPositionChangePending ||
+            !BaseReadAloudService.isRun || ReadAloud.followReadAloudPosition ||
             !getPrefBoolean(PreferKey.readAloudControlsRealtime, true)
         ) return
         val chapterStart = ReadAloud.readAloudChapterStart
@@ -2216,6 +2317,8 @@ class ReadBookActivity : BaseReadBookActivity(),
             } else follow()
             return
         }
+        handler.removeCallbacks(restoreAloudFollowRunnable)
+        binding.readView.cancelTouchGestures()
         val speakingChapterIndex = ReadAloud.readAloudChapterIndex
         // 暂停时跟随手动翻页会更新服务游标，但不会发送新的 TTS_PROGRESS。
         val chapterStart = ReadAloud.readAloudChapterStart.takeIf { it >= 0 }
@@ -2253,6 +2356,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (chapterStart < 0) return
         val textChapter = ReadBook.curTextChapter ?: return
         lifecycleScope.launch(Main.immediate) {
+            if (ReadBook.curTextChapter !== textChapter) return@launch
             ReadBook.durChapterPos = chapterStart
             val pageIndex = ReadBook.durPageIndex
             val aloudSpanStart = chapterStart - textChapter.getReadLength(pageIndex)
@@ -2307,7 +2411,15 @@ class ReadBookActivity : BaseReadBookActivity(),
 
     override fun showActionMenu() {
         when {
-            BaseReadAloudService.isRun -> showReadAloudDialog()
+            BaseReadAloudService.isRun -> {
+                if (supportFragmentManager.findFragmentByTag("listenTapMenu") == null) {
+                    val wasPlaying = BaseReadAloudService.isPlay()
+                    if (wasPlaying) ReadAloud.pause(this)
+                    ReadAloudDialog().apply {
+                        arguments = Bundle().apply { putBoolean("tapToResume", wasPlaying) }
+                    }.show(supportFragmentManager, "listenTapMenu")
+                }
+            }
             isAutoPage -> showDialogFragment<AutoReadDialog>()
             isShowingSearchResult -> binding.searchMenu.runMenuIn()
             else -> binding.readMenu.runMenuIn()
@@ -2354,6 +2466,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             }
         }
         window.sharedElementExitTransition = transition()
+        window.sharedElementReturnTransition = transition()
         window.sharedElementEnterTransition = transition().addListener(object : Transition.TransitionListener {
             override fun onTransitionStart(transition: Transition) = Unit
             // 走 finishCoverReturn 而不是直接 onReturnSettled：
@@ -2385,6 +2498,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         } else {
             binding.readView.autoPager.start()
             binding.readMenu.setAutoPage(true)
+            upAutoPageCountdownBar()
             screenTimeOut = -1L
             screenOffTimerStart()
         }
@@ -2394,8 +2508,28 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (isAutoPage) {
             binding.readView.autoPager.stop()
             binding.readMenu.setAutoPage(false)
+            upAutoPageCountdownBar()
             dismissDialogFragment<AutoReadDialog>()
             upScreenTimeOut()
+        }
+    }
+
+    /**
+     * 自动翻页倒计时进度条:仅墨水屏动画/墨水屏主题显示(ireader 原生特效保持无条)
+     */
+    private fun upAutoPageCountdownBar() {
+        binding.readView.curPage.upAutoPageCountdown(null, 0)
+        val showCountdown = ReadBook.pageAnim() == PageAnim.eInkPageAnim || AppConfig.isEInkMode
+        if (binding.readView.isAutoPage && showCountdown) {
+            binding.readView.autoPager.countdownListener = { elapsed, total ->
+                runOnUiThread {
+                    binding.readView.curPage.upAutoPageCountdown(elapsed, total)
+                }
+            }
+            // 绑定后立即同步当前进度,切入墨水屏时进度条不空等一秒
+            binding.readView.autoPager.syncCountdown()
+        } else {
+            binding.readView.autoPager.countdownListener = null
         }
     }
 
@@ -3282,7 +3416,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             menuHiding -> bottomDialog > 0 || binding.searchMenu.bottomMenuVisible
             else -> menuLayoutIsVisible
         }
-        aloudControls.update(menuVisible)
+        aloudControls.update(menuVisible || binding.readView.isReadAloudDragging || BaseReadAloudService.isPositionChangePending)
     }
 
     override fun onLayoutPageCompleted(index: Int, page: TextPage) {
@@ -3673,7 +3807,9 @@ class ReadBookActivity : BaseReadBookActivity(),
                 updateReadAloudFloatBar()
                 return@observeEvent
             }
-            if (it == Status.STOP || it == Status.PAUSE) {
+            if ((it == Status.STOP || it == Status.PAUSE) &&
+                !readView.isReadAloudDragging && !BaseReadAloudService.isPositionChangePending
+            ) {
                 ReadBook.prevTextChapter?.upParagraphAloudSpan(-1)
                 ReadBook.curTextChapter?.upParagraphAloudSpan(-1)
                 ReadBook.nextTextChapter?.upParagraphAloudSpan(-1)

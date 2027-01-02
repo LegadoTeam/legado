@@ -60,6 +60,15 @@
         <item name="colorAccent">@color/md_grey_900</item>
     </style>
 
+    <style name="AppTheme.PopupOverlay.Update" parent="AppTheme.PopupOverlay">
+        <item name="actionOverflowMenuStyle">@style/Style.PopupMenu.Update</item>
+    </style>
+
+    <!-- The update dialog can close from the menu click itself. Remove the popup synchronously. -->
+    <style name="Style.PopupMenu.Update" parent="Style.PopupMenu">
+        <item name="android:popupExitTransition">@android:transition/no_transition</item>
+    </style>
+
     <style name="Spinner" parent="android:Theme.Holo.Light" />
 
     //**********System Style******************//

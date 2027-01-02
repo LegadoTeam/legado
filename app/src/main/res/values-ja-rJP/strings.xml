@@ -883,7 +883,13 @@
     <string name="export_file_name">导出文件名</string>
     <string name="reset">重置</string>
     <string name="null_url">url为空</string>
-    <string name="dict">字典</string>
+    <string name="dict">辞書</string>
+    <string name="external_dict">辞書アプリ</string>
+    <string name="external_dict_empty">利用可能な辞書アプリがありません</string>
+    <string name="external_dict_direct_launch">デフォルトの辞書を直接開く</string>
+    <string name="external_dict_direct_launch_desc">オフの場合は「辞書アプリ」で一覧を表示、オンの場合はデフォルトの辞書アプリを直接開きます</string>
+    <string name="external_dict_default_app">デフォルトの辞書アプリ</string>
+    <string name="external_dict_auto_default">自動（最初に利用可能なアプリ）</string>
     <string name="unknown_error">未知错误</string>
     <string name="export_no_chapter_name">No export chapter names</string>
     <string name="end">end</string>
@@ -899,6 +905,8 @@
     <string name="background_image_hint">Disabled when 0, enable range from 1 to 25\nThe greater the radius, the stronger the effect of blurring</string>
     <string name="need_login">需登录</string>
     <string name="pref_cronet_summary">使用Cronet网络组件</string>
+    <string name="rss_video_use_cronet">RSS 動画に Cronet を使用</string>
+    <string name="rss_video_use_cronet_summary">オフにすると、すべての RSS 記事内の動画を WebView で読み込みます。独自のリクエストヘッダーが必要な動画は再生できない場合があります。</string>
     <string name="anti_alias">Anti-Aliasing</string>
     <string name="pref_anti_alias_summary">Anti-Aliasing when draw picture</string>
     <string name="upload_url">创建分享链接</string>
@@ -1241,4 +1249,6 @@
     <string name="auto_check_new_backup_t">自动检查新备份</string>
     <string name="auto_check_new_backup_s">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="sys_image_picker">系统图片选择器</string>
+    <string name="quality_visual">高品質なビジュアル効果</string>
+    <string name="quality_chapter_format">第 %1$d 章 %2$s</string>
 </resources>

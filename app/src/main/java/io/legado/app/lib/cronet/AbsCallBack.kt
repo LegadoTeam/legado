@@ -50,13 +50,13 @@ abstract class AbsCallBack(
 
     var mResponse: Response
     private var followCount = 0
-    private var request: UrlRequest? = null
+    private val requestLock = Any()
+    @Volatile private var request: UrlRequest? = null
     private var finished = AtomicBoolean(false)
     private val canceled = AtomicBoolean(false)
     private val callbackResults = ArrayBlockingQueue<CallbackResult>(2)
     private val urlResponseInfoChain = arrayListOf<UrlResponseInfo>()
     private var cancelJob: Coroutine<*>? = null
-    private var followRedirect = false
     private var enableCookieJar = false
     private var redirectRequest: Request? = null
 
@@ -106,6 +106,7 @@ abstract class AbsCallBack(
         followCount += 1
         urlResponseInfoChain.add(info)
         val client = okHttpClient
+        var followRedirect = false
         if (originalRequest.url.isHttps
             && newLocationUrl.startsWith("http://")
             && client.followSslRedirects
@@ -199,16 +200,19 @@ abstract class AbsCallBack(
     }
 
     override fun onCanceled(request: UrlRequest?, info: UrlResponseInfo?) {
-        if (followRedirect) {
-            followRedirect = false
-            val newRequest = if (enableCookieJar) {
-                CookieManager.loadRequest(redirectRequest!!)
-            } else {
-                redirectRequest!!
+        val redirect = redirectRequest
+        redirectRequest = null
+        if (redirect != null && !canceled.get() && !mCall.isCanceled()) {
+            try {
+                // Keep any credential or body removals when following subsequent redirects.
+                originalRequest = if (enableCookieJar) CookieManager.loadRequest(redirect) else redirect
+                val next = buildRequest(originalRequest, this)
+                    ?: throw cronetUnavailableException("Cronet redirect request could not be built")
+                startHop(next)
+            } catch (error: Exception) {
+                cancelJob?.cancel()
+                onError(error.asIOException())
             }
-            // Subsequent redirects must inherit this hop, including removed credentials/body.
-            originalRequest = newRequest
-            buildRequest(newRequest, this)?.start()
             return
         }
         canceled.set(true)
@@ -219,13 +223,36 @@ abstract class AbsCallBack(
         onError(IOException("Cronet Request Canceled"))
     }
 
-    fun startCheckCancelJob(request: UrlRequest) {
+    internal fun startTrackedRequest(first: UrlRequest) {
         cancelJob = Coroutine.async {
-            while (!mCall.isCanceled()) {
-                delay(1000)
-            }
-            request.cancel()
+            while (!mCall.isCanceled()) delay(1000)
+            cancelActiveRequest()
         }
+        try {
+            startHop(first)
+        } catch (error: Throwable) {
+            cancelJob?.cancel()
+            throw error
+        }
+    }
+
+    // Each redirect creates a different native request. Cancellation must also reach
+    // a hop whose response headers have not arrived yet.
+    private fun startHop(next: UrlRequest) {
+        synchronized(requestLock) {
+            if (canceled.get() || mCall.isCanceled()) throw IOException("Cronet Request Canceled")
+            request = next
+            next.start()
+        }
+    }
+
+    internal fun cancelActiveRequest() {
+        val active = synchronized(requestLock) {
+            canceled.set(true)
+            request
+        }
+        active?.cancel()
+        cancelJob?.cancel()
     }
 
     init {
@@ -320,8 +347,8 @@ abstract class AbsCallBack(
             val contentLength = if (keepEncodingAffectedHeaders) {
                 responseInfo.allHeaders["Content-Length"]?.lastOrNull()
             } else null
-            val contentType = responseInfo.allHeaders["content-type"]?.lastOrNull()
-                ?: "text/plain; charset=\"utf-8\""
+            // Leave the charset unset so text readers can honor the page's own encoding.
+            val contentType = responseInfo.allHeaders["content-type"]?.lastOrNull() ?: "text/plain"
 
             val responseBody = bodySource?.let {
                 createResponseBody(

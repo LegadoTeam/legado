@@ -54,14 +54,20 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_skip_credits"
+        android:title="@string/skip_book_credits"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_cover_rotation"
         android:title="@string/cover_rotation"
         android:checkable="true"
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_skip_credits"
-        android:title="@string/skip_book_credits"
+        android:id="@+id/menu_quality_visual"
+        android:title="@string/quality_visual"
+        android:checkable="true"
         app:showAsAction="never" />
 
     <item

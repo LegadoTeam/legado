@@ -92,6 +92,7 @@
     <string name="mcp_service_token_required">請先設定 Web 與 MCP 存取權杖</string>
     <string name="mcp_service_token_invalid">MCP 存取權杖未設定或不正確</string>
     <string name="mcp_service_start_failed">MCP 服務啟動失敗</string>
+    <string name="mcp_service_foreground_denied">系統不允許 MCP 以前台服務執行，服務已關閉</string>
     <string name="web_edit_source">web編輯書源</string>
     <string name="offline_cache">離線快取</string>
     <string name="offline_cache_t">離線快取</string>
@@ -408,6 +409,7 @@
     <string name="page_anim_simulation">模擬</string>
     <string name="page_anim_scroll">滾動</string>
     <string name="page_anim_none">無動畫</string>
+    <string name="page_anim_e_ink">墨水屏</string>
     <string name="disable_manga_page_anim">禁用翻頁動畫</string>
     <string name="up_change_source_last_chapter_t">後台更新換源最新章節</string>
     <string name="up_change_source_last_chapter_s">開啟則會在軟體打開1分鐘後開始更新</string>
@@ -963,6 +965,12 @@
     <string name="reset">重設</string>
     <string name="null_url">url為空</string>
     <string name="dict">字典</string>
+    <string name="external_dict">應用辭典</string>
+    <string name="external_dict_empty">找不到可用的外部辭典應用</string>
+    <string name="external_dict_direct_launch">直接開啟預設辭典</string>
+    <string name="external_dict_direct_launch_desc">關閉時點擊「應用辭典」彈出應用列表；開啟時直接開啟預設應用辭典</string>
+    <string name="external_dict_default_app">預設應用辭典</string>
+    <string name="external_dict_auto_default">自動（第一個可用）</string>
     <string name="unknown_error">未知錯誤</string>
     <string name="autobackup_fail">自動備份失敗\n%s</string>
     <string name="end">結束</string>
@@ -974,6 +982,8 @@
     <string name="check_source_show_debug_message_summary">書源校驗時顯示網路請求步驟和時間</string>
     <string name="need_login">需登入</string>
     <string name="pref_cronet_summary">使用Cronet網路元件</string>
+    <string name="rss_video_use_cronet">訂閱影片使用 Cronet</string>
+    <string name="rss_video_use_cronet_summary">關閉後，所有訂閱內文頁的影片改由 WebView 載入。需要自訂請求標頭的影片可能無法播放。</string>
     <string name="anti_alias">抗鋸齒</string>
     <string name="pref_anti_alias_summary">繪製圖片時抗鋸齒</string>
     <string name="upload_url">上傳URL</string>
@@ -1371,4 +1381,6 @@
     <string name="content_search_scope_up">向上</string>
     <string name="content_search_anchor_unavailable">正文處理後無法可靠定位目前閱讀位置。請返回閱讀頁重試，或切換為全域搜尋。</string>
     <string name="content_search_result_unavailable">無法在閱讀正文中可靠定位此結果。請檢查替換淨化和標題設定後重新搜尋。</string>
+    <string name="quality_visual">質感視效</string>
+    <string name="quality_chapter_format">第 %1$d 章 %2$s</string>
 </resources>

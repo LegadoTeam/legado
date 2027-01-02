@@ -882,6 +882,12 @@
     <string name="reset">Resetar</string>
     <string name="null_url">Nenhuma url</string>
     <string name="dict">Dicionários</string>
+    <string name="external_dict">Aplicativos de dicionário</string>
+    <string name="external_dict_empty">Nenhum aplicativo de dicionário disponível</string>
+    <string name="external_dict_direct_launch">Abrir sem perguntar</string>
+    <string name="external_dict_direct_launch_desc">Quando desativado, toque em Aplicativos de dicionário para ver a lista; quando ativado, usa o app padrão</string>
+    <string name="external_dict_default_app">Aplicativo de dicionário padrão</string>
+    <string name="external_dict_auto_default">Automático (primeiro disponível)</string>
     <string name="unknown_error">Erro desconhecido</string>
     <string name="end">fim</string>
     <string name="custom_group_summary">Desativar substituir agrupamento / Ativar adicionar agrupamento</string>
@@ -897,6 +903,8 @@
     <string name="background_image_hint">Desativado quando 0, Ativado entre 1 e 25\n Quanto maior o raio, mais forte o efeito de desfocagem</string>
     <string name="need_login">Login necessário</string>
     <string name="pref_cronet_summary">Usando componentes de rede Cronet</string>
+    <string name="rss_video_use_cronet">Cronet para vídeos RSS</string>
+    <string name="rss_video_use_cronet_summary">Se desativado, o WebView carregará os vídeos de todos os artigos RSS. Vídeos que exigem cabeçalhos de requisição personalizados podem não ser reproduzidos.</string>
     <string name="anti_alias">Anti-Aliasing</string>
     <string name="pref_anti_alias_summary">Anti-Aliasing when draw picture</string>
     <string name="upload_url">创建分享链接</string>
@@ -1241,4 +1249,6 @@
     <string name="auto_check_new_backup_t">自动检查新备份</string>
     <string name="auto_check_new_backup_s">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="sys_image_picker">系统图片选择器</string>
+    <string name="quality_visual">Efeitos visuais de qualidade</string>
+    <string name="quality_chapter_format">Capítulo %1$d %2$s</string>
 </resources>

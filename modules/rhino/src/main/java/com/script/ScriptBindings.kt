@@ -7,11 +7,22 @@ import org.htmlunit.corejs.javascript.NativeObject
 import org.htmlunit.corejs.javascript.Scriptable
 import org.htmlunit.corejs.javascript.ScriptableObject
 import org.htmlunit.corejs.javascript.TopLevel
+import java.lang.ref.SoftReference
+import java.util.WeakHashMap
 
 class SharedGlobalStateHandle internal constructor(
     internal val key: String,
-    internal val generation: Long,
-)
+    internal val libraryFiles: Set<String>,
+) {
+    // A handle is one generation. Retiring it detaches both the library and
+    // its writable global, even if a rule is still evaluating the old code.
+    internal var global: Scriptable? = null
+    private var library: ScriptBindings? = null
+
+    fun getOrCreateLibrary(create: () -> ScriptBindings): ScriptBindings = synchronized(this) {
+        library ?: create().also { library = it }
+    }
+}
 
 /**
  * 脚本求值作用域:根标准对象的 isolate(对齐上游 TopLevel.createIsolate 范式)。
@@ -82,8 +93,11 @@ class ScriptBindings : TopLevel(newIsolateGlobal()) {
     companion object {
 
         private val sharedGlobalLock = Any()
-        private val sharedGlobals = HashMap<String, SharedGlobalObject>()
-        private val sharedGlobalGenerations = HashMap<String, Long>()
+        // A source may own a full JS runtime. Keep recent ones warm and let the
+        // VM reclaim older, idle libraries under memory pressure. The handle
+        // holds its key, so a live generation keeps its weak map entry alive.
+        private val sharedStates = WeakHashMap<String, SoftReference<SharedGlobalStateHandle>>()
+        private val recentStates = LinkedHashSet<SharedGlobalStateHandle>()
 
         private val root: TopLevel by lazy {
             RhinoScriptEngine.initialize()
@@ -95,21 +109,44 @@ class ScriptBindings : TopLevel(newIsolateGlobal()) {
             }
         }
 
-        fun getSharedGlobalStateHandle(key: String): SharedGlobalStateHandle {
+        fun getSharedGlobalStateHandle(
+            key: String,
+            libraryFiles: () -> Set<String> = { emptySet() },
+        ): SharedGlobalStateHandle {
+            synchronized(sharedGlobalLock) { cachedState(key)?.let { return it } }
+            val files = libraryFiles()
             return synchronized(sharedGlobalLock) {
-                SharedGlobalStateHandle(
-                    key,
-                    sharedGlobalGenerations.getOrPut(key) { 0L },
-                )
+                cachedState(key) ?: SharedGlobalStateHandle(key, files).also {
+                    // Replace even an equal weak key whose old value was reclaimed.
+                    sharedStates.remove(key)
+                    sharedStates[key] = SoftReference(it)
+                    remember(it)
+                }
             }
         }
 
-        fun removeSharedGlobalStates(keyPrefix: String) {
-            invalidateSharedGlobals { it.startsWith(keyPrefix) }
+        private fun cachedState(key: String): SharedGlobalStateHandle? =
+            sharedStates[key]?.get()?.also { remember(it) }
+
+        private fun remember(state: SharedGlobalStateHandle) {
+            recentStates.remove(state)
+            recentStates.add(state)
+            if (recentStates.size > 16) recentStates.remove(recentStates.first())
+        }
+
+        fun removeSharedGlobalStates(keyPrefix: String, libraryFiles: Set<String> = emptySet()) {
+            invalidateSharedGlobals { state ->
+                state.key.startsWith(keyPrefix) || state.libraryFiles.any { it in libraryFiles }
+            }
         }
 
         fun removeSharedGlobalState(handle: SharedGlobalStateHandle) {
-            invalidateSharedGlobals { it == handle.key }
+            synchronized(sharedGlobalLock) {
+                if (sharedStates[handle.key]?.get() === handle) {
+                    sharedStates.remove(handle.key)
+                    recentStates.remove(handle)
+                }
+            }
         }
 
         fun removeSharedGlobalStatesBySource(
@@ -117,37 +154,37 @@ class ScriptBindings : TopLevel(newIsolateGlobal()) {
             sourceHash: String,
         ) {
             val keySuffix = ":$sourceClassName:$sourceHash"
-            invalidateSharedGlobals { it.endsWith(keySuffix) }
+            invalidateSharedGlobals { it.key.endsWith(keySuffix) }
         }
 
         fun clearSharedGlobalStates() {
-            invalidateSharedGlobals { true }
+            synchronized(sharedGlobalLock) {
+                sharedStates.clear()
+                recentStates.clear()
+            }
         }
 
         private fun getSharedGlobal(
             handle: SharedGlobalStateHandle,
             parent: Scriptable,
-        ): SharedGlobalObject {
-            return synchronized(sharedGlobalLock) {
-                val generation = sharedGlobalGenerations.getOrPut(handle.key) { 0L }
-                if (generation != handle.generation) {
-                    SharedGlobalObject(parent)
-                } else {
-                    sharedGlobals.getOrPut(handle.key) { SharedGlobalObject(parent) }
-                }
+        ): Scriptable = synchronized(sharedGlobalLock) {
+            handle.global ?: SharedGlobalObject(parent).also {
+                // An active rule must keep the generation alive even after eviction.
+                it.associateValue(sharedGlobalLock, handle)
+                handle.global = it
             }
         }
 
-        private inline fun invalidateSharedGlobals(matches: (String) -> Boolean) {
+        private inline fun invalidateSharedGlobals(matches: (SharedGlobalStateHandle) -> Boolean) {
             synchronized(sharedGlobalLock) {
-                (sharedGlobalGenerations.keys + sharedGlobals.keys)
-                    .filter(matches)
-                    .toSet()
-                    .forEach { key ->
-                        sharedGlobalGenerations[key] =
-                            (sharedGlobalGenerations[key] ?: 0L) + 1L
-                        sharedGlobals.remove(key)
+                val states = sharedStates.values.iterator()
+                while (states.hasNext()) {
+                    val state = states.next().get()
+                    if (state == null || matches(state)) {
+                        states.remove()
+                        if (state != null) recentStates.remove(state)
                     }
+                }
             }
         }
 

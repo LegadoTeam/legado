@@ -24,10 +24,31 @@ private fun readIReaderPreferenceInt(preferences: SharedPreferences, key: String
 internal fun normalizeIReaderRefreshInterval(value: Int?): Int =
     value?.takeIf { it == -2 || it == 1 || it == 5 || it == 10 || it == 20 || it == 30 || it == 50 } ?: -2
 
-internal fun readIReaderPageTurnRefreshInterval(preferences: SharedPreferences): Int {
-    return normalizeIReaderRefreshInterval(
-        readIReaderPreferenceInt(preferences, PreferKey.iReaderPageTurnRefreshInterval),
-    )
+internal fun readIReaderPageTurnRefreshInterval(
+    preferences: SharedPreferences,
+    key: String = PreferKey.iReaderPageTurnRefreshInterval,
+): Int = normalizeIReaderRefreshInterval(readIReaderPreferenceInt(preferences, key))
+
+internal fun readIReaderPageTurnEffect(prefs: SharedPreferences, key: String = PreferKey.iReaderPageTurnEffect) =
+    readIReaderPageTurnChoice(prefs, key, 1, 1..2)
+
+internal fun readIReaderPageTurnSpeed(prefs: SharedPreferences, key: String = PreferKey.iReaderPageTurnSpeed) =
+    readIReaderPageTurnChoice(prefs, key, 1)
+
+internal data class IReaderPageTurnOptions(
+    val effect: Int,
+    val speed: Int,
+    val reverse: Boolean,
+    val reverseLandscape: Boolean,
+    val refreshInterval: Int,
+) {
+    companion object {
+        fun text() = IReaderPageTurnOptions(
+            AppConfig.iReaderPageTurnEffect, AppConfig.iReaderPageTurnSpeed,
+            AppConfig.iReaderPageTurnReverse, AppConfig.iReaderPageTurnReverseLandscape,
+            AppConfig.iReaderPageTurnRefreshInterval,
+        )
+    }
 }
 
 /** ListPreference needs actual strings before inflation, even if the renderer accepts numbers. */

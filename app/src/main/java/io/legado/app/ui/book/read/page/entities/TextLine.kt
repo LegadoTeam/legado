@@ -332,6 +332,24 @@ data class TextLine(
         if (styledColumnCount > 0) {
             drawHighlightRuns(canvas, underlineBeforeText = true)
         }
+        if ((AppConfig.readAloudDragSeek || AppConfig.hasCustomReadAloudHighlightColor) && !AppConfig.isEInkMode) {
+            val highlightColor = AppConfig.readAloudHighlightColor
+            if (android.graphics.Color.alpha(highlightColor) != 0) {
+                val spoken = columns.filterIsInstance<TextBaseColumn>().filter {
+                    it.isReadAloud && !it.isParagraphIndent && it.charData.any { ch -> !ch.isWhitespace() }
+                }
+                if (spoken.isNotEmpty()) {
+                    val paint = PaintPool.obtain()
+                    paint.color = highlightColor
+                    paint.style = Paint.Style.FILL
+                    val metrics = textPaint.fontMetrics
+                    val baseline = lineBase - lineTop
+                    canvas.drawRect(spoken.minOf { it.start }, baseline + metrics.ascent,
+                        spoken.maxOf { it.end }, baseline + metrics.descent, paint)
+                    PaintPool.recycle(paint)
+                }
+            }
+        }
         if (checkFastDraw() && (!isReadAloud || columns.filterIsInstance<TextBaseColumn>().all { it.isReadAloud })) {
             fastDrawTextLine(view, canvas)
         } else {

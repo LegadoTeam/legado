@@ -158,6 +158,67 @@ class RssWebResourceProxyTest {
     }
 
     @Test
+    fun hlsFragmentsUseTheMediaTransportForPlainWebViewFetches() {
+        fun proxy(path: String, accept: String = "*/*", method: String = "GET") =
+            RssWebResourceProxy.shouldProxy(
+                "https://cdn.example/$path", method, false,
+                mapOf("Sec-Fetch-Dest" to "empty", "Accept" to accept), null,
+            )
+
+        listOf("list.m3u8", "video.ts", "v.M4S?id=7", "audio.cmfa", "video.cmfv",
+            "init.mp4", "movie.mp4/?t=1").forEach { assertTrue(it, proxy(it)) }
+        assertTrue(proxy("playlist", "application/vnd.apple.mpegurl, */*"))
+        assertTrue(proxy("playlist", "application/x-mpegURL; q=0.9"))
+        assertFalse(proxy("meta.json?q=part.m4s"))
+        assertFalse(proxy("player.js"))
+        assertFalse(proxy("frag.m4s", method = "POST"))
+    }
+
+    @Test
+    fun webViewChoiceIncludesDirectVideoAndHlsRequestsWithoutDestinations() {
+        fun checkVideo(path: String, headers: Map<String, String>, method: String = "GET") {
+            val url = "https://cdn.example/$path"
+            assertTrue(path, RssWebResourceProxy.shouldProxy(url, method, false, headers, null))
+            assertFalse(path, RssWebResourceProxy.shouldProxy(url, method, false, headers, null, false))
+        }
+        checkVideo("stream", mapOf("sec-fetch-dest" to "Video", "Range" to "bytes=0-"))
+        checkVideo("stream?id=1", mapOf("range" to "bytes=500-"))
+        checkVideo("movie", mapOf("Accept" to "video/*"))
+        for (type in listOf("application/vnd.apple.mpegurl", "application/x-mpegURL", "audio/x-mpegurl")) {
+            checkVideo("live", mapOf("Accept" to "$type; q=0.8, */*"))
+        }
+        for (path in listOf("list.M3U8?t=3", "part.ts", "x.m4s", "audio.cmfa", "video.cmfv",
+            "init.MP4/#fragment", "v.webm", "v.avi", "v.m4v", "v.mov")) {
+            checkVideo(path, mapOf("Sec-Fetch-Dest" to "empty", "Accept" to "*/*"))
+        }
+        checkVideo("movie.mp4", emptyMap(), "HEAD")
+    }
+
+    @Test
+    fun videoChoiceKeepsImageAudioAndPageRules() {
+        fun proxy(path: String, headers: Map<String, String>, method: String = "GET") =
+            RssWebResourceProxy.shouldProxy(
+                "https://cdn.example/$path", method, false, headers, null, useCronetForVideo = false,
+            )
+        val range = mapOf("Range" to "bytes=0-")
+        for (dest in listOf("image", "audio")) {
+            assertTrue(proxy("stream", range + ("Sec-Fetch-Dest" to dest)))
+            assertTrue(proxy("stream", range + ("Accept" to "$dest/*")))
+        }
+        assertTrue(proxy("cover.webp?from=movie.mp4", range))
+        assertTrue(proxy("music.mp3", range))
+        assertTrue(proxy("voice.aac", emptyMap()))
+        assertTrue(proxy("document.pdf", range + ("Accept" to "application/pdf, */*")))
+        assertTrue(proxy("asset", range + ("Sec-Fetch-Dest" to "font")))
+        assertFalse(proxy("stream", range + mapOf("Sec-Fetch-Dest" to "empty", "Accept" to "application/octet-stream")))
+        assertFalse(proxy("cover.jpg", range, "POST"))
+        assertFalse(proxy("player.js", emptyMap()))
+        val url = "https://example.com/cover.jpg"
+        assertFalse(RssWebResourceProxy.shouldProxy(url, "GET", true, range, null, false))
+        assertFalse(RssWebResourceProxy.shouldProxy(url, "GET", false, range, url, false))
+    }
+
+    @Test
     fun keepsSourceAndWebViewHeadersWhileRemovingTransportHeaders() {
         val headers = RssWebResourceProxy.requestHeaders(
             sourceHeaders = mapOf(

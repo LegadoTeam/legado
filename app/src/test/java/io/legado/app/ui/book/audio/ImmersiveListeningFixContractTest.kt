@@ -135,6 +135,44 @@ class ImmersiveListeningFixContractTest {
         assertTrue(activity.contains("paragraphPercent(rawDisplayIndex(dragLineIndex))"))
     }
 
+    @Test
+    fun `chapter switch after service stopped cold-starts playback instead of relying on guard`() {
+        val activity = readProjectFile("src/main/java/io/legado/app/ui/book/audio/ImmersiveListenActivity.kt")
+
+        // 上下张都先按服务是否在跑分流：在跑走原 prev/next，销毁后走冷启动 helper
+        assertTrue(activity.contains("if (BaseReadAloudService.isRun)"))
+        assertTrue(activity.contains("ReadAloud.nextChapter(this)"))
+        assertTrue(activity.contains("ReadAloud.prevChapter(this)"))
+        // 冷启动 helper：记录待播目标（书籍身份 + 章号）→ 开章 → 有效性校验通过后恢复跟随并起播
+        assertTrue(activity.contains("private var pendingStartBookUrl: String? = null"))
+        assertTrue(activity.contains("private var pendingStartChapter = -1"))
+        assertTrue(activity.contains("private fun playChapterFromStart(targetIndex: Int)"))
+        assertTrue(activity.contains("pendingStartBookUrl = ReadBook.book?.bookUrl"))
+        assertTrue(activity.contains("pendingStartChapter = targetIndex"))
+        assertTrue(activity.contains("ReadBook.openChapter(targetIndex, 0, navigation = true, success = {"))
+        assertTrue(activity.contains("private fun startPendingSpeechIfStillValid(targetIndex: Int)"))
+        // 起播前校验：页面未销毁、目标未被新切章取代、书籍身份与当前章仍是目标章
+        assertTrue(activity.contains("if (isFinishing || isDestroyed) return"))
+        assertTrue(activity.contains("pendingStartChapter != targetIndex"))
+        assertTrue(activity.contains("pendingStartBookUrl != ReadBook.book?.bookUrl"))
+        assertTrue(activity.contains("ReadBook.durChapterIndex != targetIndex"))
+        assertTrue(activity.contains("ReadAloud.restoreReadAloudFollow()"))
+        assertTrue(activity.contains("ReadAloud.play(this, play = true, pageIndex = 0, startPos = 0)"))
+        // 预取在途被去重时，正文就绪事件兜底回到同一收口
+        assertTrue(activity.contains("EventBus.TEXT_CHAPTER_READY"))
+        assertTrue(activity.contains("startPendingSpeechIfStillValid(chapter.chapter.index)"))
+        // 作废 helper：暂停/停止/退出/目录选章/换源/段落跳转取代原目标时清空待播
+        assertTrue(activity.contains("private fun clearPendingStart()"))
+        assertTrue(activity.contains("state == Status.PAUSE || state == Status.STOP"))
+        // 越界点击先返回、不动待办：只有接受了有效新目标才替换待播
+        assertTrue(activity.contains("if (target >= ReadBook.simulatedChapterSize) return@setOnClickListener"))
+        assertTrue(activity.contains("if (target < 0) return@setOnClickListener"))
+        // 同一目标的正文就绪兜底回调重入时，已发令就不再重复起播
+        assertTrue(activity.contains("private var pendingStartLaunched = false"))
+        assertTrue(activity.contains("if (pendingStartLaunched) return"))
+        assertTrue(activity.contains("pendingStartLaunched = true"))
+    }
+
     private fun readProjectFile(pathInApp: String): String {
         val candidates = listOf(File(pathInApp), File("app/$pathInApp"))
         return candidates.first { it.isFile }.readText()

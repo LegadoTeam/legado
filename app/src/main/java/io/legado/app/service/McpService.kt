@@ -10,6 +10,7 @@ import io.ktor.server.engine.embeddedServer
 import io.legado.app.R
 import io.legado.app.base.BaseService
 import io.legado.app.constant.AppConst
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.IntentAction
 import io.legado.app.constant.NotificationId
@@ -18,6 +19,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.receiver.NetworkChangedListener
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.applyPromotedProgress
+import io.legado.app.utils.isForegroundServiceStartDenied
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefBoolean
@@ -73,6 +75,8 @@ class McpService : BaseService() {
     private var destroyed = false
     @Volatile
     private var stopping = false
+    @Volatile
+    private var foregroundDenied = false
     private var terminalStopJob: Job? = null
     private var notificationList = mutableListOf(appCtx.getString(R.string.service_starting))
     private val networkChangedListener by lazy {
@@ -103,6 +107,9 @@ class McpService : BaseService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 系统允许前台运行后才启动监听，拒绝时由 BaseService 停服。
+        val result = super.onStartCommand(intent, flags, startId)
+        if (foregroundDenied) return START_NOT_STICKY
         when (intent?.action) {
             IntentAction.stop -> stopServiceWithNotification()
             "copyHostAddress" -> sendToClip(hostAddress)
@@ -121,7 +128,7 @@ class McpService : BaseService() {
                 upMcpServer()
             }
         }
-        return super.onStartCommand(intent, flags, startId)
+        return result
     }
 
     @Synchronized
@@ -129,31 +136,28 @@ class McpService : BaseService() {
         terminalStopJob?.cancel()
         terminalStopJob = null
         destroyed = true
+        networkChangedListener.unRegister()
+        stopMcpServer()
+        super.onDestroy()
+    }
+
+    private fun stopMcpServer() {
         stopping = true
         isRun = false
-        networkChangedListener.unRegister()
         stopEngine()
         hostAddress = ""
         activeAddressKeys = emptyList()
         postEvent(EventBus.MCP_SERVICE, "")
-        super.onDestroy()
     }
 
     @Synchronized
     private fun stopServiceWithNotification() {
         if (stopping) return
-        stopping = true
-        isRun = false
-        stopEngine()
-        hostAddress = ""
-        activeAddressKeys = emptyList()
-        postEvent(EventBus.MCP_SERVICE, "")
-        val (builder, promoted) = createNotification(terminal = true)
-        if (!promoted) {
+        stopMcpServer()
+        if (!tryStartForegroundNotification()) {
             stopSelf()
             return
         }
-        startForeground(NotificationId.McpService, builder.build())
         terminalStopJob?.cancel()
         terminalStopJob = lifecycleScope.launch {
             delay(TERMINAL_NOTIFICATION_DURATION)
@@ -165,7 +169,7 @@ class McpService : BaseService() {
     @Synchronized
     private fun upMcpServer() {
         if (destroyed) return
-        if (stopping) return
+        if (stopping || foregroundDenied) return
         // 手动令牌优先；自动模式下这里保证已生成，不会再出现空令牌
         AppConfig.ensureJsSourceApiToken()
 
@@ -219,16 +223,31 @@ class McpService : BaseService() {
         notificationList = McpAccess.endpointUrls(addresses, port).toMutableList()
         hostAddress = notificationList.first()
         refreshForegroundNotification()
-        postEvent(EventBus.MCP_SERVICE, hostAddress)
+        if (!stopping) postEvent(EventBus.MCP_SERVICE, hostAddress)
     }
 
     private fun getPort(): Int {
         return AppConfig.mcpPort.takeIf { it in 1024..65530 } ?: 1236
     }
 
-    override fun startForegroundNotification() {
-        val (builder, _) = createNotification(terminal = stopping)
-        startForeground(NotificationId.McpService, builder.build())
+    @Synchronized
+    override fun tryStartForegroundNotification(): Boolean {
+        if (foregroundDenied) return false
+        val (builder, promoted) = createNotification(terminal = stopping)
+        if (stopping && !promoted) return false
+        val notification = builder.build()
+        try {
+            startForeground(NotificationId.McpService, notification)
+            return true
+        } catch (error: RuntimeException) {
+            if (error !is SecurityException && !error.isForegroundServiceStartDenied()) throw error
+            foregroundDenied = true
+            val showError = !stopping
+            stopMcpServer()
+            appCtx.putPrefBoolean(PreferKey.mcpService, false)
+            AppLog.put(getString(R.string.mcp_service_foreground_denied), error, toast = showError)
+            return false
+        }
     }
 
     private fun createNotification(terminal: Boolean = false): Pair<NotificationCompat.Builder, Boolean> {

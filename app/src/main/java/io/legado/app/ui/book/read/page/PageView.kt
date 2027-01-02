@@ -37,6 +37,7 @@ import io.legado.app.utils.applyNavigationBarPadding
 import io.legado.app.utils.applyStatusBarPadding
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.gone
+import io.legado.app.utils.visible
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.setTextIfNotEqual
 import splitties.views.backgroundColor
@@ -437,6 +438,23 @@ class PageView(context: Context) : FrameLayout(context) {
         binding.contentTextView.setAutoPager(autoPager)
     }
 
+    /**
+     * 自动翻页倒计时进度条(墨水屏模式)
+     */
+    fun upAutoPageCountdown(elapsed: Int?, total: Int) {
+        if (elapsed == null) {
+            binding.pbAutoPageCountdown.gone()
+            return
+        }
+        binding.pbAutoPageCountdown.run {
+            if (max != total) {
+                max = total
+            }
+            setProgressCompat(elapsed.coerceIn(0, total), false)
+            visible()
+        }
+    }
+
     fun submitRenderTask() {
         binding.contentTextView.submitRenderTask()
     }
@@ -490,6 +508,10 @@ class PageView(context: Context) : FrameLayout(context) {
         select: (textPos: TextPos) -> Unit,
     ) {
         return binding.contentTextView.selectText(x - imgBgPaddingStart, y - headerHeight, select)
+    }
+
+    fun getReadAloudDragTargets() = binding.contentTextView.getReadAloudDragTargets().map {
+        it.copy(top = it.top + contentViewTop, bottom = it.bottom + contentViewTop, screenTop = it.screenTop + contentViewTop, screenBottom = it.screenBottom + contentViewTop)
     }
 
     fun getCurVisiblePage(): TextPage {

@@ -1,7 +1,9 @@
 package io.legado.app.ui.book.audio
 
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -13,6 +15,7 @@ import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
+import io.legado.app.ui.book.audio.quality.QualityColors
 import io.legado.app.databinding.ItemAudioSubtitleBinding
 import io.legado.app.databinding.ViewAudioCoverPageBinding
 import io.legado.app.databinding.ViewAudioSubtitlePageBinding
@@ -40,6 +43,10 @@ class AudioSubtitlePager(
     private val subtitleAdapter = SubtitleAdapter()
     /** 分页切换回调：true 表示切到完整字幕页，false 表示切回封面页。 */
     var onPageChanged: ((Boolean) -> Unit)? = null
+    /** 字幕上下滑动回调：新 UI 借此触发顶栏/底部渐进模糊与自动隐藏。 */
+    var onSubtitleUserScroll: (() -> Unit)? = null
+    /** 页面滑动进度回调（用于让章节名跟随页面一起滑入） */
+    var onPageScrolled: ((Float) -> Unit)? = null
     private var lines: List<String> = emptyList()
     private var entryFlags: List<Boolean> = emptyList()
     private var activeIndex = -1
@@ -48,7 +55,13 @@ class AudioSubtitlePager(
     private var userInteracting = false
     /** 正在平滑滚向的行号：同一目标滚动期间不重复发起，避免冲过头再弹回。 */
     private var scrollingTo = -1
+    private var shownIndex = -1
+    private var qualityMode = false
+    private var qualityColors: QualityColors? = null
+    var onQualitySubtitle: ((String?, String?) -> Unit)? = null
     private var lastUserTouchAt = 0L
+    /** 程序滚动（自动换段跟位 / 空闲归位）标记：期间触发的 onScrolled / SETTLING 不算用户操作。 */
+    private var autoScrolling = false
     private val autoReturnToActive = Runnable {
         if (!isShowingSubtitleList || userInteracting) return@Runnable
         if (SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS) return@Runnable
@@ -67,6 +80,9 @@ class AudioSubtitlePager(
         pager.offscreenPageLimit = 1
         pager.setSwipeAllowed(false)
         pager.addOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+                onPageScrolled?.invoke(position + positionOffset)
+            }
             override fun onPageSelected(position: Int) {
                 val showingList = position == 1
                 if (showingList) {
@@ -95,6 +111,19 @@ class AudioSubtitlePager(
             adapter = subtitleAdapter
             // 关闭 item 变更动画，选中高亮即时生效，避免与列表平滑滚动叠加造成割裂
             itemAnimator = null
+            // MD3 spacedBy 8dp：item 之间各留 4dp 纵向间距
+            addItemDecoration(object : RecyclerView.ItemDecoration() {
+                override fun getItemOffsets(
+                    outRect: Rect,
+                    view: View,
+                    parent: RecyclerView,
+                    state: RecyclerView.State,
+                ) {
+                    val gap = 4.dpToPx()
+                    outRect.top = gap
+                    outRect.bottom = gap
+                }
+            })
             doOnLayout { rv ->
                 // 尾部留出约 62% 高度的可滚动空间，使章节末尾字幕也能停在 32% 的同一位置
                 val bottomSpace = (rv.height * .62f).roundToInt()
@@ -105,9 +134,11 @@ class AudioSubtitlePager(
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        autoScrolling = false
                         userInteracting = true
                         noteUserActivity()
                     }
+                    MotionEvent.ACTION_MOVE -> onSubtitleUserScroll?.invoke()
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         userInteracting = false
                         noteUserActivity()
@@ -117,10 +148,19 @@ class AudioSubtitlePager(
                 false
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    // 只对用户滚动（拖拽中或刚松手）隐藏底栏；程序换段跟位/空闲归位触发的滚动不隐藏
+                    if (autoScrolling) return
+                    val recent = SystemClock.uptimeMillis() - lastUserTouchAt < IDLE_RETURN_MS
+                    if (dy != 0 && (userInteracting || recent)) onSubtitleUserScroll?.invoke()
+                }
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     when (newState) {
-                        RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING -> noteUserActivity()
+                        // 程序平滑滚动也会进 SETTLING，不能当成用户活动来刷新 lastUserTouchAt
+                        RecyclerView.SCROLL_STATE_DRAGGING, RecyclerView.SCROLL_STATE_SETTLING ->
+                            if (!autoScrolling) noteUserActivity()
                         RecyclerView.SCROLL_STATE_IDLE -> {
+                            autoScrolling = false
                             scrollingTo = -1
                             scheduleAutoReturn()
                         }
@@ -143,12 +183,17 @@ class AudioSubtitlePager(
 
     fun endChapterSwitch() {
         chapterSwitching = false
+        // 换章结束时补一次字幕刷新，让「加载中/无字幕 → 首次加载出字幕」也走有/无字幕几何动画
+        notifyQualitySubtitle()
     }
 
     fun setSubtitles(newLines: List<String>, newEntryFlags: List<Boolean> = emptyList()) {
-        if (lines == newLines && entryFlags == newEntryFlags) return
-        lines = newLines
-        entryFlags = if (newEntryFlags.size == newLines.size) newEntryFlags else emptyList()
+        val cleaned = newLines.map { s -> s.trim().takeUnless { it.isEmpty() || it.equals("null", true) } ?: "" }
+        val cleanedFlags = if (newEntryFlags.size == cleaned.size) newEntryFlags else emptyList()
+        if (lines == cleaned && entryFlags == cleanedFlags) return
+        lines = cleaned
+        entryFlags = cleanedFlags
+        shownIndex = -1
         subtitleAdapter.notifyDataSetChanged()
         // 固定两页、只切换是否允许用户滑动，避免动态 notifyDataSetChanged
         // 导致复用同一预加载封面视图时发生重复 attach。
@@ -163,6 +208,26 @@ class AudioSubtitlePager(
             scrollAnchorIndex = -1
             subtitleBinding.rvSubtitleList.scrollToPosition(0)
         }
+        notifyQualitySubtitle()
+    }
+
+    fun setQualityMode(enabled: Boolean, colors: QualityColors?) {
+        if (qualityMode == enabled && qualityColors == colors) return
+        qualityMode = enabled
+        qualityColors = colors
+        subtitleBinding.tvSubtitleListTitle.visibility = if (enabled) View.GONE else View.VISIBLE
+        subtitleAdapter.notifyDataSetChanged()
+        notifyQualitySubtitle()
+    }
+
+    fun notifyQualitySubtitle() {
+        if (!qualityMode) return
+        // 跳过章首入口行与空白行，避免章节名在圆形字幕区重复出现
+        val start = shownIndex.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+        val visible = (start until lines.size).mapNotNull { i ->
+            if (entryFlags.getOrNull(i) == true) null else lines[i].takeIf { it.isNotBlank() }
+        }
+        onQualitySubtitle?.invoke(visible.getOrNull(0), visible.getOrNull(1))
     }
 
     /**
@@ -173,6 +238,8 @@ class AudioSubtitlePager(
         // 换章期间旧列表的时间轴已经失效，不再按新进度去点亮旧行
         if (chapterSwitching) return
         if (index in lines.indices) scrollAnchorIndex = index
+        shownIndex = if (index in lines.indices) index else -1
+        notifyQualitySubtitle()
         if (index !in lines.indices) {
             activeIndex = -1
             return
@@ -206,6 +273,7 @@ class AudioSubtitlePager(
             subtitleBinding.rvSubtitleList.doOnNextLayout { alignHighlights(activeIndex) }
         }
         scrollIfRequested(scrollToActive)
+        notifyQualitySubtitle()
     }
 
     private fun scrollIfRequested(scrollToActive: Boolean) {
@@ -248,8 +316,12 @@ class AudioSubtitlePager(
         pager.setCurrentItem(0, true)
     }
 
+
     val isShowingSubtitleList: Boolean
         get() = lines.isNotEmpty() && pager.currentItem == 1
+
+    val hasSubtitleLines: Boolean get() = lines.isNotEmpty()
+    val isChapterSwitching: Boolean get() = chapterSwitching
 
     private fun noteUserActivity() {
         lastUserTouchAt = SystemClock.uptimeMillis()
@@ -275,6 +347,7 @@ class AudioSubtitlePager(
             // 直接定位：走同一条路径，不留下"先推到下沿"的中间态
             recyclerView.stopScroll()
             scrollingTo = -1
+            autoScrolling = true
             layoutManager.scrollToPositionWithOffset(index, offset)
             return
         }
@@ -285,6 +358,7 @@ class AudioSubtitlePager(
         if (view == null) {
             recyclerView.stopScroll()
             scrollingTo = -1
+            autoScrolling = true
             layoutManager.scrollToPositionWithOffset(index, offset)
             return
         }
@@ -294,11 +368,12 @@ class AudioSubtitlePager(
         if (kotlin.math.abs(dy) < minDelta) return
         recyclerView.stopScroll()
         scrollingTo = index
+        autoScrolling = true
         recyclerView.smoothScrollBy(
             0,
             dy,
-            // 强调减速曲线：起步顺滑、收尾柔和不突兀
-            PathInterpolator(0.05f, 0.7f, 0.1f, 1f),
+            // MD3 FastOutSlowInEasing(0.4, 0, 0.2, 1)：先快后慢、收尾平滑
+            PathInterpolator(0.4f, 0f, 0.2f, 1f),
             SCROLL_DURATION_MS,
         )
     }
@@ -351,6 +426,11 @@ class AudioSubtitlePager(
         fun bind(text: String, active: Boolean, entry: Boolean) {
             this.entry = entry
             binding.tvSubtitleItem.apply {
+                contentDescription = if (text.isNotBlank()) {
+                    context.getString(R.string.audio_subtitle_jump, text)
+                } else {
+                    null
+                }
                 // 按压波纹与当前朗读位置分开处理：入口行无波纹
                 foreground = if (entry) null else rippleForeground
                 this.text = text.ifEmpty { " " }
@@ -371,11 +451,28 @@ class AudioSubtitlePager(
 
         fun setActive(active: Boolean) {
             val lit = active && !entry
+            val q = qualityMode
+            val qc = qualityColors
             binding.tvSubtitleItem.apply {
-                // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
-                setTextColor(if (lit) accent else normalTextColor)
-                typeface = android.graphics.Typeface.DEFAULT
-                background = if (lit) highlight else null
+                if (q) {
+                    // MD3 字幕页样式：无高亮背景，当前项 onSurface，其它 onSurfaceVariant α0.5
+                    background = null
+                    val base = if (active) (qc?.onSurface ?: 0xFF000000.toInt())
+                    else (qc?.onSurfaceVariant ?: 0xFF444444.toInt())
+                    setTextColor(if (active) base else ((base and 0x00FFFFFF) or (0x80 shl 24)))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setPadding(12.dpToPx(), 12.dpToPx(), 12.dpToPx(), 12.dpToPx())
+                    // 行高取 M3 titleLarge 角色行高比 28/22≈1.273（覆盖 XML 固定 lineSpacingExtra）
+                    setLineSpacing(0f, 28f / 22f)
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                } else {
+                    // 选中与未选中保持同一字号和字重，避免高亮切换改变行高导致列表抖动
+                    setTextColor(if (lit) accent else normalTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setPadding(12.dpToPx(), 14.dpToPx(), 12.dpToPx(), 14.dpToPx())
+                    typeface = android.graphics.Typeface.DEFAULT
+                    background = if (lit) highlight else null
+                }
             }
         }
     }

@@ -94,32 +94,12 @@ internal fun isUniversalPackageName(fileName: String): Boolean {
         fileName.contains("_._")
 }
 
-internal fun resolveAppUpdateDownloadUrl(fileName: String, githubUrl: String): String {
-    return if (fileName.contains("_._")) {
-        githubUrl
-    } else {
-        "https://cdn.mgz.la/app/$fileName"
-    }
-}
+private val appUpdateCdnHosts = listOf("cdn.mgz.la", "cdn.gigu.edu.kg", "cdn.cgu.edu.kg")
 
-internal fun resolveAppUpdateMirrorUrl(fileName: String, primaryUrl: String): String? {
-    if (fileName.contains("_._")) return null
-    return "https://cdn.gigu.edu.kg/app/$fileName".takeUnless { it == primaryUrl }
+internal fun resolveAppUpdateCdnUrls(fileName: String, isBeta: Boolean): List<String> {
+    if (isBeta || fileName.contains("_._")) return emptyList()
+    return appUpdateCdnHosts.map { "https://$it/app/$fileName" }
 }
-
-internal fun resolveAppUpdateAlternateMirrorUrl(
-    fileName: String,
-    primaryUrl: String,
-    mirrorUrl: String?
-): String? {
-    if (fileName.contains("_._")) return null
-    return "https://cdn.mgz.edu.kg/app/$fileName".takeUnless {
-        it == primaryUrl || it == mirrorUrl
-    }
-}
-
-internal fun resolveAppUpdateBackupUrl(primaryUrl: String, githubUrl: String): String? =
-    githubUrl.takeUnless { it == primaryUrl }
 
 internal fun isIgnoredAppUpdate(versionName: String, ignoredVersion: String?): Boolean =
     versionName == ignoredVersion

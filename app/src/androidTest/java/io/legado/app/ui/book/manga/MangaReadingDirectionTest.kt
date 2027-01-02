@@ -15,18 +15,26 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.CheckedTextView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.ListPreference
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.R
 import io.legado.app.constant.BookSourceType
 import io.legado.app.constant.BookType
+import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -40,10 +48,12 @@ import io.legado.app.help.storage.BackupConfig
 import io.legado.app.help.storage.Restore
 import io.legado.app.help.storage.readPreferenceSnapshot
 import io.legado.app.help.storage.writePreferenceSnapshot
+import io.legado.app.lib.eink.IReaderPageTurnEffect
 import io.legado.app.model.ReadManga
 import io.legado.app.ui.book.manga.entities.MangaPage
 import io.legado.app.ui.book.manga.entities.ReaderLoading
 import io.legado.app.ui.book.manga.recyclerview.MangaAdapter
+import io.legado.app.ui.book.read.config.IReaderPageTurnDialog
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.findCenterViewPosition
@@ -107,6 +117,7 @@ class MangaReadingDirectionTest {
             .putBoolean(PreferKey.disableMangaScale, true)
             .putBoolean(PreferKey.disableHorizontalPageSnap, false)
             .putBoolean(PreferKey.disableMangaPageAnim, false)
+            .remove(PreferKey.mangaPageAnim)
             .putBoolean(PreferKey.enableMangaEInk, false)
             .putBoolean(PreferKey.enableMangaGray, false)
             .putBoolean(PreferKey.enableReadRecord, false)
@@ -307,6 +318,82 @@ class MangaReadingDirectionTest {
     }
 
     @Test
+    fun animationSelectorRespectsOldPreferencesAndDeviceSupport() {
+        assertTrue(preferences.edit().putBoolean(PreferKey.disableMangaPageAnim, true).commit())
+        launchReader()
+        toggle(R.id.menu_page_anim)
+        checkedAnimation(R.string.page_anim_none)
+        if (!IReaderPageTurnEffect.isAvailable()) {
+            onView(withText(R.string.ireader_page_turn_option)).inRoot(isDialog()).check(doesNotExist())
+        }
+        onView(withText(R.string.page_anim_scroll)).inRoot(isDialog()).perform(click())
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+        scenario!!.onActivity { assertTrue(it.ui.recyclerView.onFlingListener is PagerSnapHelper) }
+        key(KeyEvent.KEYCODE_PAGE_DOWN)
+        awaitPage(1, 2)
+    }
+
+    @Test
+    fun selectingNativeAgainReopensSettingsAndKeepsSnap() {
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        launchReader()
+        if (IReaderPageTurnEffect.isAvailable()) {
+            fun selectNative(reselect: Boolean) {
+                toggle(R.id.menu_page_anim)
+                val label = R.string.ireader_page_turn_option
+                val item = if (reselect) checkedAnimation(label) else onView(withText(label)).inRoot(isDialog())
+                item.perform(click())
+                scenario!!.onActivity { activity ->
+                    val dialog = activity.supportFragmentManager.fragments.filterIsInstance<IReaderPageTurnDialog>().single()
+                    assertTrue(dialog.requireDialog().isShowing)
+                    dialog.dismissNow()
+                    assertTrue(activity.ui.recyclerView.onFlingListener is PagerSnapHelper)
+                    val menu = activity.findViewById<TitleBar>(R.id.title_bar).menu
+                    assertTrue(menu.findItem(R.id.menu_disable_horizontal_page_snap).isVisible)
+                }
+            }
+            selectNative(reselect = true)
+            for (label in listOf(R.string.page_anim_none, R.string.page_anim_scroll)) {
+                toggle(R.id.menu_page_anim)
+                onView(withText(label)).inRoot(isDialog()).perform(click())
+                selectNative(reselect = false)
+            }
+        } else {
+            toggle(R.id.menu_page_anim)
+            checkedAnimation(R.string.page_anim_scroll).perform(click())
+            assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        }
+    }
+
+    @Test
+    fun mangaEffectDoesNotChangeWithDirectionOrOverwriteTextPreferences() {
+        val effect = PreferKey.iReaderPageTurnEffect
+        val mangaEffect = PreferKey.mangaIReaderPrefix + effect
+        assertTrue(preferences.edit().putString(effect, "1").putString(mangaEffect, "1").commit())
+        launchReader()
+        fun checkPanel(expected: String) {
+            scenario!!.onActivity { activity ->
+                val dialog = IReaderPageTurnDialog()
+                dialog.showNow(activity.supportFragmentManager, "testIReader")
+                dialog.childFragmentManager.executePendingTransactions()
+                val panel = dialog.childFragmentManager.fragments.single() as IReaderPageTurnDialog.EffectPreferences
+                val option = checkNotNull(panel.findPreference<ListPreference>(effect))
+                assertEquals(expected, option.value)
+                option.value = "2"
+                dialog.dismissNow()
+            }
+        }
+        checkPanel("1")
+        toggle(R.id.menu_manga_right_to_left)
+        checkPanel("2")
+        toggle(R.id.menu_enable_horizontal_scroll)
+        checkPanel("2")
+        assertEquals("2", preferences.getString(mangaEffect, null))
+        assertEquals("1", preferences.getString(effect, null))
+    }
+
+    @Test
     fun rightToLeftPagingWorksWithSnappingAndAnimationDisabled() {
         AppConfig.mangaRightToLeft = true
         launchReader()
@@ -317,8 +404,9 @@ class MangaReadingDirectionTest {
         key(KeyEvent.KEYCODE_PAGE_UP)
         awaitPage(1, 1)
         toggle(R.id.menu_disable_horizontal_page_snap)
-        toggle(R.id.menu_disable_manga_page_anim)
-        assertTrue(AppConfig.disableMangaPageAnim)
+        toggle(R.id.menu_page_anim)
+        onView(withText(R.string.page_anim_none)).inRoot(isDialog()).perform(click())
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
         assertLogicalKeys()
         toggle(R.id.menu_manga_right_to_left)
         awaitPage(1, 1)
@@ -363,32 +451,44 @@ class MangaReadingDirectionTest {
         try {
             BackupConfig.ignoreConfig.clear()
             AppConfig.mangaRightToLeft = true
+            AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+            val effect = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnEffect
+            assertTrue(preferences.edit().putString(effect, "2").commit())
             writePreferenceSnapshot(context, directory.path, "config") {
                 preferences.all.forEach { (key, value) -> putValue(key, value) }
             }
             assertEquals(true, readPreferenceSnapshot(context, directory.path, "config")
                 ?.get(PreferKey.mangaRightToLeft))
             AppConfig.mangaRightToLeft = false
+            AppConfig.mangaPageAnim = PageAnim.scrollPageAnim
+            assertTrue(preferences.edit().putString(effect, "1").commit())
             BackupConfig.ignoreConfig["readConfig"] = true
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.path) }
             assertFalse(AppConfig.mangaRightToLeft)
+            assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+            assertEquals("1", preferences.getString(effect, null))
             BackupConfig.ignoreConfig.remove("readConfig")
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.path) }
             assertTrue(AppConfig.mangaRightToLeft)
+            assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+            assertEquals("2", preferences.getString(effect, null))
             launchReader()
             assertLayout(horizontal = true, rightToLeft = true)
             scenario!!.close()
             scenario = null
             writePreferenceSnapshot(context, directory.path, "config") {
-                preferences.all.filterKeys { it != PreferKey.mangaRightToLeft }
+                preferences.all.filterKeys { it != PreferKey.mangaRightToLeft && it != PreferKey.mangaPageAnim }
                     .forEach { (key, value) -> putValue(key, value) }
+                putBoolean(PreferKey.disableMangaPageAnim, true)
             }
             BackupConfig.ignoreConfig["readConfig"] = true
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.path) }
             assertTrue(AppConfig.mangaRightToLeft)
+            assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
             BackupConfig.ignoreConfig.remove("readConfig")
             runBlocking(Dispatchers.IO) { Restore.restoreLocked(directory.path) }
             assertFalse(AppConfig.mangaRightToLeft)
+            assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
             launchReader()
             assertLayout(horizontal = true, rightToLeft = false)
         } finally {
@@ -638,6 +738,11 @@ class MangaReadingDirectionTest {
                 .filterIsInstance<MangaPage>().map { it.chapterIndex * 4 + it.index }
             assertEquals("Adapter must retain logical chapter/page order", pages.sorted(), pages)
         }
+    }
+
+    private fun checkedAnimation(label: Int) = onView(withText(label)).inRoot(isDialog()).check { view, error ->
+        if (error != null) throw error
+        assertTrue((view as CheckedTextView).isChecked)
     }
 
     private fun toggle(id: Int) {

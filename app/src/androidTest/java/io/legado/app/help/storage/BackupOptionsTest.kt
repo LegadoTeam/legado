@@ -30,6 +30,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.BookType
+import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -1138,7 +1139,299 @@ class BackupOptionsTest {
         assertFalse(appDb.bookDao.has(saved.bookUrl))
     }
 
+    private fun readArchivedSettings(archive: File): Map<String, *> {
+        ZipFile(archive).use { zip ->
+            zip.getInputStream(zip.getEntry("config.xml")).use { input ->
+                File(directory, "config.xml").outputStream().use { input.copyTo(it) }
+            }
+        }
+        return checkNotNull(readPreferenceSnapshot(context, directory.path, "config"))
+    }
+
+    private fun localReadingAndCoverSettings(): Map<String, Any> = mapOf(
+        PreferKey.mangaRightToLeft to true,
+        PreferKey.showReadTitleChapterNameOnly to true,
+        PreferKey.coverTitleAdaptive to false,
+        PreferKey.coverCustomFontSize to true,
+        PreferKey.coverFont to File("/system/fonts").listFiles().orEmpty().first { it.extension == "ttf" }.path,
+        PreferKey.readRecordCover to "light.png",
+        PreferKey.readRecordCoverDark to "dark.png",
+    )
+
+    @Test fun filteredReadingAndCoverSettingsKeepLocalValuesAcrossDevices() = runBlocking(Dispatchers.IO) {
+        val local = localReadingAndCoverSettings()
+        preferences.edit().apply { local.forEach { (key, value) -> putValue(key, value) } }.commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        BackupConfig.ignoreConfig["coverConfig"] = true
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+        ZipFile(archive).use { zip ->
+            val xml = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+            assertTrue(xml.contains(BackupConfig.ignoreConfigBackupKey))
+            assertFalse(xml.contains(BackupConfig.lanReadConfigFilteredKey))
+            assertFalse(xml.contains(BackupConfig.lanCoverConfigFilteredKey))
+            local.keys.forEach { assertFalse(xml.contains("name=\"$it\"")) }
+        }
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        BackupConfig.ignoreConfig["coverConfig"] = false
+        preferences.edit().putInt(PreferKey.autoBackupIntervalDays, 1).commit()
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(7, AppConfig.autoBackupIntervalDays)
+        assertEquals(false, BackupConfig.ignoreConfig["readConfig"])
+        assertEquals(false, BackupConfig.ignoreConfig["coverConfig"])
+        assertEquals(local, preferences.all.filterKeys { it in local })
+    }
+
+    @Test fun lanTransferPreservesLocalValuesOnlyForFilteredGroups() = runBlocking(Dispatchers.IO) {
+        val local = localReadingAndCoverSettings()
+        val reading = setOf(PreferKey.mangaRightToLeft, PreferKey.showReadTitleChapterNameOnly)
+        for ((read, cover) in listOf(true to true, true to false, false to true, false to false)) {
+            BackupConfig.ignoreConfig["readConfig"] = read
+            BackupConfig.ignoreConfig["coverConfig"] = cover
+            // Every key is absent in the archive, either filtered out or unset on the sender.
+            preferences.edit().apply {
+                local.forEach { (key, value) ->
+                    val filtered = if (key in reading) read else cover
+                    if (filtered) putValue(key, value) else remove(key)
+                }
+                putInt(PreferKey.autoBackupIntervalDays, 7)
+            }.commit()
+            val archive = Backup.backupForLanTransferLocked(context)
+            try {
+                val config = readArchivedSettings(archive)
+                assertEquals(read, config[BackupConfig.lanReadConfigFilteredKey])
+                assertEquals(cover, config[BackupConfig.lanCoverConfigFilteredKey])
+                assertFalse(BackupConfig.ignoreConfigBackupKey in config)
+                assertTrue(local.keys.none { it in config })
+
+                BackupConfig.ignoreConfig.remove("readConfig")
+                BackupConfig.ignoreConfig.remove("coverConfig")
+                preferences.edit().apply {
+                    local.forEach { (key, value) -> putValue(key, value) }
+                    putInt(PreferKey.autoBackupIntervalDays, 1)
+                }.commit()
+                Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+                assertEquals(7, AppConfig.autoBackupIntervalDays)
+                val restored = preferences.all
+                assertEquals(read, restored[PreferKey.mangaRightToLeft])
+                assertEquals(read, restored[PreferKey.showReadTitleChapterNameOnly])
+                assertEquals(!cover, restored[PreferKey.coverTitleAdaptive])
+                assertEquals(cover, restored[PreferKey.coverCustomFontSize])
+                for (key in listOf(PreferKey.coverFont, PreferKey.readRecordCover, PreferKey.readRecordCoverDark)) {
+                    assertEquals(key, if (cover) local[key] else null, restored[key])
+                }
+                assertFalse(preferences.contains(BackupConfig.lanReadConfigFilteredKey))
+                assertFalse(preferences.contains(BackupConfig.lanCoverConfigFilteredKey))
+                assertFalse("readConfig" in BackupConfig.ignoreConfig)
+                assertFalse("coverConfig" in BackupConfig.ignoreConfig)
+            } finally {
+                archive.parentFile!!.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun excludedMangaAnimationKeepsBothLocalStorageFormats() = runBlocking(Dispatchers.IO) {
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        BackupConfig.ignoreConfig["readConfig"] = true
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putBoolean(reverse, false).commit()
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+        ZipFile(archive).use { zip ->
+            val xml = zip.getInputStream(zip.getEntry("config.xml")).bufferedReader().use { it.readText() }
+            assertTrue(xml.contains(BackupConfig.ignoreConfigBackupKey))
+            assertFalse(xml.contains(BackupConfig.lanReadConfigFilteredKey))
+            for (key in listOf(PreferKey.mangaPageAnim, PreferKey.disableMangaPageAnim, reverse)) {
+                assertFalse(xml.contains(key))
+            }
+        }
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        for (legacy in listOf(false, true)) {
+            preferences.edit().remove(PreferKey.mangaPageAnim).remove(PreferKey.disableMangaPageAnim)
+                .putBoolean(reverse, true).apply {
+                    if (legacy) putBoolean(PreferKey.disableMangaPageAnim, true)
+                    else putInt(PreferKey.mangaPageAnim, PageAnim.noAnim)
+                }.commit()
+            Restore.restoreOrThrow(context, archive.toUri())
+            assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+            assertEquals(legacy, preferences.contains(PreferKey.disableMangaPageAnim))
+            assertEquals(!legacy, preferences.contains(PreferKey.mangaPageAnim))
+            assertTrue(preferences.getBoolean(reverse, false))
+        }
+    }
+
+    @Test fun lanTransferKeepsLegacyNoAnimationWithAndWithoutReadFilter() = runBlocking(Dispatchers.IO) {
+        val legacy = PreferKey.disableMangaPageAnim
+        val marker = BackupConfig.lanReadConfigFilteredKey
+        for (filtered in listOf(true, false)) {
+            preferences.edit().remove(PreferKey.mangaPageAnim).putBoolean(legacy, true).commit()
+            BackupConfig.ignoreConfig["readConfig"] = filtered
+            val archive = Backup.backupForLanTransferLocked(context)
+            try {
+                val config = readArchivedSettings(archive)
+                assertEquals(filtered, config[marker])
+                assertFalse(BackupConfig.ignoreConfigBackupKey in config)
+                assertFalse(PreferKey.mangaPageAnim in config)
+                assertEquals(!filtered, legacy in config)
+
+                BackupConfig.ignoreConfig.remove("readConfig")
+                assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+                Restore.restoreOrThrow(context, archive.toUri(), lanTransfer = true)
+                assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+                assertTrue(preferences.getBoolean(legacy, false))
+                assertFalse(preferences.contains(marker))
+                assertFalse("readConfig" in BackupConfig.ignoreConfig)
+            } finally {
+                archive.parentFile!!.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun lanFiltersSkipDefaultsButRestoreExplicitValues() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "lan-settings")
+        val marker = BackupConfig.lanReadConfigFilteredKey
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        writePreferenceSnapshot(context, source.path, "config") {
+            putBoolean(marker, true)
+            putBoolean(BackupConfig.lanCoverConfigFilteredKey, true)
+            putBoolean(PreferKey.disableMangaPageAnim, true)
+            putBoolean(PreferKey.coverTitleAdaptive, true)
+        }
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        BackupConfig.ignoreConfig["coverConfig"] = false
+        preferences.edit().putBoolean(reverse, true)
+            .putBoolean(PreferKey.coverTitleAdaptive, false)
+            .putBoolean(PreferKey.coverCustomFontSize, true)
+            .putBoolean(PreferKey.mangaRightToLeft, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true).commit()
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
+        assertTrue(preferences.getBoolean(reverse, false))
+        assertTrue(AppConfig.mangaRightToLeft)
+        assertTrue(AppConfig.showReadTitleChapterNameOnly)
+        assertTrue(preferences.getBoolean(PreferKey.coverTitleAdaptive, false))
+        assertTrue(preferences.getBoolean(PreferKey.coverCustomFontSize, false))
+
+        writePreferenceSnapshot(context, source.path, "config") {
+            putBoolean(marker, true)
+            putBoolean(BackupConfig.lanCoverConfigFilteredKey, true)
+        }
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(AppConfig.mangaRightToLeft)
+        assertFalse(AppConfig.showReadTitleChapterNameOnly)
+        assertFalse(preferences.getBoolean(PreferKey.coverCustomFontSize, true))
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true}""")
+        }
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+    }
+
+    @Test fun mangaAnimationRestoresExplicitValuesAndUnsetDefaultsUnlessIgnored() = runBlocking(Dispatchers.IO) {
+        val prefix = PreferKey.mangaIReaderPrefix
+        val effect = prefix + PreferKey.iReaderPageTurnEffect
+        val reverse = prefix + PreferKey.iReaderPageTurnReverse
+        BackupConfig.ignoreConfig["readConfig"] = false
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putString(effect, "2").remove(reverse).commit()
+        Backup.backupLocked(context, directory.path, uploadWebDav = false)
+        val archive = File(directory, "backup.zip")
+
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        preferences.edit().putString(effect, "1").putBoolean(reverse, true).commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertEquals("1", preferences.getString(effect, null))
+        assertTrue(preferences.getBoolean(reverse, false))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        Restore.restoreOrThrow(context, archive.toUri())
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertEquals("2", preferences.getString(effect, null))
+        assertFalse(preferences.getBoolean(reverse, false))
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+    }
+
+    @Test fun legacyMangaSwitchOverridesLocalModeEvenWithSourceIgnoreRecord() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "legacy-manga")
+        val reverse = PreferKey.mangaIReaderPrefix + PreferKey.iReaderPageTurnReverse
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true}""")
+            putBoolean(PreferKey.disableMangaPageAnim, true)
+        }
+        AppConfig.mangaPageAnim = PageAnim.ireaderPageAnim
+        preferences.edit().putBoolean(reverse, true).commit()
+        BackupConfig.ignoreConfig["readConfig"] = true
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.ireaderPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+
+        BackupConfig.ignoreConfig["readConfig"] = false
+        Restore.restoreLocked(source.path)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
+        assertEquals(PageAnim.noAnim, AppConfig.mangaPageAnim)
+        assertTrue(preferences.getBoolean(reverse, false))
+
+        writePreferenceSnapshot(context, source.path, "config") {}
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.disableMangaPageAnim))
+        AppConfig.mangaPageAnim = PageAnim.noAnim
+        Restore.restoreLocked(source.path)
+        assertEquals(PageAnim.scrollPageAnim, AppConfig.mangaPageAnim)
+        assertFalse(preferences.contains(PreferKey.mangaPageAnim))
+    }
+
+    @Test fun onlyExplicitlyFilteredMissingSettingsSkipLegacyDefaults() = runBlocking(Dispatchers.IO) {
+        val source = File(directory, "partial")
+        BackupConfig.ignoreConfig["readConfig"] = false
+        BackupConfig.ignoreConfig["coverConfig"] = false
+        writePreferenceSnapshot(context, source.path, "config") {
+            putString(BackupConfig.ignoreConfigBackupKey, """{"readConfig":true,"coverConfig":"true"}""")
+            putBoolean(PreferKey.showReadTitleChapterNameOnly, false)
+        }
+        preferences.edit().putBoolean(PreferKey.mangaRightToLeft, true)
+            .putBoolean(PreferKey.showReadTitleChapterNameOnly, true)
+            .putBoolean(PreferKey.coverTitleAdaptive, false).commit()
+        Restore.restoreLocked(source.path)
+        assertTrue(AppConfig.mangaRightToLeft)
+        assertFalse(AppConfig.showReadTitleChapterNameOnly)
+        assertTrue(preferences.getBoolean(PreferKey.coverTitleAdaptive, false))
+
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertFalse("LAN transfers do not use the backup ignore list", AppConfig.mangaRightToLeft)
+
+        preferences.edit().putBoolean(PreferKey.mangaRightToLeft, true).commit()
+        writePreferenceSnapshot(context, source.path, "config") {}
+        Restore.restoreLocked(source.path)
+        assertFalse(AppConfig.mangaRightToLeft)
+
+        val local = localReadingAndCoverSettings()
+        preferences.edit().apply { local.forEach { (key, value) -> putValue(key, value) } }.commit()
+        Restore.restoreLocked(source.path, lanTransfer = true)
+        assertFalse(AppConfig.mangaRightToLeft)
+        assertFalse(AppConfig.showReadTitleChapterNameOnly)
+        assertTrue(preferences.getBoolean(PreferKey.coverTitleAdaptive, false))
+        assertFalse(preferences.getBoolean(PreferKey.coverCustomFontSize, true))
+        assertFalse(preferences.contains(PreferKey.coverFont))
+        assertFalse(preferences.contains(PreferKey.readRecordCover))
+        assertFalse(preferences.contains(PreferKey.readRecordCoverDark))
+    }
+
     @Test fun ignoreSelectionRestoresOrdinaryOptionsOnly() {
+        fun restore(json: String?) = BackupConfig.restoreIgnoreConfig(BackupConfig.parseIgnoreSelection(json))
         val config = BackupConfig.ignoreConfig
         val local = listOf(
             BackupConfig.localBookContentKey, BackupConfig.readingFontContentKey,
@@ -1152,25 +1445,25 @@ class BackupOptionsTest {
         assertTrue(local.none { it in saved })
         assertTrue(BackupConfig.contentKeys.none { it in saved })
         config["readConfig"] = false
-        BackupConfig.restoreIgnoreConfig(snapshot)
+        restore(snapshot)
         assertFalse(BackupConfig.ignoreReadConfig)
         config.remove("readConfig")
-        BackupConfig.restoreIgnoreConfig(snapshot)
+        restore(snapshot)
         assertTrue(BackupConfig.ignoreReadConfig)
 
         val expected = HashMap(config)
         val legacy = local.associateWith { false } + ("unknown" to true)
-        BackupConfig.restoreIgnoreConfig(GSON.toJson(legacy))
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
-        BackupConfig.restoreIgnoreConfig("invalid")
-        BackupConfig.restoreIgnoreConfig(null)
+        restore(GSON.toJson(legacy))
+        restore("""{"readConfig":"false"}""")
+        restore("invalid")
+        restore(null)
         assertEquals(expected, config)
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        restore("""{"readConfig":false}""")
         assertTrue(BackupConfig.ignoreReadConfig)
         config.remove("readConfig")
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":"false"}""")
+        restore("""{"readConfig":"false"}""")
         assertFalse("Reject non-boolean settings", config.containsKey("readConfig"))
-        BackupConfig.restoreIgnoreConfig("""{"readConfig":false}""")
+        restore("""{"readConfig":false}""")
         assertEquals(false, config["readConfig"])
         assertTrue(local.all { config[it] == true })
     }

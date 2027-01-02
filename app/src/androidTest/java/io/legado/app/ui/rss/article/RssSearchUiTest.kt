@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.SystemClock
+import android.widget.TextView
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,12 +17,14 @@ import fi.iki.elonen.NanoHTTPD
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.ui.rss.read.ReadRssActivity
 import io.legado.app.ui.rss.read.ReadRssViewModel
 import io.legado.app.ui.widget.TitleBar
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.getCompatColor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,6 +63,8 @@ class RssSearchUiTest {
             }
             val ids = when {
                 key == "empty" -> emptyList()
+                key == "short" && page == "1" -> listOf(1)
+                key == "short" -> (2..30).toList()
                 page == "1" -> (1..30).toList() + 30
                 page == "2" -> listOf(1, 31, 30)
                 else -> listOf(1, 30)
@@ -118,6 +124,93 @@ class RssSearchUiTest {
     }
 
     @Test
+    fun footerLaidOutBeforeResultsDoesNotAnchorTheListAtTheEnd() {
+        launch("PAGE", initialKey = "B")
+        awaitListLayout()
+        scenario.onActivity {
+            // 重建时已有搜索结果，已读状态查询返回前，列表里只有加载页脚。
+            requireNotNull(it.visiblePage?.articles).setItems(emptyList())
+        }
+        awaitListLayout(footerOnly = true)
+        appDb.rssReadRecordDao.insertRecord(RssReadRecord(record = post(1), origin = source.sourceUrl))
+        awaitPage("B", "B", 30, firstRead = true)
+        awaitListLayout()
+        scenario.onActivity {
+            val list = requireNotNull(it.visiblePage).requireView().findViewById<RecyclerView>(R.id.recycler_view)
+            assertFalse(list.canScrollVertically(-1))
+        }
+        assertEquals(listOf("B/1"), requests.toList())
+    }
+
+    @Test
+    fun emptyViewportDoesNotPageAndReachingBottomLoadsOnce() {
+        launch("PAGE", initialKey = "B")
+        awaitListLayout()
+        var collapsed = false
+        scenario.onActivity { activity ->
+            val fragment = requireNotNull(activity.visiblePage)
+            val model = ViewModelProvider(fragment)[RssArticlesViewModel::class.java]
+            val list = fragment.requireView().findViewById<RecyclerView>(R.id.recycler_view)
+            val listener = object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    if (dy == 0 && recyclerView.height == 0 && !recyclerView.canScrollVertically(1)) {
+                        collapsed = true
+                    }
+                }
+            }
+            list.addOnScrollListener(listener)
+            val bottom = list.bottom
+            val paddingBottom = list.paddingBottom
+            try {
+                list.setPadding(list.paddingLeft, 0, list.paddingRight, 0)
+                list.layout(list.left, list.top, list.right, list.top)
+            } finally {
+                list.setPadding(list.paddingLeft, 0, list.paddingRight, paddingBottom)
+                list.layout(list.left, list.top, list.right, bottom)
+                list.removeOnScrollListener(listener)
+            }
+            assertTrue("No empty layout callback", collapsed)
+            assertFalse("Unexpected page during layout: $requests", model.isLoading)
+        }
+        awaitListLayout()
+        assertEquals(listOf("B/1"), requests.toList())
+        scenario.onActivity {
+            val list = requireNotNull(it.visiblePage).requireView().findViewById<RecyclerView>(R.id.recycler_view)
+            list.scrollBy(0, list.height * 50)
+        }
+        awaitPage("B", "B", 31, page = 2)
+        assertEquals(listOf("B/1", "B/2"), requests.toList())
+    }
+
+    @Test
+    fun oneRowPageAutomaticallyFillsViewport() {
+        launch("PAGE")
+        submit("short")
+        awaitPage("short", "short", 30, page = 2)
+        assertEquals(listOf("short/1", "short/2"), requests.filter { it.startsWith("short/") })
+    }
+
+    private fun awaitListLayout(footerOnly: Boolean = false) {
+        val deadline = SystemClock.uptimeMillis() + 15000
+        do {
+            var ready = false
+            scenario.onActivity {
+                val list = it.visiblePage?.view?.findViewById<RecyclerView>(R.id.recycler_view)
+                if (list == null || list.isLayoutRequested || list.hasPendingAdapterUpdates()) return@onActivity
+                ready = if (footerOnly) {
+                    list.adapter?.itemCount == 1 && list.layoutManager?.childCount == 1 &&
+                        !list.canScrollVertically(1)
+                } else {
+                    list.canScrollVertically(1)
+                }
+            }
+            if (ready) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("List did not settle. footerOnly=$footerOnly requests=$requests")
+    }
+
+    @Test
     fun laterQueryAndEmptyResultsIgnoreSlowRequestAndSameNamedCategory() {
         launch("PAGE")
         submit("slow")
@@ -128,6 +221,8 @@ class RssSearchUiTest {
         assertTrue(finished.await(15, TimeUnit.SECONDS))
         scenario.recreate()
         awaitPage("B", "B", 30)
+        awaitListLayout()
+        assertFalse("Unexpected next page: $requests", requests.contains("B/2"))
         nextPage()
         awaitPage("B", "B", 31, page = 2)
         submit("empty")
@@ -216,6 +311,44 @@ class RssSearchUiTest {
         awaitPage("B", "B", 30, firstRead = true)
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         awaitPage(null, "feed", 30, firstRead = true)
+    }
+
+    @Test
+    fun returningDuringPendingReadDiffRestoresHistoryWithoutAnotherSearch() {
+        launch(initialKey = "B")
+        appDb.rssReadRecordDao.insertRecord(RssReadRecord(record = post(1), origin = source.sourceUrl))
+        awaitPage("B", "B", 30, firstRead = true)
+        scenario.onActivity { activity ->
+            val page = requireNotNull(activity.visiblePage)
+            val adapter = requireNotNull(page.articles)
+            val current = adapter.getItems()
+            // 重建已读记录已写入、列表还没提交差异的瞬间。同一主线程回调内暂停，
+            // 保证差异不能抢先提交，不依赖机器速度或休眠时长。
+            adapter.setItems(current.map { it.copy(read = false) })
+            adapter.setItems(current, object : DiffUtil.ItemCallback<RssArticle>() {
+                override fun areItemsTheSame(oldItem: RssArticle, newItem: RssArticle) =
+                    oldItem.link == newItem.link
+
+                override fun areContentsTheSame(oldItem: RssArticle, newItem: RssArticle) =
+                    oldItem.read == newItem.read
+            }, true)
+            assertTrue(adapter.hasPendingDiff)
+            val manager = page.parentFragmentManager
+            manager.beginTransaction().setMaxLifecycle(page, Lifecycle.State.STARTED).commitNow()
+            assertFalse(requireNotNull(adapter.getItem(0)).read)
+            manager.beginTransaction().setMaxLifecycle(page, Lifecycle.State.RESUMED).commitNow()
+        }
+        awaitPage("B", "B", 30, firstRead = true)
+        awaitListLayout()
+        scenario.onActivity { activity ->
+            val list = requireNotNull(activity.visiblePage).requireView()
+                .findViewById<RecyclerView>(R.id.recycler_view)
+            val row = requireNotNull(list.findViewHolderForAdapterPosition(0)).itemView
+            val title = row.findViewById<TextView>(R.id.tv_title)
+            assertEquals("B-1", title.text.toString())
+            assertEquals(activity.getCompatColor(R.color.tv_text_summary), title.currentTextColor)
+        }
+        assertEquals(listOf("B/1"), requests.toList())
     }
 
     @Test

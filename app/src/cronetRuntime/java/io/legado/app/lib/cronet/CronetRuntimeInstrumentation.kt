@@ -20,6 +20,7 @@ import io.legado.app.help.http.TaskCookieRequest
 import io.legado.app.help.http.TaskCookieStore
 import io.legado.app.help.http.getProxyClient
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.http.text
 import io.legado.app.lib.webdav.Authorization
 import io.legado.app.lib.webdav.WebDav
 import io.legado.app.lib.webdav.WebDavException
@@ -172,8 +173,10 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
                 server.soTimeout = 180_000
                 val payload = "Cronet 上传\n\n验证"
+                // The second off/on pair has no Content-Type and declares GBK in the page.
+                val gbkPage = """<html><head><meta charset="GBK"></head><body>订阅正文</body></html>"""
                 val served = executor.submit {
-                    (List(5) { "GET" to "" } + ("POST" to payload)).forEach { (method, body) ->
+                    (List(5) { "GET" to "" } + ("POST" to payload)).forEachIndexed { index, (method, body) ->
                         server.accept().use { socket ->
                             socket.soTimeout = 30_000
                             val input = socket.getInputStream().source().buffer()
@@ -187,7 +190,11 @@ class CronetRuntimeInstrumentation : Instrumentation() {
                                 }
                             }
                             assertEquals(body, input.readUtf8(length))
-                            val response = "$method:$body".toByteArray(Charsets.UTF_8)
+                            val response = if (index in 2..3) {
+                                gbkPage.toByteArray(charset("GBK"))
+                            } else {
+                                "$method:$body".toByteArray(Charsets.UTF_8)
+                            }
                             socket.getOutputStream().apply {
                                 write(("HTTP/1.1 200 OK\r\nContent-Length: ${response.size}\r\n" +
                                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n")
@@ -203,7 +210,11 @@ class CronetRuntimeInstrumentation : Instrumentation() {
                     check(preferences.edit().putBoolean(PreferKey.cronet, enabled).commit())
                     sharedClient.newCall(request.build()).execute().use { response ->
                         assertEquals(200, response.code)
-                        assertEquals("GET:", response.body.string())
+                        if (index in 2..3) {
+                            assertEquals(gbkPage, response.body.text())
+                        } else {
+                            assertEquals("GET:", response.body.string())
+                        }
                     }
                     assertEquals(if (index < 2) 1 else 2, ordinaryRequests.get())
                     if (enabled) {
@@ -259,7 +270,8 @@ class CronetRuntimeInstrumentation : Instrumentation() {
             val updates = verifyUpdateRequests(engine)
             RssImageRuntimeRegression.verify(this)
             val rssVideo = RssVideoRuntimeRegression.verify(this)
-            return "$version; $bookSource; $updates; rssVideo=$rssVideo; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
+            CronetRedirectCancellationRegression.verify()
+            return "$version; $bookSource; $updates; rssVideo=$rssVideo; redirectCancel=manual,timeout; productionClientToggle=off,on,off,on; cachedBefore=$cachedBefore; concurrentInstallers=8; " +
                 "dnsAttempts=$dnsAttempts; uid=${android.os.Process.myUid()}; " +
                 "webDav=authenticated,encoded-paths,cronet-first,on-off-on; " +
                 "firstInstallFailures=$firstInstallFailures; " +

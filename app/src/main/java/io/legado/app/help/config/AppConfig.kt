@@ -4,6 +4,7 @@ import android.content.Context.MODE_PRIVATE
 import android.content.SharedPreferences
 import android.os.Build
 import io.legado.app.BuildConfig
+import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
@@ -15,6 +16,7 @@ import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.getPrefLong
@@ -56,6 +58,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val isCronet: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.cronet)
+    val rssVideoUseCronet: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.rssVideoUseCronet, true)
     var showSourceCheckStatus: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.showSourceCheckStatus, false)
         set(value) = appCtx.putPrefBoolean(PreferKey.showSourceCheckStatus, value)
@@ -472,15 +476,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     // ListPreference persists strings. Read both strings and numbers so imported
     // preferences cannot crash rendering or accidentally enable an unknown mode.
     var iReaderPageTurnEffect: Int
-        get() = readIReaderPageTurnChoice(
-            appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnEffect, 1, 1..2,
-        )
+        get() = readIReaderPageTurnEffect(appCtx.defaultSharedPreferences)
         set(value) = appCtx.putPrefString(
             PreferKey.iReaderPageTurnEffect, (value.takeIf { it in 1..2 } ?: 1).toString(),
         )
 
     var iReaderPageTurnSpeed: Int
-        get() = readIReaderPageTurnChoice(appCtx.defaultSharedPreferences, PreferKey.iReaderPageTurnSpeed, 1)
+        get() = readIReaderPageTurnSpeed(appCtx.defaultSharedPreferences)
         set(value) = appCtx.putPrefString(PreferKey.iReaderPageTurnSpeed, value.coerceIn(0, 2).toString())
 
     /** -2 delegates cleaning to the system; positive values explicitly add local page cleaning. */
@@ -1012,6 +1014,34 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val readAloudFollowManualPage
         get() = appCtx.getPrefBoolean(PreferKey.readAloudFollowManualPage, false)
 
+    val readAloudSwipePages
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudSwipePages, false)
+
+    val readAloudDragSeek
+        get() = appCtx.getPrefBoolean(PreferKey.readAloudDragSeek, false)
+
+    val readAloudHighlightColorDay: Int
+        get() = appCtx.getPrefInt(
+            PreferKey.readAloudHighlightColor,
+            appCtx.getCompatColor(R.color.read_aloud_highlight_day),
+        )
+
+    val readAloudHighlightColorNight: Int
+        get() = appCtx.getPrefInt(
+            PreferKey.readAloudHighlightColorNight,
+            appCtx.getCompatColor(R.color.read_aloud_highlight_night),
+        )
+
+    val readAloudHighlightColor: Int
+        get() = if (isNightTheme) readAloudHighlightColorNight else readAloudHighlightColorDay
+
+    val hasCustomReadAloudHighlightColor: Boolean
+        get() = appCtx.getPrefBoolean(
+            if (isNightTheme) PreferKey.readAloudHighlightColorNightCustom
+            else PreferKey.readAloudHighlightColorCustom,
+            false,
+        )
+
     val replaceEnableDefault get() = appCtx.getPrefBoolean(PreferKey.replaceEnableDefault, true)
 
     var manualReplaceRule: Boolean
@@ -1222,6 +1252,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.coverRotation, value)
         }
 
+    /** 听书/沉浸听书「质感视效」新 UI 总开关（默认开启）。 */
+    var qualityVisual: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.qualityVisual, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.qualityVisual, value)
+        }
+
     var readAloudControlsImmersive: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.readAloudControlsImmersive, true)
         set(value) {
@@ -1261,10 +1298,13 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.mangaLongClickSaveImage, value)
         }
 
-    var disableMangaPageAnim: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.disableMangaPageAnim, false)
+    var mangaPageAnim: Int
+        get() = readMangaPageAnim(appCtx.defaultSharedPreferences)
         set(value) {
-            appCtx.putPrefBoolean(PreferKey.disableMangaPageAnim, value)
+            appCtx.defaultSharedPreferences.edit()
+                .remove(PreferKey.disableMangaPageAnim)
+                .putInt(PreferKey.mangaPageAnim, value)
+                .apply()
         }
 
     //漫画预加载数量

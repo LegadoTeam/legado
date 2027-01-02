@@ -36,6 +36,7 @@ import io.legado.app.help.http.StrResponse
 import io.legado.app.help.http.addHeaders
 import io.legado.app.help.http.get
 import io.legado.app.help.http.getProxyClient
+import io.legado.app.help.http.checkTransientHttpError
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.postForm
@@ -420,7 +421,7 @@ class AnalyzeUrl(
             bindings["infoMap"] = infoMap
         }
         val sharedGlobalStateKey = source?.getSharedGlobalStateKey()
-        val sharedScope = source?.getShareScope(coroutineContext)
+        val sharedScope = source?.getShareScope(coroutineContext, sharedGlobalStateKey)
             ?: SharedJsScope.getCryptoScope(source ?: this, coroutineContext)
         val scope = if (sharedScope == null) {
             RhinoScriptEngine.getRuntimeScope(bindings)
@@ -500,6 +501,7 @@ class AnalyzeUrl(
                                 postJson(body)
                             }
                         }
+                        checkTransientHttpError(res)
                         if (shouldReturnRedirectBeforeWebView(followRedirects, res.raw.code)) {
                             res
                         } else {
@@ -711,7 +713,9 @@ class AnalyzeUrl(
         getByteArrayIfDataUri()?.let {
             return it
         }
-        return getResponseAwait().body.bytes()
+        val response = getResponseAwait()
+        checkTransientHttpError(response)
+        return response.body.bytes()
     }
 
     fun getByteArray(): ByteArray {
@@ -727,7 +731,9 @@ class AnalyzeUrl(
         getByteArrayIfDataUri()?.let {
             return ByteArrayInputStream(it)
         }
-        return getResponseAwait().body.byteStream()
+        val response = getResponseAwait()
+        checkTransientHttpError(response)
+        return response.body.byteStream()
     }
 
     fun getInputStream(): InputStream {

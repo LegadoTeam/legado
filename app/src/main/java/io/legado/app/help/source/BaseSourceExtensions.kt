@@ -11,15 +11,18 @@ import io.legado.app.model.SharedJsScope
 import io.legado.app.utils.MD5Utils
 import kotlin.coroutines.CoroutineContext
 
-fun BaseSource.getShareScope(coroutineContext: CoroutineContext? = null): ScriptBindings? {
-    return SharedJsScope.getScope(jsLib, coroutineContext, taskCookies)
+fun BaseSource.getShareScope(
+    coroutineContext: CoroutineContext? = null,
+    state: SharedGlobalStateHandle? = getSharedGlobalStateKey(),
+): ScriptBindings? {
+    return SharedJsScope.getScope(jsLib, coroutineContext, taskCookies, state)
 }
 
 fun BaseSource.getSharedGlobalStateKey(): SharedGlobalStateHandle? {
     if (taskCookies != null) return null
     val library = jsLib?.takeIf { it.isNotBlank() } ?: return null
     val key = "${MD5Utils.md5Encode(library)}:${javaClass.name}:${MD5Utils.md5Encode(getKey())}"
-    return ScriptBindings.getSharedGlobalStateHandle(key)
+    return ScriptBindings.getSharedGlobalStateHandle(key) { SharedJsScope.libraryFiles(library) }
 }
 
 fun BaseSource.clearSharedGlobalState() {

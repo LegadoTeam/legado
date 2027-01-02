@@ -5,6 +5,7 @@ import com.github.liuyueyi.quick.transfer.constants.TransType
 
 object ChineseUtils {
 
+    @Volatile
     private var fixed = false
 
     fun s2t(content: String): String {
@@ -26,8 +27,9 @@ object ChineseUtils {
         ChineseUtils.unLoad(*transType)
     }
 
+    @Synchronized
     fun fixT2sDict() {
-        fixed = true
+        if (fixed) return
         val excludeList = listOf(
             "槃",
             "划槳", "列根", "雪梨", "雪糕", "多士", "起司", "芝士", "沙芬", "母音",
@@ -46,6 +48,7 @@ object ChineseUtils {
             "魔鬼終結者", "純文字檔案", "奇幻魔法Melody", "列支敦斯登"
         )
         ChineseUtils.loadExcludeDict(TransType.TRADITIONAL_TO_SIMPLE, excludeList)
+        fixed = true
     }
 
 }

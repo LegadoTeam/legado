@@ -299,6 +299,11 @@ class ReadRecordHistoryTest {
                     assertEquals(if (sync) "New author" else book.author, display.author)
                     assertEquals(100L, display.readTime)
                     assertNotNull(dao.getRecord(AppConst.androidId, book.name, book.author))
+                    if (choice == 3) {
+                        editor.onActivity { it.finish() }
+                        onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
+                        assertEquals(book.name, appDb.bookDao.getBook(book.bookUrl)!!.name)
+                    }
                 }
             }
             prefs.edit().putString(PreferKey.bookMetadataSync, "always").commit()
