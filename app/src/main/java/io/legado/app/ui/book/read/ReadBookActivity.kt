@@ -906,6 +906,9 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         registerReceiver(timeBatteryReceiver, timeBatteryReceiver.filter)
         binding.readView.upTime()
+        ReadBook.book?.bookUrl?.let { bookUrl ->
+            io.legado.app.help.ai.AiProofreadTaskManager.onReaderResumed(bookUrl, ReadBook.durChapterIndex)
+        }
         updateParagraphMode()
         if (paragraphModeActive) {
             paragraphReaderSession = newParagraphReaderSession()
@@ -1362,6 +1365,9 @@ class ReadBookActivity : BaseReadBookActivity(),
             R.id.menu_highlight_rule -> startActivity<HighlightRuleActivity>()
             R.id.menu_simulated_reading -> showSimulatedReading()
             R.id.menu_edit_content -> ContentEditDialog.newInstance()?.let {
+                showDialogFragment(it)
+            }
+            R.id.menu_ai_proofread -> AiProofreadDialog.newInstance()?.let {
                 showDialogFragment(it)
             }
             R.id.menu_reimport_source -> viewModel.prepareSourceReimport()

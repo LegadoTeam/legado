@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/menu_ai_proofread_catalog"
+        android:icon="@drawable/ic_toc"
+        android:title="@string/ai_proofread_catalog"
+        app:showAsAction="always" />
+
+    <item
+        android:id="@+id/menu_ai_toggle_original"
+        android:title="@string/ai_proofread_view_original"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_restore_original"
+        android:title="@string/ai_proofread_restore_original"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_context_memory"
+        android:title="@string/ai_proofread_context_memory"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_retry"
+        android:title="@string/ai_proofread_retry"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_settings"
+        android:title="@string/ai_proofread_config"
+        app:showAsAction="never" />
+
+</menu>
